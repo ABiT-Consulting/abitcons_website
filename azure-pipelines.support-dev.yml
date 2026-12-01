@@ -1,0 +1,95 @@
+# Manual, synthetic-only validation. Use the dedicated DEV build definition.
+trigger: none
+pr: none
+
+name: support-dev-$(Date:yyyyMMdd).$(Rev:r)
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  node_version: '24.x'
+
+jobs:
+  - job: ValidateSupportCandidate
+    displayName: Validate isolated Support candidate
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        clean: true
+        persistCredentials: false
+
+      - bash: |
+          set -eu
+          if [ "$(Build.DefinitionId)" = "168" ]; then
+            echo "Definition 168 is production connected and cannot run this validation."
+            exit 1
+          fi
+          if [ "$(Build.SourceBranch)" != "refs/heads/dev/support-v2-w01-20261201" ]; then
+            echo "Unexpected source branch for this isolated validation."
+            exit 1
+          fi
+          mkdir -p "$(Build.ArtifactStagingDirectory)/support-dev-evidence"
+          mkdir -p "$(Agent.TempDirectory)/support-dev-fixtures"
+        displayName: Verify isolated definition and branch
+
+      - task: NodeTool@0
+        inputs:
+          versionSpec: $(node_version)
+        displayName: Use Node 24 with built-in SQLite support
+
+      - bash: npm ci --ignore-scripts
+        displayName: Install locked build dependencies
+
+      - bash: |
+          set -eu
+          node --test --test-reporter=spec --test-reporter=junit \
+            --test-reporter-destination=stdout \
+            --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/tests.xml" \
+            tests/*.test.mjs
+        displayName: Run synthetic authorization and evidence tests
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - task: PublishTestResults@2
+        condition: always()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: tests.xml
+          searchFolder: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          failTaskOnFailedTests: true
+          failTaskOnMissingResultsFile: true
+          testRunTitle: Support DEV synthetic validation
+
+      - bash: npm run build
+        displayName: Build candidate frontend without deployment
+
+      - bash: |
+          set -eu
+          node scripts/inspect-support-runtime.mjs --root "$(Build.SourcesDirectory)" \
+            > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/candidate-inspection.json"
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const evidence = {
+              sourceCommit: process.env.BUILD_SOURCEVERSION,
+              sourceBranch: process.env.BUILD_SOURCEBRANCH,
+              buildId: process.env.BUILD_BUILDID,
+              definitionId: process.env.SYSTEM_DEFINITIONID,
+              environment: "isolated-dev-validation",
+              productionDeployed: false,
+              liveSourceParityVerified: false,
+              acceptanceT01: "pending-origin-runtime-evidence",
+              acceptanceT02: "pending-authenticated-client-baseline"
+            };
+            writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify(evidence, null, 2) + "\n");
+          '
+        displayName: Record candidate identity and explicit acceptance limits
+        env:
+          EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
+
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          artifact: support-dev-evidence
+        displayName: Publish evidence only
