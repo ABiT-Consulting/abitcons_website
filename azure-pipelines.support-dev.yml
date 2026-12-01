@@ -45,11 +45,52 @@ jobs:
           set -eu
           node --test --test-reporter=spec --test-reporter=junit \
             --test-reporter-destination=stdout \
-            --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/tests.xml" \
+            --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/node-tests.xml" \
             tests/*.test.mjs
         displayName: Run synthetic authorization and evidence tests
         env:
           TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
+          python3 - <<'PYXML'
+          import json
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          directory = Path(os.environ["SUPPORT_TEST_EVIDENCE"])
+          tree = ET.parse(directory / "node-tests.xml")
+          root = tree.getroot()
+          if root.tag != "testsuites":
+              raise SystemExit("Unexpected Node JUnit document root")
+          # Node emits standalone tests directly under testsuites. Azure expects
+          # testcase elements within a testsuite. Keep every original case/result.
+          standalone = [child for child in root if child.tag == "testcase"]
+          if standalone:
+              suite = ET.SubElement(root, "testsuite", name="Support standalone tests")
+              for case in standalone:
+                  root.remove(case)
+                  suite.append(case)
+              suite.set("tests", str(len(standalone)))
+              suite.set("failures", str(sum(case.find("failure") is not None for case in standalone)))
+              suite.set("errors", str(sum(case.find("error") is not None for case in standalone)))
+              suite.set("skipped", str(sum(case.find("skipped") is not None for case in standalone)))
+              suite.set("time", str(sum(float(case.get("time", "0")) for case in standalone)))
+          cases = list(root.iter("testcase"))
+          if not cases:
+              raise SystemExit("No test cases available for Azure publication")
+          summary = {"tests": len(cases), "failures": sum(case.find("failure") is not None for case in cases),
+                     "errors": sum(case.find("error") is not None for case in cases),
+                     "skipped": sum(case.find("skipped") is not None for case in cases)}
+          tree.write(directory / "tests.xml", encoding="utf-8", xml_declaration=True)
+          (directory / "test-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("SUPPORT_TEST_REPORT " + json.dumps(summary))
+          PYXML
+        condition: always()
+        displayName: Normalize Node JUnit for Azure test publication
+        env:
+          SUPPORT_TEST_EVIDENCE: $(Build.ArtifactStagingDirectory)/support-dev-evidence
 
       - task: PublishTestResults@2
         condition: always()
@@ -59,6 +100,7 @@ jobs:
           searchFolder: $(Build.ArtifactStagingDirectory)/support-dev-evidence
           failTaskOnFailedTests: true
           failTaskOnMissingResultsFile: true
+          failTaskOnFailureToPublishResults: true
           testRunTitle: Support DEV synthetic validation
 
       - bash: npm run build
@@ -69,12 +111,20 @@ jobs:
           node scripts/inspect-support-runtime.mjs --root "$(Build.SourcesDirectory)" \
             > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/candidate-inspection.json"
           node --input-type=module -e '
-            import { writeFileSync } from "node:fs";
+            import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+            import { createHash } from "node:crypto";
+            const candidateAssets = readdirSync("dist/assets").filter(name => /\.(js|css)$/.test(name)).map(name => {
+              const content = readFileSync("dist/assets/" + name);
+              return { path: "dist/assets/" + name, bytes: content.length,
+                sha256: createHash("sha256").update(content).digest("hex") };
+            });
             const evidence = {
               sourceCommit: process.env.BUILD_SOURCEVERSION,
               sourceBranch: process.env.BUILD_SOURCEBRANCH,
               buildId: process.env.BUILD_BUILDID,
-              definitionId: process.env.SYSTEM_DEFINITIONID,
+              definitionId: process.env.VALIDATION_DEFINITION_ID,
+              nodeVersion: process.version,
+              candidateAssets,
               environment: "isolated-dev-validation",
               productionDeployed: false,
               liveSourceParityVerified: false,
@@ -82,10 +132,12 @@ jobs:
               acceptanceT02: "pending-authenticated-client-baseline"
             };
             writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify(evidence, null, 2) + "\n");
+            console.log("SUPPORT_CANDIDATE_BUILD " + JSON.stringify(evidence));
           '
         displayName: Record candidate identity and explicit acceptance limits
         env:
           EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
+          VALIDATION_DEFINITION_ID: $(Build.DefinitionId)
 
       - task: PublishPipelineArtifact@1
         condition: always()

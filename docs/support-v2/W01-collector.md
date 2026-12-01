@@ -42,4 +42,4 @@ SQLite opens are read-only with query-only mode and extension loading disabled. 
 
 Standard output is JSON. An optional output file must be a new file outside the inspected runtime, in an existing directory. Keep the report private because paths, schema names and Git filenames can still be operationally sensitive.
 
-A successful collection or candidate CI run does not establish deployed source parity, a Client workflow baseline, T01/T02 acceptance, or production deployment. Reconcile the report with active domain/process evidence and authorized authenticated Client regression evidence before closing W01.
+A successful collection or candidate CI run does not establish deployed source parity, a Client workflow baseline, T01/T02 acceptance, or production deployment. Reconcile the report with active domain/process evidence and authorized existing-Client baseline evidence before closing W01. Final before/after Client regression remains a later acceptance check.
