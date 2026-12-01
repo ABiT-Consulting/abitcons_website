@@ -21,8 +21,8 @@ jobs:
 
       - bash: |
           set -eu
-          if [ "$(Build.DefinitionId)" = "168" ]; then
-            echo "Definition 168 is production connected and cannot run this validation."
+          if [ "${VALIDATION_DEFINITION_ID:-}" != "194" ]; then
+            echo "Only the isolated DEV validation definition 194 may run this job."
             exit 1
           fi
           if [ "$(Build.SourceBranch)" != "refs/heads/dev/support-v2-w01-20261201" ]; then
@@ -32,6 +32,8 @@ jobs:
           mkdir -p "$(Build.ArtifactStagingDirectory)/support-dev-evidence"
           mkdir -p "$(Agent.TempDirectory)/support-dev-fixtures"
         displayName: Verify isolated definition and branch
+        env:
+          VALIDATION_DEFINITION_ID: $(System.DefinitionId)
 
       - task: NodeTool@0
         inputs:
@@ -137,7 +139,7 @@ jobs:
         displayName: Record candidate identity and explicit acceptance limits
         env:
           EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
-          VALIDATION_DEFINITION_ID: $(Build.DefinitionId)
+          VALIDATION_DEFINITION_ID: $(System.DefinitionId)
 
       - task: PublishPipelineArtifact@1
         condition: always()
