@@ -176,8 +176,11 @@ jobs:
       - bash: |
           set -eu
           destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pdf-fixtures"
-          command -v pdftoppm >/dev/null
-          command -v pdftotext >/dev/null
+          if ! command -v pdftoppm >/dev/null || ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          mkdir -p "$destination"
           node scripts/render-support-pdf-fixtures.mjs "$destination"
           for fixture in "$destination"/*.pdf; do
             pdftoppm -r 110 -png "$fixture" "${fixture%.pdf}-page"
@@ -257,6 +260,14 @@ jobs:
             --validation "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence/validation-manifest.json"
         condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
         displayName: Seal matching backend frontend and PWA candidate without deployment
+
+      - bash: |
+          set -eu
+          node scripts/verify-support-dev-preview.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-candidate" \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence/installed-preview-verification.json"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Verify sealed candidate loopback startup and preview write restrictions
 
       - task: PublishPipelineArtifact@1
         condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))

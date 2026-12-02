@@ -1,7 +1,8 @@
+import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportSpeechConfiguration } from "./support-speech.js";
 import { readSupportPlatformConfiguration } from "./support-platform-config.js";
 import { configuredSupportRelayFactory } from "./support-relay-config.js";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,19 +54,25 @@ const loadEnvironment = () => {
 };
 
 loadEnvironment();
-
-const erpSupport = createErpSupportService({ rootDir, timerFactory: configuredDevPulseFactory(),
+const devRuntime = readSupportDevRuntime({ rootDir });
+if (devRuntime) {
+  process.env.SQLITE_PATH = devRuntime.applicationDbPath;
+  process.env.SUPPORT_SESSION_DB = devRuntime.sessionDbPath;
+}
+const erpSupport = createErpSupportService({ rootDir, timerFactory: devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW"
+  ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity }),
   assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
   platformConfiguration: readSupportPlatformConfiguration(),
   platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,
   speechConfiguration: readSupportSpeechConfiguration() });
-const port = Number(process.env.PORT || 3000);
+const port = devRuntime?.port || Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");
 
 mkdirSync(dirname(dbPath), { recursive: true });
 
 const db = new DatabaseSync(dbPath);
+if (devRuntime) chmodSync(dbPath, 0o600);
 db.exec(`
   PRAGMA foreign_keys = ON;
 
@@ -1360,6 +1367,15 @@ const server = createServer(async (request, response) => {
   const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
 
   try {
+    const devRestriction = devRuntime?.checkRequest(request, requestUrl.pathname);
+    if (devRestriction) {
+      sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });
+      return;
+    }
+    if (devRuntime && requestUrl.pathname === "/api/support/dev-runtime" && request.method === "GET") {
+      sendJson(response, 200, devRuntime.publicIdentity);
+      return;
+    }
     if (requestUrl.pathname === "/api/health" && request.method === "GET") {
       sendJson(response, 200, { ok: true });
       return;
@@ -1428,7 +1444,20 @@ const server = createServer(async (request, response) => {
   }
 });
 
-server.listen(port, () => {
-  console.log(`ABiT server running at http://localhost:${port}`);
-  console.log(`SQLite database: ${dbPath}`);
+server.listen(port, devRuntime?.bindHost, () => {
+  console.log(`ABiT server running at http://${devRuntime?.bindHost || "localhost"}:${port}`);
+  if (devRuntime) console.log("SUPPORT_DEV_RUNTIME " + JSON.stringify(devRuntime.publicIdentity));
+  else console.log(`SQLite database: ${dbPath}`);
 });
+if (devRuntime) {
+  let stopping = false;
+  const stopDevRuntime = () => {
+    if (stopping) return;
+    stopping = true;
+    server.close(() => { erpSupport.close?.(); db.close(); process.exit(0); });
+    server.closeIdleConnections();
+    setTimeout(() => { server.closeAllConnections(); }, 5000).unref();
+  };
+  process.once("SIGTERM", stopDevRuntime);
+  process.once("SIGINT", stopDevRuntime);
+}
