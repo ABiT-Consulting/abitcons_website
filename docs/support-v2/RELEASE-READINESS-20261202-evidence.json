@@ -132,7 +132,16 @@
     "writeSuccessProven": false,
     "freshIdentityGetCalls": 16,
     "freshIdentityNativeMutations": 0,
-    "qualification": "Exact private scope values are retained in protected evidence and ERP progress; no new Project/Company grant/Employee creation is needed for the initial existing-Admin journey."
+    "qualification": "Exact private scope values are retained in protected evidence and ERP progress; no new Project/Company grant/Employee creation is needed for the initial existing-Admin journey.",
+    "ordinaryAssigneeCoverage": {
+      "establishedInReviewedProjectScope": false,
+      "enabledStaffEnrollmentPresent": false,
+      "runtimeEnrollmentFileConfigured": false,
+      "nativeGetCalls": 11,
+      "nativeMutations": 0,
+      "requiredAction": "Select an existing canonical non-Admin internal User, establish approved portal access and reviewed Staff enrollment, and verify exact Project/Company eligibility; do not downgrade Admins or reinterpret Clients.",
+      "doesNotBlockFirstExistingAdminJourney": true
+    }
   },
   "deployment": {
     "websiteBuildDefinition": 168,
@@ -172,7 +181,8 @@
     "native-package-history-current.json": "5a7648c18fc5f732b250fbe030f2ac81d2eb483543d63963ecaa86cecf434ea9",
     "native-existing-collaborator-current.json": "436609d8af182b79c15178fa738bd35823f287df2082e3e0761f7152c2360415",
     "native-existing-imran-admin-current.json": "f162f0938b88ae7c79564de4df496f7d3d7d8e1308f6690ba1a8750a75641b90",
-    "browser-release-auth-current.json": "1065f35cf446b4a269da45402a8ca98311e9cc614e61a8e64f2fad36988e3ff0"
+    "browser-release-auth-current.json": "1065f35cf446b4a269da45402a8ca98311e9cc614e61a8e64f2fad36988e3ff0",
+    "native-ordinary-assignee-current.json": "0d3e7db88b940dae4f0af55429accaafe9e1aab0e60738e62ace64eec6a6638e"
   },
   "retentionQualification": "Historical native-read proof remains recorded in Git. Original temporary raw evidence directory is no longer present; it is not represented as retrievable. Current private review evidence is retained separately.",
   "boundaries": {
