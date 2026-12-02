@@ -56,6 +56,9 @@ async function withFixture(run, config = {}) {
     [STAFF]: user(STAFF), [OTHER]: user(OTHER), [DISABLED]: user(DISABLED, { enabled: 0 }),
     [UNENROLLED]: user(UNENROLLED), [CLIENT]: user(CLIENT, { custom_support_customer: CUSTOMER }),
   };
+  if (config.builtin === true) {
+    users.Administrator = user("Administrator", { custom_support_admin: 1, email: "builtin@internal.test" });
+  }
   const companies = [{ name: COMPANY, company_name: COMPANY }, { name: OTHER_COMPANY, company_name: OTHER_COMPANY }];
   const projects = [
     { name: PROJECT, project_name: "Internal fixture project", company: COMPANY, status: "Open",
@@ -88,7 +91,8 @@ async function withFixture(run, config = {}) {
     const filters = JSON.parse(url.searchParams.get("filters") || "[]");
     let body;
     if (options.body && method !== "GET" && url.pathname !== "/api/method/login") body = JSON.parse(options.body);
-    events.push({ method, path: url.pathname, filters, body });
+    const event = { method, path: url.pathname, filters, body };
+    events.push(event);
     if (method === "GET") await controls.onGet?.(url);
     if (url.pathname === "/api/method/login") {
       const form = new URLSearchParams(String(options.body)), login = form.get("usr");
@@ -128,6 +132,12 @@ async function withFixture(run, config = {}) {
     const resource = url.pathname.match(/^\/api\/resource\/([^/]+)(?:\/(.+))?$/);
     if (resource && method === "GET") {
       const type = decodeURIComponent(resource[1]), id = resource[2] ? decodeURIComponent(resource[2]) : null;
+      if (config.builtin === true && type === "User" && id === "Administrator") {
+        const match = String(options.headers?.Cookie || "").match(/sid=fixture-([^;]+)/);
+        event.cookiePrincipal = match ? decodeURIComponent(match[1]) : null;
+        event.serviceTokenDenied = event.cookiePrincipal !== "Administrator";
+        if (event.serviceTokenDenied) return json(403, { message: "Synthetic built-in User token restriction" });
+      }
       const rows = type === "User" ? Object.values(users) : type === "Company" ? companies :
         type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files : null;
       if (rows) {
@@ -667,5 +677,66 @@ test("internal HTTP routes enforce authentication, safe JSON parsing and explici
     assert.equal(outcome(valid).creation.status, "CREATED");
     await deniedBeforeNativeWrite(f, () => retry(f, request, f.payload().requestId, "create"), [422]);
   });
+});
+
+
+test("built-in Administrator self-selection reuses only its own verified ERP session without crossing callers", async () => {
+  await withFixture(async f => {
+    const builtin = await f.login("Administrator");
+    assert.equal(builtin.identity.erpUser, "Administrator");
+    const applicationOptions = await f.route("/api/support/applications", builtin.request);
+    assert.equal(applicationOptions.status, 200, applicationOptions.text);
+    assert.equal(applicationOptions.value.erpUser, "Administrator");
+    assert.ok(applicationOptions.value.owners.some(row => row.erpUser === "Administrator"));
+    const internalOptions = await f.route("/api/support/internal-task-options", builtin.request);
+    assert.equal(internalOptions.status, 200, internalOptions.text);
+    assert.equal(internalOptions.value.erpUser, "Administrator");
+    assert.ok(internalOptions.value.assignees.some(row => row.erpUser === "Administrator"));
+
+    const appBody = { code: "BUILTIN_APP", name: "Built-in self-owned fixture",
+      category: "WEB", owner: "Administrator", company: COMPANY, projectIds: [PROJECT],
+      reason: "Synthetic built-in owner compatibility" };
+    const appCreated = await f.route("/api/support/applications", builtin.request,
+      { method: "POST", body: appBody });
+    assert.equal(appCreated.status, 201, appCreated.text);
+    assert.equal(appCreated.value.application.owner, "Administrator");
+    const created = await create(f, builtin.request, f.payload({
+      requestId: "builtin-internal-self-0001", applicationId: appCreated.value.application.id,
+    }));
+    assert.equal(created.status, 201, created.text);
+    assert.equal(outcome(created).creation.status, "CREATED");
+    assert.equal(outcome(created).assignment.status, "CONFIRMED");
+    assert.equal(outcome(created).assignment.assignee, "Administrator");
+    assert.equal(outcome(created).assignment.creatorAssigned, true);
+    assert.deepEqual(f.assignmentWrites()[0].body.args.assign_to, ["Administrator"]);
+    assert.ok(f.events.some(event => event.path === "/api/resource/User/Administrator" &&
+      event.serviceTokenDenied === true));
+    assert.ok(f.events.some(event => event.path === "/api/resource/User/Administrator" &&
+      event.cookiePrincipal === "Administrator" && event.serviceTokenDenied === false));
+
+    const ordinaryStart = f.events.length;
+    const ordinary = await f.login(ADMIN);
+    const ordinaryApps = await f.route("/api/support/applications", ordinary.request);
+    assert.equal(ordinaryApps.status, 200, ordinaryApps.text);
+    assert.equal(ordinaryApps.value.erpUser, ADMIN);
+    assert.equal(ordinaryApps.value.owners.some(row => row.erpUser === "Administrator"), false);
+    const ordinaryOptions = await f.route("/api/support/internal-task-options", ordinary.request);
+    assert.equal(ordinaryOptions.status, 200, ordinaryOptions.text);
+    assert.equal(ordinaryOptions.value.erpUser, ADMIN);
+    assert.equal(ordinaryOptions.value.assignees.some(row => row.erpUser === "Administrator"), false);
+    const applicationCount = f.applications.listApplications().length;
+    const deniedApp = await f.route("/api/support/applications", ordinary.request,
+      { method: "POST", body: { ...appBody, code: "UNVERIFIED_BUILTIN_OWNER" } });
+    assert.equal(deniedApp.status, 422, deniedApp.text);
+    assert.equal(f.applications.listApplications().length, applicationCount);
+    await deniedBeforeNativeWrite(f, () => create(f, ordinary.request, f.payload({
+      requestId: "ordinary-builtin-recipient-001", applicationId: appCreated.value.application.id,
+      assignee: "Administrator",
+    })), [422]);
+    assert.equal(f.events.slice(ordinaryStart).some(event =>
+      event.cookiePrincipal === "Administrator"), false, "Another caller must never inherit the built-in ERP session.");
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+  }, { builtin: true });
 });
 

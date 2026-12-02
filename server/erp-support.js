@@ -401,7 +401,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
 
   const getSessionFromRequest = (request) => {
-    const header = request.headers.authorization || "";
+    const header = typeof request?.headers?.authorization === "string" ? request.headers.authorization : "";
     const match = header.match(/^Bearer\s+(.+)$/i);
     if (!match) return null;
     deleteExpired.run();
@@ -416,7 +416,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       throw error;
     }
 
-    const header = String(request.headers.authorization || "");
+    const header = String(request?.headers?.authorization || "");
     const credential = header.match(/^Bearer\s+(.+)$/i);
     const storedHash = credential ? hashToken(credential[1].trim()) : "";
     const privilegedEntry = session.erp_user === "Administrator" && storedHash
@@ -1038,14 +1038,20 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     requireCapability(session, "admin:manage");
     return session;
   };
-  const verifiedApplicationOwner = async owner => {
+  const verifiedApplicationOwner = async (owner, request) => {
     exactIdentifier(owner, "application owner");
+    // Reuse only this request's verified identity for its exact owner. The
+    // built-in Administrator requires its own existing ERP session boundary.
+    const actor = request ? await requireSession(request) : null;
     try {
-      const identity = await validateMappedUser(owner);
+      if (owner === "Administrator" && actor?.erpUser !== owner) {
+        throw applicationError("This application owner cannot be verified by the current account.");
+      }
+      const identity = actor?.erpUser === owner ? actor : await validateMappedUser(owner);
       requireCapability(identity, "staff:tasks:read");
       return identity;
     } catch (error) {
-      if (error.code === "SUPPORT_ACCESS_DENIED" || error.status === 404) {
+      if (error.code === "SUPPORT_ACCESS_DENIED" || error.status === 404 || error.status === 422) {
         throw applicationError("Application owner must be an enabled enrolled Assignee or Admin.");
       }
       throw applicationError("The application owner could not be verified with ERP.", 503);
@@ -1088,7 +1094,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     return verified;
   };
-  const applicationOwners = async () => {
+  const applicationOwners = async request => {
+    const actor = request ? await requireSession(request) : null;
     // Both explicit Admins and enabled Support users are candidates; every
     // returned principal is then independently resolved using current enrollment.
     const [supportUsers, adminUsers] = await Promise.all([
@@ -1104,7 +1111,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       const batch = await Promise.all(ids.slice(offset, offset + 5).map(async id => {
         exactIdentifier(id, "ERP user");
         try {
-          const identity = await validateMappedUser(id);
+          if (id === "Administrator" && actor?.erpUser !== id) return null;
+          const identity = actor?.erpUser === id ? actor : await validateMappedUser(id);
           requireCapability(identity, "staff:tasks:read");
           return { erpUser: identity.erpUser, fullName: identity.fullName };
         } catch (error) {
@@ -1122,7 +1130,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       erpListAll("Company", { fields: ["name", "company_name"], orderBy: "name asc" }),
       erpListAll("Project", { fields: ["name", "project_name", "company", "is_active"],
         filters: [["is_active", "=", "Yes"]], orderBy: "name asc" }),
-      applicationOwners(),
+      applicationOwners(request),
     ]);
     const companyMap = new Map();
     for (const row of companyRows) {
@@ -1147,7 +1155,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     await currentApplicationAdmin(request);
     const body = applicationBody(rawBody, ["code", "name", "category", "owner", "company", "projectIds", "reason"]);
     await verifyApplicationProjects(body.company, body.projectIds);
-    await verifiedApplicationOwner(body.owner);
+    await verifiedApplicationOwner(body.owner, request);
     // Recheck after native reads, immediately before the atomic local mutation.
     const session = await currentApplicationAdmin(request);
     const { reason, ...record } = body;
@@ -1160,7 +1168,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const current = applications.getApplication(id);
     if (!current || current.isSystem) throw applicationError("Application not found.", 404);
     await verifyApplicationProjects(current.company, body.projectIds === undefined ? current.projectIds : body.projectIds);
-    await verifiedApplicationOwner(body.owner === undefined ? current.owner : body.owner);
+    await verifiedApplicationOwner(body.owner === undefined ? current.owner : body.owner, request);
     const session = await currentApplicationAdmin(request);
     const { reason, expectedRevision, ...patch } = body;
     return { application: applications.updateApplication(id, patch, { actor: session.erpUser, reason, expectedRevision }) };
@@ -1256,7 +1264,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       projects.some(project => project.company === application.company &&
         application.projectIds.includes(project.id)));
     const allowedProjectIds = new Set(scopedApplications.flatMap(application => application.projectIds));
-    const assignees = session.isSupportAdmin ? await applicationOwners()
+    const assignees = session.isSupportAdmin ? await applicationOwners(request)
       : [{ erpUser: session.erpUser, fullName: session.fullName }];
     const current = await internalSession(request);
     if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
@@ -1315,7 +1323,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         throw applicationError("The created Task is not currently eligible for this action.", 409);
       }
     }
-    await verifiedApplicationOwner(payload.assignee);
+    await verifiedApplicationOwner(payload.assignee, ctx.request);
     const current = await internalIdentity(ctx);
     if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
     checkedInternalApplication(payload, selected.company);
@@ -1346,7 +1354,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         throw applicationError("The assignment request requires reconciliation.", 409);
       }
       if (!previous) {
-        await verifiedApplicationOwner(assignee);
+        await verifiedApplicationOwner(assignee, ctx.request);
         const authorized = await internalIdentity(ctx);
         if (assignee !== authorized.erpUser) requireCapability(authorized, "admin:manage");
         checkedInternalApplication(payload, company);
@@ -1375,7 +1383,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const internalTasks = createInternalTaskWorkflow({ db, erpSite, providers: {
     validate: validateInternalTarget,
     createTask: async (ctx, { payload, company }) => {
-      await verifiedApplicationOwner(payload.assignee);
+      await verifiedApplicationOwner(payload.assignee, ctx.request);
       const current = await internalIdentity(ctx);
       if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
       checkedInternalApplication(payload, company);

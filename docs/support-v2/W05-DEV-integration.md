@@ -47,6 +47,8 @@ The authoritative Support-to-DevPulse timer/own-time adapter is specifically mis
 
 ## Verification scope
 
-New synthetic coverage:16 catalog cases,24 orchestration/restart cases,18 UI/recovery cases and17 service/HTTP cases. Existing shared-service/Client authorization regressions are included in Azure definition194. Client renderer, index.html and CSS must retain byte parity with b434c039. All actual results must be read from the native Azure build/test run for the committed revision.
+New synthetic coverage:16 catalog cases,24 orchestration/restart cases,18 UI/recovery cases and18 service/HTTP cases (76 new cases in total). Existing shared-service/Client authorization regressions are included in Azure definition194. Client renderer, index.html and CSS must retain byte parity with b434c039. All actual results must be read from the native Azure build/test run for the committed revision.
+
+The first W05 run, Azure10725/TestRun1001814 at 56226a0, reported213 passed and1 failed: a request without headers raised500 instead of401. The correction makes missing authentication fail with401 and adds a built-in Administrator regression: only its own verified ERP session can satisfy self-owner/self-assignee selection, while another Admin cannot inherit that session. The corrected revision requires a new native Azure result.
 
 W05 remains Pending Review after synthetic validation. T09 still requires actual own-time data and every later picker; T10 requires installed DEV Create Only/Create & Start and native Task/assignment/timer readback. Authenticated browser/device evidence is pending. No source helper, successful build or simulated timer receipt constitutes deployment or full acceptance.
