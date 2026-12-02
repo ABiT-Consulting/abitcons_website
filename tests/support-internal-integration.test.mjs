@@ -192,7 +192,8 @@ async function withFixture(run, config = {}) {
         timerEvents.push(structuredClone(input));
         return config.timer(input, { users, tasks, todos, timerEvents });
       }, ...config.timerFlags } : null;
-    const serviceOptions = { rootDir: directory, internalTaskTimer: timer, assignmentWritesEnabled: config.assignment === true,
+    const serviceOptions = { rootDir: directory, internalTaskTimer: timer, assignmentClock: () => timeMs,
+      assignmentWritesEnabled: config.assignment === true,
       assignmentContract: config.contractMissing !== true ? { version: 1, environment: "DEV", verified: true, erpSite: SITE,
         nativeNotificationsSuppressed: true, assignmentApi: "frappe.desk.form.assign_to", reviewId: "synthetic-contract",
         reviewedBy: "fixture-only", expiresAt: "2099-01-01T00:00:00Z", approvedDevProjectIds: config.approvedDevProjectIds || [PROJECT, OTHER_PROJECT] } : null };
@@ -367,8 +368,13 @@ test("Staff create-only persists private application-bound work, exact self assi
     const own = myTasks.value.catalog.tasks.find(row => row.id === result.taskId);
     assert.equal(own.origin, "INTERNAL");
     assert.equal(own.application.id, f.app.id);
-    assert.equal(own.ownTimeSeconds, null);
-    assert.equal(own.ownTimeStatus, "unavailable");
+    assert.equal(own.ownTimeSeconds, 0);
+    assert.equal(own.ownTimeStatus, "verified");
+    assert.ok(f.events.some(event => event.method === "GET" && event.path === "/api/resource/Employee" &&
+      event.filters.some(([field, operator, value]) => field === "user_id" && operator === "=" && value === STAFF)));
+    assert.ok(f.events.some(event => event.method === "GET" && event.path === "/api/resource/Timesheet" &&
+      event.filters.some(([field, operator, value]) => field === "employee" && operator === "=" && value === "EMP-FIXTURE-0")));
+    assert.equal(f.events.filter(event => event.method === "POST" && event.path === "/api/resource/Timesheet").length, 0);
     assert.equal(own.canStart, false);
   });
 });
@@ -853,7 +859,7 @@ test("W07 explicit reassign closes only prior native assignee, keeps Task and re
     assert.equal(f.taskWrites().length, 0);
     assert.equal(f.events.filter(event => event.method === "POST" && event.path.includes("Timesheet")).length, 0);
     assert.equal(f.inspectDb.prepare("SELECT previous_assignee FROM support_assignment_events").get().previous_assignee, STAFF);
-  }, { assignment: true });
+  }, { assignment: true, nativeTimer: true });
 });
 
 test("W07 lost assignment reply stays pending until exact readback; receipt reconciliation never posts twice", async () => {
@@ -966,8 +972,15 @@ test("W07 reassign retains old elapsed timer and W10 saves it without reassignin
     const state = await f.service.getAssignmentState(admin.request, OWN_TASK);
     await f.service.assignTask(admin.request, OWN_TASK, { requestId: "assignment-with-running-time", action: "REASSIGN",
       assignee: OTHER, expectedVersion: state.version, reason: "Recorded handoff preserves previous elapsed time" });
+    const frozen = await f.service.getTimeState(staff.request);
+    assert.equal(frozen.active.find(row => row.id === started.id).status, "paused");
+    assert.equal(frozen.active.find(row => row.id === started.id).elapsedSeconds, 60);
+    assert.equal(f.timesheets.length, 0, "Reassignment must not auto-submit retained time");
+    f.advance(300);
+    await assert.rejects(f.service.timeAction(staff.request, started.id, "resume", {}), error => [403,409].includes(error.status));
     const done = await f.service.timeAction(staff.request, started.id, "stop", {});
     assert.equal(done.saveState, "VERIFIED"); assert.equal(done.elapsedSeconds, 60);
+    assert.equal(done.endedAt, "2026-12-02T07:01:00.000Z");
     assert.equal(f.todos.filter(row => row.reference_name === OWN_TASK && row.allocated_to === STAFF && row.status === "Open").length, 0);
     assert.equal(f.timesheets.length, 1);
   }, { nativeTimer: true, assignment: true });
@@ -1203,4 +1216,79 @@ test("root platform endpoint uses current native Staff authorization and leaves 
     assert.equal((await f.route("/api/support/platforms", staff.request)).status, 403);
     assert.equal(f.taskWrites().length, 0); assert.equal(f.assignmentWrites().length, 0);
   });
+});
+
+test("external native assignment removal freezes Stop evidence for review and never posts time with an invented cutoff", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF);
+    const started = await f.service.startTime(staff.request, {
+      requestId: "timer-external-removal-boundary-001", taskId: OWN_TASK, applicationId: f.app.id,
+      activity: "Development", description: "Retain original clock for audited review" });
+    f.advance(60);
+    f.todos.find(row => row.name === "TODO-TASK-STAFF").status = "Cancelled";
+    f.advance(300);
+    await assert.rejects(f.service.timeAction(staff.request, started.id, "stop", {}),
+      error => error.status === 409 && error.code === "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED");
+    const intent = f.timerStore.db.prepare("SELECT * FROM support_timer_saves WHERE session_id=?").get(started.id);
+    assert.equal(intent.state, "PENDING"); assert.equal(intent.seconds, 360);
+    assert.equal(f.timerStore.get(started.id, STAFF).status, "needs_review");
+    assert.equal(f.timerStore.get(started.id, STAFF).elapsed_ms, 360000);
+    assert.equal(f.timesheets.length, 0);
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_timer_assignment_fences").get().n, 0);
+  }, { nativeTimer: true });
+});
+
+test("Shared native reassignment freezes the full selection and delayed Stop saves only its original exact allocation", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), admin = await f.login(ADMIN);
+    const otherTask = "TASK-SHARED-REASSIGN-SECOND";
+    f.tasks.push({ ...f.tasks.find(row => row.name === OWN_TASK), name: otherTask });
+    f.todos.push({ name: "TODO-SHARED-REASSIGN-SECOND", reference_type: "Task",
+      reference_name: otherTask, allocated_to: STAFF, status: "Open" });
+    f.workItems.record({ erpTaskId: otherTask, origin: "INTERNAL", customerVisible: false },
+      { actor: ADMIN, reason: "Synthetic shared handoff integration" });
+    f.applications.assignPrimary({ erpTaskId: otherTask, origin: "INTERNAL", company: COMPANY,
+      projectId: PROJECT, applicationId: f.app.id },
+      { actor: ADMIN, reason: "Synthetic shared handoff integration", expectedRevision: 0 });
+    const started = await f.route("/api/support/time/shared", staff.request, { method: "POST", body: {
+      requestId: "shared-native-reassign-clock-001",
+      tasks: [OWN_TASK, otherTask].map(taskId => ({ taskId, projectId: PROJECT, applicationId: f.app.id, weight: 1 })),
+      activity: "Development", description: "Preserve shared ownership at native reassignment" } });
+    assert.equal(started.status, 200, started.text);
+    f.advance(120);
+    const state = await f.service.getAssignmentState(admin.request, OWN_TASK);
+    const assigned = await f.route("/api/support/tasks/" + OWN_TASK + "/assignment", admin.request, {
+      method: "POST", body: { requestId: "shared-native-reassign-owner-001", action: "REASSIGN",
+        assignee: OTHER, expectedVersion: state.version, reason: "Verified shared timer ownership handoff" } });
+    assert.equal(assigned.status, 200, assigned.text); assert.equal(assigned.value.verified, true);
+    assert.equal(f.todos.find(row => row.name === "TODO-TASK-STAFF").status, "Cancelled");
+    assert.equal(f.todos.find(row => row.name === "TODO-SHARED-REASSIGN-SECOND").status, "Open");
+    assert.equal(f.timesheets.length, 0);
+    const raw = f.timerStore.db.prepare("SELECT * FROM shared_sessions WHERE id=?").get(started.value.id);
+    assert.equal(raw.status, "paused"); assert.equal(raw.elapsed_ms, 120000);
+    const originalSelection = raw.tasks_json;
+    f.advance(300);
+    const resumed = await f.route("/api/support/time/shared/" + started.value.id + "/resume", staff.request,
+      { method: "POST", body: {} });
+    assert.ok([403,409].includes(resumed.status), resumed.text);
+    const stopped = await f.route("/api/support/time/shared/" + started.value.id + "/stop", staff.request,
+      { method: "POST", body: {} });
+    assert.equal(stopped.status, 200, stopped.text); assert.equal(stopped.value.verified, true);
+    assert.equal(stopped.value.elapsedSeconds, 120);
+    assert.equal(stopped.value.endedAt, "2026-12-02T07:02:00.000Z");
+    assert.deepEqual(stopped.value.allocation.map(row => row.seconds), [60,60]);
+    assert.equal(f.timerStore.db.prepare("SELECT tasks_json FROM shared_sessions WHERE id=?").get(started.value.id).tasks_json,
+      originalSelection);
+    assert.equal(f.timesheets.length, 1); assert.equal(f.timesheets[0].employee, "EMP-FIXTURE-0");
+    assert.deepEqual(new Set(f.timesheets[0].time_logs.map(row => row.task)), new Set([OWN_TASK, otherTask]));
+    assert.ok(f.timesheets[0].time_logs.every(row => row.is_billable === 0));
+    const repeated = await f.route("/api/support/time/shared/" + started.value.id + "/stop", staff.request,
+      { method: "POST", body: {} });
+    assert.equal(repeated.status, 200, repeated.text);
+    assert.equal(repeated.value.timesheet, stopped.value.timesheet);
+    assert.equal(f.events.filter(event => event.method === "POST" && event.path === "/api/resource/Timesheet").length, 1);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 1);
+  }, { nativeTimer: true, assignment: true });
 });

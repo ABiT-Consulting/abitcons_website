@@ -182,8 +182,12 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
   const validateSelection = async (scope, input, stage, frozen = null) => {
     const proofs = [];
     for (const task of input.tasks) {
+      const originalAssignment = frozen?.mode === "SHARED" ?
+        parse(frozen.proof_json).find(value => value.taskId === task.taskId)?.assignment || null : null;
       const proof = await authorize(scope, stage, { ...task, activity: input.activity,
-        description: input.description, ...(input.fromMs !== undefined ? { fromMs: input.fromMs, toMs: input.toMs } : {}) });
+        description: input.description, ...(input.fromMs !== undefined ? { fromMs: input.fromMs, toMs: input.toMs } : {}),
+        ...(frozen?.mode === "SHARED" ? { originalAssignment, sessionId: frozen.session_id,
+          assignmentCutoff: timer.assignmentCutoffFor(scope, frozen.session_id, task.taskId, originalAssignment) } : {}) });
       assignmentProof(proof, scope, task, stage, input);
       proofs.push(proof);
     }
@@ -255,6 +259,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       verified: verified || ["running", "paused", "discarded"].includes(raw.status),
       saveState: intent?.state || (raw.status === "discarded" ? "ZERO_DURATION" : "NOT_REQUESTED"),
       errorCode: intent?.errorCode || raw.errorCode || null, serverNow: new Date(now()).toISOString(),
+      assignmentBoundary: timer.assignmentBoundaryFor?.(scope.erpUser, b.session_id) || null,
     };
   };
   const bodyFor = (scope, b, segments) => {
@@ -327,6 +332,9 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
   const sendFrozen = async (scope, b) => {
     try { return await writer.send(scope, b.session_id, callbacks(scope, b)); }
     catch (error) {
+      if (error?.code === "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED" && save(scope, b.session_id)?.state === "PENDING") {
+        callbacks(scope, b).onPending({ errorCode: error.code });
+      }
       if (error && ![401, 403].includes(error.status)) error.timer = dto(scope, b);
       throw error;
     }
@@ -353,6 +361,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         if (existing.mode !== "SHARED" || existing.payload_hash !== sha(input)) fail(409, "This time request has different frozen details.");
         return current.row(existing.session_id, scope.erpUser);
       }
+      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
       const result = callback();
       insertBinding(scope, result.id, "SHARED", input, details);
       return result;
@@ -374,16 +383,30 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
   const resumeShared = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id, "SHARED");
     await writer.assertOwnership(scope);
-    await validateSelection(scope, parse(b.payload_json), "resume", b);
+    const details = await validateSelection(scope, parse(b.payload_json), "resume", b);
     const row = shared.row(id, scope.erpUser);
     if (row.status === "running") return dto(scope, b);
     const last = shared.segments(id).at(-1);
     if (last && now() < last.to_ms) fail(409, "Server clock moved behind the last segment; review retained evidence.");
-    shared.resume({ user: scope.erpUser }, id);
+    const target = facade();
+    target.transaction = callback => store.transaction(() => {
+      timer.assertAssignmentResumeAllowed(scope, id);
+      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
+      const result = callback();
+      db.prepare("UPDATE shared_sessions SET ended_ms=NULL,error_code=NULL WHERE id=? AND user=? AND status='running'")
+        .run(id, scope.erpUser);
+      return result;
+    });
+    engine(target).resume({ user: scope.erpUser }, id);
     return dto(scope, b);
   };
   const freezeShared = (scope, b) => {
-    const target = facade(), current = engine(target);
+    const target = facade();
+    const frozen = shared.row(b.session_id, scope.erpUser);
+    if (frozen?.status === "paused" && frozen.error_code === "ASSIGNMENT_BOUNDARY_FROZEN" && frozen.ended_ms !== null) {
+      target.now = () => frozen.ended_ms;
+    }
+    const current = engine(target);
     target.transaction = callback => store.transaction(() => {
       if (save(scope, b.session_id)) return current.row(b.session_id, scope.erpUser);
       const row = callback(), segments = current.segments(b.session_id);
@@ -412,6 +435,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
   const stopShared = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id, "SHARED");
     await authorize(scope, "stop");
+    timer.assertAssignmentSaveAllowed(scope, id);
     let row = shared.row(id, scope.erpUser);
     if (["completed", "discarded"].includes(row.status)) return dto(scope, b);
     if (!save(scope, id) && ["running", "paused"].includes(row.status)) {
@@ -574,5 +598,6 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     };
   };
   return Object.freeze({ available: true, startShared, pauseShared, resumeShared, stopShared,
-    reconcileShared, manual, reconcileManual, startIndependent, requestStatus, status });
+    reconcileShared, manual, reconcileManual, startIndependent, requestStatus, status,
+    freezeAssignment: (scope, boundary) => timer.freezeAssignment(scope, boundary) });
 }

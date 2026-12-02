@@ -45,7 +45,7 @@ function fixture(t) {
       const company = state.company;
       return { verified: true, erpSite: SITE, erpUser: scope.erpUser, company,
         taskId: meta.taskId, projectId: meta.projectId, approved: state.approved, taskStatus: "Working",
-        assignment: state.assigned ? { name: "TODO-" + meta.taskId, reference_type: "Task",
+        assignment: state.assigned ? { name: (state.toDoPrefix || "TODO-") + meta.taskId, reference_type: "Task",
           reference_name: meta.taskId, allocated_to: scope.erpUser, status: "Open" } : null,
         application: { applicationId: meta.applicationId, code: "APP", name: state.appName, category: "WEB", revision: 1 },
         employee: state.employee ? { name: "EMP-1", user_id: scope.erpUser, company } : null,
@@ -53,6 +53,12 @@ function fixture(t) {
           verified: true, complete: true, taskId: meta.taskId, erpUser: scope.erpUser,
           intervals: [{ fromMs: state.historicalStart, toMs: null, sourceId: "TODO-HISTORY-" + meta.taskId }],
         } : null };
+    },
+    async authorizeAssignmentFreeze(scope, boundary) {
+      if (state.onFreezeAuthorization) return state.onFreezeAuthorization(scope, boundary);
+      return { verified: state.allowed, complete: true, erpSite: SITE, erpUser: scope.erpUser,
+        isAdmin: scope.erpUser === "admin@example.test", taskId: boundary.taskId,
+        previousAssignee: boundary.previousAssignee, toDoIds: boundary.toDoIds };
     },
     async assertWriter() {
       return { verified: state.writer, exclusive: state.writer, previousWriterFenced: state.writer,
@@ -549,4 +555,39 @@ test("unverified historical assignment retains a durable manual intake without a
   const result = await f.multi.manual(SCOPE, input);
   assert.equal(result.status, "completed");
   assert.equal(f.state.posted.length, 1);
+});
+
+test("W07 reassignment freezes the entire shared selection at one audited boundary without reallocation or automatic save", async t => {
+  const f = fixture(t), input = sharedInput(), started = await f.multi.startShared(SCOPE, input);
+  f.advance(120000);
+  const boundary = { erpSite: SITE, actor: "admin@example.test", requestId: "shared-assignment-boundary-001",
+    taskId: task(2).taskId, previousAssignee: USER, toDoIds: ["TODO-" + task(2).taskId],
+    boundaryMs: Math.floor(f.state.now / 1000) * 1000, boundaryBasis: "AUTHORIZED_PRE_REMOVE" };
+  const admin = { erpSite: SITE, erpUser: boundary.actor };
+  const originalSelection = f.store.db.prepare("SELECT tasks_json FROM shared_sessions WHERE id=?").get(started.id).tasks_json;
+  const receipt = await f.multi.freezeAssignment(admin, boundary);
+  assert.equal(receipt.verified, true); assert.deepEqual(receipt.frozenSessionIds, [started.id]);
+  assert.equal(f.state.posted.length, 0); assert.equal(f.intent(started.id), undefined);
+  f.advance(300000);
+  const laterBoundary = { ...boundary, requestId: "shared-assignment-boundary-002",
+    taskId: task(1).taskId, toDoIds: ["TODO-" + task(1).taskId],
+    boundaryMs: Math.floor(f.state.now / 1000) * 1000 };
+  const laterReceipt = await f.multi.freezeAssignment(admin, laterBoundary);
+  assert.equal(laterReceipt.verified, true);
+  assert.equal(laterReceipt.boundaryMs, boundary.boundaryMs + 300000);
+  assert.equal(f.store.db.prepare("SELECT ended_ms FROM shared_sessions WHERE id=?").get(started.id).ended_ms,
+    boundary.boundaryMs, "A later member handoff must preserve the original interval end");
+  f.reopen();
+  assert.deepEqual(await f.multi.freezeAssignment(admin, boundary), receipt);
+  const state = await f.multi.status(SCOPE);
+  assert.equal(state.active[0].status, "paused"); assert.equal(state.active[0].elapsedSeconds, 120);
+  await assert.rejects(f.multi.resumeShared(SCOPE, started.id), { status: 409 });
+  assert.equal(f.store.db.prepare("SELECT tasks_json FROM shared_sessions WHERE id=?").get(started.id).tasks_json, originalSelection);
+  const stopped = await f.multi.stopShared(SCOPE, started.id);
+  assert.equal(stopped.verified, true); assert.equal(stopped.elapsedSeconds, 120);
+  assert.deepEqual(stopped.allocation.map(row => row.seconds), [40,40,40]);
+  assert.equal(stopped.endedAt, new Date(boundary.boundaryMs).toISOString());
+  assert.equal(f.state.posted.length, 1);
+  assert.equal(f.timer.assignmentCutoffFor(SCOPE, started.id, task(2).taskId,
+    { name: "TODO-" + task(2).taskId }).verified, true);
 });

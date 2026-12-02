@@ -98,3 +98,9 @@ tests/support-multi-time.test.mjs covers pinned source identity; same-store enfo
 The 34 core cases are supplemented by 18 focused Staff multi-time controller/rendering cases in tests/support-multi-time-ui.test.mjs. All tests run through Azure DevOps definition 194. Test results and exact commits belong in the package evidence after native Azure run readback. These synthetic fixtures do not establish installed native workflow acceptance.
 
 Still open: verified DEV ledger ownership/configuration; native ERP assignment/Employee/time permissions; installed historical assignment and complete overlap adapters; actual combined UI workflow; real native timer/readback; Client regression; cross-device sleep/offline behavior; migration/handoff rollback; and relevant T23–T25 acceptance. Native ERP validation remains authoritative. No production activation, real-recipient message or original DevPulse modification is part of this checkpoint.
+
+## Reassignment cutoff integration
+
+A W07 reassignment uses W10's same-ledger freezeAssignment seam; W11 delegates to it rather than opening a second timer store or writer. If the affected Task is in a Shared selection, the entire group is paused at the durable authorized cutoff with selection/weights unchanged. No automatic native save occurs. Delayed Stop allocates only the frozen whole seconds; a frozen group must finish before a new group can start.
+
+Shared Start checks every selected original ToDo against persistent assignment fences inside the state transaction. Resume of an interval already frozen by a handoff is denied. Before native save, each selected Task supplies its immutable original assignment and, where relevant, a same-ledger cutoff covering the entire frozen SaveIntent. Direct native removal without historical proof remains Needs Review with no native POST. An unresolved legacy group or conflicting already-frozen intent prevents W07 from emitting assignment success.

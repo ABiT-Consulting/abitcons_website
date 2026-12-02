@@ -371,3 +371,58 @@ test("assignment and timer renderers escape user-controlled text and attributes"
   assert.doesNotMatch(timerHtml, /<img|<script>/);
   assert.match(timerHtml, /&lt;img/);
 });
+
+const handoff = { requestId: "assignment-handoff-ui", taskId: TASK, boundaryMs: 1770000000000,
+  receiptId: "assignment-time:fixture", verified: true, requiresReview: false };
+
+test("single and independent frozen handoff intervals retain Stop but never render Resume", () => {
+  for (const mode of ["SINGLE", "INDEPENDENT"]) {
+    const state = { authorized: true, time: time() };
+    state.time.active = [{ ...started(), mode, status: "paused", elapsedSeconds: 65, assignmentBoundary: handoff }];
+    let html = renderSupportTime(state);
+    assert.doesNotMatch(html, /data-time-action="resume"/);
+    assert.match(html, /data-time-action="stop"/);
+    assert.match(html, /Choose Stop and save before starting a new session/);
+    assert.match(html, /0h 1m 5s/);
+    delete state.time.active[0].assignmentBoundary;
+    assert.match(renderSupportTime(state), /data-time-action="resume"/);
+  }
+});
+
+test("shared frozen handoff intervals keep retained time, Stop and pending reconciliation controls", () => {
+  const row = { ...started(), mode: "SHARED", requestId: "shared-handoff-ui",
+    status: "paused", elapsedSeconds: 65, tasks: [{ taskId: TASK }], assignmentBoundary: handoff };
+  const state = { authorized: true, time: { ...time(), multi: { ...identityFor(admin),
+    available: true, complete: true, active: [row], history: [] } } };
+  let html = renderSupportTime(state);
+  assert.doesNotMatch(html, /data-multi-action="resume"/);
+  assert.match(html, /data-multi-action="stop"/);
+  assert.match(html, /This interval cannot resume/);
+  row.status = "needs_review"; row.saveState = "PENDING";
+  html = renderSupportTime(state);
+  assert.match(html, /data-multi-action="reconcile"/);
+  assert.match(html, /data-multi-action="stop"/);
+  row.status = "paused"; row.assignmentBoundary = { ...handoff, verified: false, requiresReview: true };
+  html = renderSupportTime(state);
+  assert.match(html, /Review the assignment boundary before saving/);
+  assert.doesNotMatch(html, /data-multi-action="resume"/);
+});
+
+test("known single and shared handoff intervals reject direct Resume requests while allowing Stop", async () => {
+  for (const shared of [false, true]) {
+    const row = { ...started(), status: "paused", elapsedSeconds: 65, assignmentBoundary: handoff,
+      ...(shared ? { mode: "SHARED", requestId: "shared-handoff-controller", tasks: [{ taskId: TASK }] } : {}) };
+    const f = fixture({ handle: path => path.endsWith("/stop")
+      ? { ...row, status: "needs_review", verified: false, saveState: "PENDING" } : undefined });
+    if (shared) f.state.time.multi = { ...identityFor(admin), available: true, complete: true, active: [row], history: [] };
+    else f.state.time.active = [row];
+    await f.controller.loadTime();
+    const before = f.calls.length;
+    const action = verb => shared ? f.controller.multiAction("SHARED", row.id, verb) : f.controller.timerAction(row.id, verb);
+    assert.equal(await action("resume"), null);
+    assert.equal(f.calls.length, before);
+    assert.match(f.controller.getState().error, /cannot resume/);
+    assert.equal((await action("stop")).id, row.id);
+    assert.equal(f.calls.filter(call => call.path.endsWith("/stop")).length, 1);
+  }
+});

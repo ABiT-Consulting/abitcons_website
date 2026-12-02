@@ -35,7 +35,7 @@ function fixture(t, options = {}) {
       "Fixture Customer", "Fixture Company", "PROJ-FIXTURE-1", 1800000000000);
   const state = {
     now: 1800000000000, allowed: true, eligible: true, rows: [], counter: 0,
-    calls: { authorize: [], reads: [], add: [], remove: [] },
+    calls: { authorize: [], reads: [], add: [], remove: [], freeze: [] },
   };
   const providers = {
     async authorize(ctx, scope) {
@@ -56,6 +56,14 @@ function fixture(t, options = {}) {
       if (state.onAdd) return state.onAdd(ctx, scope);
       state.rows.push(native("TODO-" + (++state.counter), scope.assignee, scope.taskId));
       return { ignoredNativeMethodResult: true };
+    },
+    async freezeAssignmentTime(ctx, scope) {
+      state.calls.freeze.push(scope);
+      if (state.onFreeze) return state.onFreeze(ctx, scope);
+      return { verified: true, complete: true, erpSite: SITE, requestId: scope.requestId,
+        taskId: scope.taskId, previousAssignee: scope.previousAssignee, boundaryMs: scope.boundaryMs,
+        ledgerId: "synthetic-assignment-fixture-ledger", receiptId: "fixture-boundary:" + scope.requestId,
+        frozenSessionIds: [] };
     },
     async removeAssignment(ctx, scope) {
       state.calls.remove.push(scope);
@@ -408,11 +416,12 @@ test("a removed verified assignment makes the old receipt pending and timers ine
   assert.equal(f.ticket().approval_state, "PENDING_REVIEW");
   assert.equal((await f.workflow.status(ADMIN, TASK)).state, "LOST");
   await assert.rejects(f.workflow.execute(ADMIN, await f.input({ requestId: "restore-request-0002" })), { status: 409 });
-  const restored = await f.workflow.execute(ADMIN, await f.input({
+  await assert.rejects(f.workflow.execute(ADMIN, await f.input({
     requestId: "restore-request-0003", action: "REASSIGN", reason: "Explicitly restore verified assignment",
-  }));
-  assert.equal(restored.verified, true);
-  assert.equal(f.state.calls.add.length, 2);
+  })), pending);
+  assert.equal(f.row("restore-request-0003").error_code, "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED");
+  assert.equal(f.state.calls.add.length, 1);
+  assert.equal(f.workflow.events().length, 1);
 });
 
 test("old command after a later reassignment cannot return a stale verified ACK", async t => {
@@ -485,4 +494,57 @@ test("native assignment changed during final authorization cannot emit a stale v
   assert.equal(f.ticket().approval_state, "PENDING_REVIEW");
   assert.equal(f.workflow.events().length, 0);
   assert.equal(f.workflow.isTaskPending(TASK), true);
+});
+
+
+test("reassign never mutates native ownership or emits success without exact same-ledger timer boundary proof", async t => {
+  const f = fixture(t);
+  f.state.rows = [native("TODO-OLD", OLD)];
+  f.state.onFreeze = async (_ctx, value) => ({ verified: false, complete: true, erpSite: SITE,
+    requestId: value.requestId, taskId: TASK, previousAssignee: OLD, boundaryMs: value.boundaryMs });
+  const input = await f.input({ action: "REASSIGN", reason: "Review elapsed ownership" });
+  await assert.rejects(f.workflow.execute(ADMIN, input), pending);
+  assert.equal(f.state.calls.add.length, 0); assert.equal(f.state.calls.remove.length, 0);
+  assert.equal(f.workflow.events().length, 0); assert.equal(f.ticket().approval_state, "PENDING_REVIEW");
+  const row = f.db.prepare("SELECT * FROM support_assignment_time_boundaries").get();
+  assert.equal(row.boundary_ms, Math.floor(f.state.now / 1000) * 1000);
+  assert.equal(row.receipt_json, null);
+  assert.throws(() => f.db.exec("UPDATE support_assignment_time_boundaries SET boundary_ms=boundary_ms+1000"), /immutable/);
+});
+
+test("lost boundary acknowledgement resumes the immutable command after restart without duplicate native dispatch", async t => {
+  const f = fixture(t); f.state.rows = [native("TODO-OLD", OLD)];
+  const input = await f.input({ action: "REASSIGN", reason: "Review replayable boundary" });
+  let receipt, first = true;
+  f.state.onFreeze = async (_ctx, value) => {
+    receipt ||= { verified: true, complete: true, erpSite: SITE, requestId: value.requestId,
+      taskId: TASK, previousAssignee: OLD, boundaryMs: value.boundaryMs,
+      ledgerId: "synthetic-existing-ledger", receiptId: "synthetic-one-boundary", frozenSessionIds: ["fixture-timer"] };
+    if (first) { first = false; throw new Error("Lost receipt after durable ledger commit"); }
+    return receipt;
+  };
+  await assert.rejects(f.workflow.execute(ADMIN, input), pending);
+  assert.equal(f.state.calls.add.length, 0);
+  const cutoff = receipt.boundaryMs;
+  f.state.now += 10000; f.reopen();
+  const result = await f.workflow.execute(ADMIN, input);
+  assert.equal(result.verified, true);
+  assert.equal(f.state.calls.add.length, 1); assert.equal(f.state.calls.remove.length, 1);
+  assert.equal(f.workflow.events().length, 1);
+  assert.ok(f.state.calls.freeze.every(value => value.boundaryMs === cutoff));
+  assert.equal(JSON.parse(f.db.prepare("SELECT receipt_json FROM support_assignment_time_boundaries").get().receipt_json).receiptId,
+    "synthetic-one-boundary");
+});
+
+test("external removal before the controlled boundary cannot be replaced by observation-time proof", async t => {
+  const f = fixture(t); f.state.rows = [native("TODO-OLD", OLD)];
+  const input = await f.input({ action: "REASSIGN", reason: "Native ownership changed elsewhere" });
+  f.state.onRead = async (_ctx, meta) => {
+    if (meta.stage === "before-write") f.state.rows = [native("TODO-EXTERNAL-NEW", TARGET)];
+    return { verified: true, complete: true, erpSite: SITE, taskId: TASK, assignments: f.state.rows };
+  };
+  await assert.rejects(f.workflow.execute(ADMIN, input), pending);
+  assert.equal(f.row(input.requestId).error_code, "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED");
+  assert.equal(f.state.calls.freeze.length, 0); assert.equal(f.state.calls.add.length, 0);
+  assert.equal(f.workflow.events().length, 0);
 });

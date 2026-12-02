@@ -143,6 +143,17 @@ export function createAssignmentWorkflow({
       " native_todo_id TEXT,event_id TEXT,error_code TEXT,lease_token TEXT,lease_until INTEGER NOT NULL DEFAULT 0,",
       " created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,PRIMARY KEY(erp_site,request_id)",
       ");",
+      "CREATE TABLE IF NOT EXISTS support_assignment_time_boundaries(",
+      " erp_site TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,actor TEXT NOT NULL,",
+      " previous_assignee TEXT NOT NULL,to_do_ids_json TEXT NOT NULL,boundary_ms INTEGER NOT NULL,",
+      " boundary_basis TEXT NOT NULL CHECK(boundary_basis='AUTHORIZED_PRE_REMOVE'),receipt_json TEXT,created_ms INTEGER NOT NULL,",
+      " PRIMARY KEY(erp_site,request_id)",
+      ");",
+      "CREATE TRIGGER IF NOT EXISTS support_assignment_boundary_immutable BEFORE UPDATE ON support_assignment_time_boundaries",
+      " WHEN OLD.erp_site!=NEW.erp_site OR OLD.request_id!=NEW.request_id OR OLD.task_id!=NEW.task_id OR OLD.actor!=NEW.actor",
+      " OR OLD.previous_assignee!=NEW.previous_assignee OR OLD.to_do_ids_json!=NEW.to_do_ids_json OR OLD.boundary_ms!=NEW.boundary_ms",
+      " OR OLD.boundary_basis!=NEW.boundary_basis OR (OLD.receipt_json IS NOT NULL AND OLD.receipt_json IS NOT NEW.receipt_json)",
+      " BEGIN SELECT RAISE(ABORT,'Assignment time boundary and receipt are immutable'); END;",
       "CREATE TABLE IF NOT EXISTS support_assignment_events(",
       " erp_site TEXT NOT NULL,event_id TEXT NOT NULL,task_id TEXT NOT NULL,state_revision INTEGER NOT NULL,",
       " actor TEXT NOT NULL,assignee TEXT NOT NULL,previous_assignee TEXT,native_todo_id TEXT NOT NULL,",
@@ -315,12 +326,88 @@ export function createAssignmentWorkflow({
       throw pending(row, "Unexpected concurrent native assignments require review. Existing collaborators were preserved.");
     }
   }
+  const timeBoundary = requestId => db.prepare(
+    "SELECT * FROM support_assignment_time_boundaries WHERE erp_site=? AND request_id=?").get(erpSite, requestId) || null;
+  const previousAssignments = row => {
+    const payload = JSON.parse(row.payload_json);
+    return JSON.parse(row.baseline_json).filter(item => item.allocated_to !== payload.assignee);
+  };
+  async function freezePreviousTime(ctx, requestId, token, records) {
+    let row = command(requestId);
+    const payload = JSON.parse(row.payload_json), previous = previousAssignments(row);
+    if (payload.action !== "REASSIGN" || !previous.length) {
+      // A previously verified native ToDo disappeared outside this workflow.
+      // Poll time cannot establish its historical cutoff, even when restoring
+      // the same user. Retain the command for a reviewed native-audit resolution.
+      const current = state(row.task_id);
+      if (payload.action === "REASSIGN" && current?.assignee && !JSON.parse(row.baseline_json).length) {
+        change(requestId, token, { error_code: "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED" }, "EXTERNAL_BOUNDARY_REVIEW_REQUIRED");
+        throw pending(command(requestId), "The prior native assignment was removed outside this workflow. Its audited time boundary is required before reassignment.");
+      }
+      return;
+    }
+    if (previous.length !== 1) throw pending(row, "An exact original assignment is required for the timer boundary.");
+    let boundary = timeBoundary(requestId);
+    if (!boundary) {
+      if (row.add_dispatched || row.remove_dispatched || !records.some(item => item.name === previous[0].name &&
+          item.allocated_to === previous[0].allocated_to)) {
+        change(requestId, token, { error_code: "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED" }, "EXTERNAL_BOUNDARY_REVIEW_REQUIRED");
+        throw pending(command(requestId), "Native assignment changed before a durable timer boundary. Exact native history requires review.");
+      }
+      transaction(db, () => {
+        if (!owned(requestId, token)) throw fail("Assignment claim expired before the timer boundary.", 409);
+        db.prepare("INSERT OR IGNORE INTO support_assignment_time_boundaries(erp_site,request_id,task_id,actor," +
+          "previous_assignee,to_do_ids_json,boundary_ms,boundary_basis,created_ms) VALUES(?,?,?,?,?,?,?,?,?)")
+          .run(erpSite, requestId, row.task_id, row.actor, previous[0].allocated_to,
+            JSON.stringify(previous.map(item => item.name).sort()), Math.floor(now() / 1000) * 1000,
+            "AUTHORIZED_PRE_REMOVE", now());
+        audit(row.task_id, requestId, row.actor, "ASSIGNMENT_TIME_BOUNDARY_RECORDED");
+      });
+      boundary = timeBoundary(requestId);
+    }
+    if (typeof providers.freezeAssignmentTime !== "function") {
+      change(requestId, token, { error_code: "AUTHORITATIVE_TIMER_BOUNDARY_UNAVAILABLE" }, "TIME_BOUNDARY_PENDING");
+      throw pending(command(requestId), "The authoritative timer ledger must verify the reassignment boundary before native mutation.");
+    }
+    await authorize(ctx, payload, "freeze-time");
+    const value = { ...scope(ctx, payload, "freeze-time"),
+      previousAssignee: boundary.previous_assignee, toDoIds: JSON.parse(boundary.to_do_ids_json),
+      boundaryMs: boundary.boundary_ms, boundaryBasis: boundary.boundary_basis };
+    let proof;
+    try { proof = await providers.freezeAssignmentTime(ctx, value); }
+    catch (error) {
+      if (owned(requestId, token)) change(requestId, token, { error_code: "ASSIGNMENT_TIME_BOUNDARY_PENDING" }, "TIME_BOUNDARY_PENDING");
+      throw error;
+    }
+    if (proof?.verified !== true || proof.complete !== true || proof.erpSite !== erpSite ||
+        proof.requestId !== requestId || proof.taskId !== row.task_id || proof.previousAssignee !== value.previousAssignee ||
+        proof.boundaryMs !== value.boundaryMs || typeof proof.ledgerId !== "string" || !proof.ledgerId ||
+        typeof proof.receiptId !== "string" || !proof.receiptId || !Array.isArray(proof.frozenSessionIds) ||
+        proof.frozenSessionIds.some(item => typeof item !== "string" || !item) ||
+        new Set(proof.frozenSessionIds).size !== proof.frozenSessionIds.length) {
+      change(requestId, token, { error_code: "ASSIGNMENT_TIME_BOUNDARY_PENDING" }, "TIME_BOUNDARY_PENDING");
+      throw pending(command(requestId), "The same timer ledger did not verify all affected clocks. No assignment success can be emitted.");
+    }
+    await authorize(ctx, payload, "freeze-time-commit");
+    transaction(db, () => {
+      if (!owned(requestId, token)) throw fail("Assignment claim expired after the timer boundary. Reconcile this command.", 409);
+      const existing = timeBoundary(requestId);
+      const receipt = JSON.stringify(proof);
+      if (existing.receipt_json && existing.receipt_json !== receipt) throw fail("Timer boundary receipt changed; review is required.", 409);
+      if (!existing.receipt_json) db.prepare(
+        "UPDATE support_assignment_time_boundaries SET receipt_json=? WHERE erp_site=? AND request_id=?")
+        .run(receipt, erpSite, requestId);
+      audit(row.task_id, requestId, row.actor, "ASSIGNMENT_TIME_BOUNDARY_VERIFIED", {
+        receiptId: proof.receiptId, boundaryMs: proof.boundaryMs, ledgerId: proof.ledgerId });
+    });
+  }
   async function finalize(ctx, requestId, token) {
     let row = command(requestId);
     const payload = JSON.parse(row.payload_json);
     let records = await readNative(ctx, payload, "verify");
     guardObserved(row, records);
     if (!owned(requestId, token) || !exact(records, payload.assignee)) return false;
+    await freezePreviousTime(ctx, requestId, token, records);
     // Revalidate current authority after the awaited readback. No cached role can
     // commit approval or release an AssignmentVerified event.
     await authorize(ctx, payload, "commit");
@@ -358,6 +445,12 @@ export function createAssignmentWorkflow({
     if (!owned(requestId, token)) return;
     if (exact(records, payload.assignee)) { await finalize(ctx, requestId, token); return; }
     if (readOnly) return;
+    await freezePreviousTime(ctx, requestId, token, records);
+    // Provider calls await native authority. Refresh the exact native set before
+    // any mutation; the durable timer fence already denies stale Start/Resume.
+    records = await readNative(ctx, payload, "after-time-boundary");
+    guardObserved(row, records);
+    if (!owned(requestId, token)) return;
     if (!records.some(item => item.allocated_to === payload.assignee)) {
       if (row.add_dispatched) return; // An uncertain write is never automatically repeated.
       await authorize(ctx, payload, "add");

@@ -23,7 +23,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   const unavailable = () => fail(503, "The authoritative DevPulse timer writer is not configured for this DEV environment.");
   if (!available) return Object.freeze({
     available: false, supportsIdempotency: false, supportsIndependent: false, start: unavailable, pause: unavailable, resume: unavailable,
-    stop: unavailable, reconcile: unavailable, requestStatus: unavailable, listActivities: unavailable,
+    stop: unavailable, reconcile: unavailable, requestStatus: unavailable, listActivities: unavailable, freezeAssignment: unavailable,
     status: async () => ({ available: false, complete: false, active: [], history: [],
       unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" }),
   });
@@ -47,6 +47,14 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       body_hash TEXT NOT NULL,correlation TEXT NOT NULL,seconds INTEGER NOT NULL CHECK(seconds>=0),
       state TEXT NOT NULL CHECK(state IN ('PENDING','DISPATCHED','UNCERTAIN','VERIFIED','ZERO_DURATION')),
       timesheet TEXT,created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS support_timer_assignment_fences(
+      erp_site TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,previous_assignee TEXT NOT NULL,
+      payload_hash TEXT NOT NULL,payload_json TEXT NOT NULL,receipt_json TEXT NOT NULL,created_ms INTEGER NOT NULL,
+      PRIMARY KEY(erp_site,request_id));
+    CREATE TRIGGER IF NOT EXISTS support_timer_assignment_fence_immutable
+      BEFORE UPDATE ON support_timer_assignment_fences BEGIN SELECT RAISE(ABORT,'Assignment fence is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS support_timer_assignment_fence_no_delete
+      BEFORE DELETE ON support_timer_assignment_fences BEGIN SELECT RAISE(ABORT,'Assignment fence evidence must be preserved'); END;
     CREATE TABLE IF NOT EXISTS support_timer_audit(
       id INTEGER PRIMARY KEY AUTOINCREMENT,erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,
       session_id TEXT,event TEXT NOT NULL,detail TEXT,created_ms INTEGER NOT NULL);
@@ -119,6 +127,201 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   };
   const nativeWriter = createSupportTimeIntentWriter({ db, erpSite, now,
     providers: { ...providers, assertWriter } });
+  // Trusted server seam: the authenticated Admin remains the actor. The
+  // previous assignee is immutable command data, never a fabricated login.
+  const assignmentFences = (owner, taskId = null) => db.prepare(
+    "SELECT * FROM support_timer_assignment_fences WHERE erp_site=? AND previous_assignee=?" +
+      (taskId ? " AND task_id=?" : "") + " ORDER BY created_ms,request_id")
+    .all(erpSite, owner, ...(taskId ? [taskId] : []));
+  const assertAssignmentEligibility = (raw, taskId, assignment) => {
+    const scope = scopeOf(raw);
+    exact(taskId, "Task");
+    if (!assignment?.name) fail(403, "A current native ToDo is required.");
+    for (const fence of assignmentFences(scope.erpUser, taskId)) {
+      if (parseJson(fence.payload_json).toDoIds.includes(assignment.name)) {
+        fail(409, "This native assignment was frozen for a reviewed handoff. A genuinely new eligible assignment is required.");
+      }
+    }
+  };
+  const assertAssignmentSaveAllowed = (raw, id) => {
+    const scope = scopeOf(raw);
+    for (const fence of assignmentFences(scope.erpUser)) {
+      if (parseJson(fence.receipt_json).issues.some(issue => issue.sessionId === id)) {
+        fail(409, "Captured time crosses an uncertain assignment boundary. Preserve the immutable intent and obtain native-audit review.");
+      }
+    }
+  };
+  const assignmentBoundaryFor = (owner, id) => {
+    const fences = assignmentFences(owner);
+    for (let index = fences.length - 1; index >= 0; index--) {
+      const receipt = parseJson(fences[index].receipt_json);
+      if (receipt.frozenSessionIds.includes(id)) return {
+        requestId: receipt.requestId, taskId: receipt.taskId, boundaryMs: receipt.boundaryMs,
+        receiptId: receipt.receiptId, verified: receipt.verified, requiresReview: !receipt.verified };
+    }
+    return null;
+  };
+  const assertAssignmentResumeAllowed = (raw, id) => {
+    const scope = scopeOf(raw);
+    if (assignmentBoundaryFor(scope.erpUser, id)) {
+      fail(409, "This interval ended at an assignment handoff. Stop its retained time, then start a new session on a new eligible native assignment.");
+    }
+    assertAssignmentSaveAllowed(scope, id);
+  };
+  const assignmentCutoffFor = (raw, sessionId, taskId, originalAssignment) => {
+    const scope = scopeOf(raw), intent = saved(sessionId);
+    if (!intent || intent.erp_site !== erpSite || intent.erp_user !== scope.erpUser || !originalAssignment?.name) return null;
+    const segments = parseJson(intent.segments_json);
+    if (!Array.isArray(segments) || !segments.length ||
+        segments.some(segment => !Number.isSafeInteger(segment.fromMs) || !Number.isSafeInteger(segment.toMs) ||
+          segment.toMs < segment.fromMs)) return null;
+    const intervalEndMs = Math.max(...segments.map(segment => segment.toMs));
+    for (const fence of assignmentFences(scope.erpUser, taskId).reverse()) {
+      const receipt = parseJson(fence.receipt_json), payload = parseJson(fence.payload_json);
+      if (receipt.verified && receipt.complete && !receipt.issues.length &&
+          [...receipt.frozenSessionIds, ...receipt.settledSessionIds].includes(sessionId) &&
+          payload.toDoIds.includes(originalAssignment.name) && intervalEndMs <= receipt.boundaryMs) {
+        return { verified: true, complete: true, erpSite, erpUser: scope.erpUser, taskId, sessionId,
+          requestId: receipt.requestId, receiptId: receipt.receiptId, ledgerId,
+          boundaryMs: receipt.boundaryMs, nativeToDoIds: payload.toDoIds, intervalEndMs };
+      }
+    }
+    return null;
+  };
+  const freezeAssignment = async (raw, supplied) => {
+    const scope = scopeOf(raw);
+    if (typeof providers.authorizeAssignmentFreeze !== "function") fail(503, "Fresh Admin timer-boundary authorization is unavailable.");
+    if (!supplied || supplied.erpSite !== erpSite || supplied.actor !== scope.erpUser ||
+        supplied.boundaryBasis !== "AUTHORIZED_PRE_REMOVE" ||
+        !Number.isSafeInteger(supplied.boundaryMs) || supplied.boundaryMs < 0 ||
+        supplied.boundaryMs % 1000 || supplied.boundaryMs > now() ||
+        !Array.isArray(supplied.toDoIds) || !supplied.toDoIds.length ||
+        new Set(supplied.toDoIds).size !== supplied.toDoIds.length) fail(422, "An exact authorized server time boundary is required.");
+    const payload = { erpSite, actor: scope.erpUser, requestId: exact(supplied.requestId, "assignment request"),
+      taskId: exact(supplied.taskId, "Task"), previousAssignee: exact(supplied.previousAssignee, "previous assignee"),
+      toDoIds: supplied.toDoIds.map(value => exact(value, "native ToDo")).sort(),
+      boundaryMs: supplied.boundaryMs, boundaryBasis: "AUTHORIZED_PRE_REMOVE" };
+    const payloadHash = sha(JSON.stringify(payload));
+    const prior = () => db.prepare("SELECT * FROM support_timer_assignment_fences WHERE erp_site=? AND request_id=?")
+      .get(erpSite, payload.requestId) || null;
+    let existing = prior();
+    if (existing && existing.payload_hash !== payloadHash) fail(409, "The assignment boundary has different immutable details.");
+    const authorization = await providers.authorizeAssignmentFreeze(scope, { ...payload, replay: Boolean(existing) });
+    if (authorization?.verified !== true || authorization.complete !== true || authorization.erpSite !== erpSite ||
+        authorization.erpUser !== scope.erpUser || authorization.isAdmin !== true || authorization.taskId !== payload.taskId ||
+        authorization.previousAssignee !== payload.previousAssignee || !Array.isArray(authorization.toDoIds) ||
+        JSON.stringify([...authorization.toDoIds].sort()) !== JSON.stringify(payload.toDoIds)) {
+      fail(403, "Fresh Admin authority and exact original assignment scope were not verified.");
+    }
+    await assertWriter(scope);
+    return store.transaction(() => {
+      existing = prior();
+      if (existing) {
+        if (existing.payload_hash !== payloadHash) fail(409, "Concurrent assignment boundary conflict.");
+        return parseJson(existing.receipt_json);
+      }
+      const frozenSessionIds = [], settledSessionIds = [], issues = [], observations = [];
+      const knownTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+      const inspect = (row, kind, known) => {
+        const table = kind === "SHARED" ? "shared_sessions" : "sessions";
+        const segmentTable = kind === "SHARED" ? "shared_segments" : "segments";
+        const segments = db.prepare("SELECT from_ms,to_ms FROM " + segmentTable + " WHERE session_id=? ORDER BY id").all(row.id);
+        const active = ["running", "paused"].includes(row.status);
+        const future = segments.some(segment => segment.to_ms > payload.boundaryMs);
+        const intent = saved(row.id);
+        if (!active && !future && (row.ended_ms ?? 0) < payload.boundaryMs &&
+            (!intent || ["VERIFIED", "ZERO_DURATION"].includes(intent.state))) return;
+        let conflict = !known ? "UNREVIEWED_LEGACY_TIMER" : null;
+        if (future || row.status === "running" && row.active_since_ms > payload.boundaryMs) {
+          conflict = intent ? "IMMUTABLE_SAVE_AFTER_BOUNDARY" : "CAPTURED_TIME_AFTER_BOUNDARY";
+        }
+        if (intent && parseJson(intent.segments_json)?.some(segment => segment.toMs > payload.boundaryMs)) {
+          conflict = "IMMUTABLE_SAVE_AFTER_BOUNDARY";
+        }
+        // Legacy rows are preserved verbatim. Their historical ownership and
+        // attribution need reviewed migration before this module can claim them.
+        if (!known) {
+          issues.push({ sessionId: row.id, kind, code: "UNREVIEWED_LEGACY_TIMER" });
+          return;
+        }
+        if (active && !intent) {
+          // A later handoff of another Shared member records its own receipt
+          // without moving the first end of this already-frozen interval.
+          const priorSharedEnd = kind === "SHARED" && row.status === "paused" &&
+            row.error_code === "ASSIGNMENT_BOUNDARY_FROZEN" && Number.isSafeInteger(row.ended_ms) ?
+            row.ended_ms : payload.boundaryMs;
+          const cutoff = conflict ? now() : Math.min(payload.boundaryMs, priorSharedEnd);
+          let add = 0;
+          if (row.status === "running") {
+            if (!Number.isSafeInteger(row.active_since_ms) || row.active_since_ms % 1000 ||
+                row.active_since_ms > cutoff || row.elapsed_ms % 1000) {
+              issues.push({ sessionId: row.id, kind, code: "UNREVIEWED_SEGMENT_CLOCK" });
+              return;
+            }
+            add = cutoff - row.active_since_ms;
+            db.prepare("INSERT INTO " + segmentTable + "(session_id,from_ms,to_ms) VALUES(?,?,?)")
+              .run(row.id, row.active_since_ms, cutoff);
+          }
+          db.prepare("UPDATE " + table + " SET status='paused',active_since_ms=NULL,elapsed_ms=elapsed_ms+?," +
+            "ended_ms=?,error_code=?,updated_ms=? WHERE id=? AND user=?")
+            .run(add, cutoff, conflict ? "ASSIGNMENT_BOUNDARY_REVIEW_REQUIRED" : "ASSIGNMENT_BOUNDARY_FROZEN",
+              now(), row.id, payload.previousAssignee);
+          frozenSessionIds.push(row.id);
+          observations.push({ sessionId: row.id, kind, originalStatus: row.status,
+            originalElapsedMs: row.elapsed_ms, activeSinceMs: row.active_since_ms,
+            boundaryMs: payload.boundaryMs, observedAtMs: now(),
+            unverifiedAfterBoundaryMs: row.status === "running" ? Math.max(0, now() - payload.boundaryMs) : 0 });
+        } else {
+          settledSessionIds.push(row.id);
+          if (active && intent) conflict = "IMMUTABLE_SAVE_ACTIVE_STATE_CONFLICT";
+        }
+        if (conflict) issues.push({ sessionId: row.id, kind, code: conflict });
+      };
+      const singles = db.prepare("SELECT * FROM sessions WHERE user=? AND task=? ORDER BY started_ms,id")
+        .all(payload.previousAssignee, payload.taskId);
+      for (const row of singles) {
+        const b = db.prepare("SELECT * FROM support_timer_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
+          .get(row.id, erpSite, payload.previousAssignee);
+        inspect(row, b?.mode || "SINGLE", Boolean(b));
+      }
+      // An unbound active session cannot be silently excluded simply because its
+      // task identity does not match a candidate Support mapping.
+      const legacy = db.prepare("SELECT s.id FROM sessions s LEFT JOIN support_timer_bindings b ON b.session_id=s.id " +
+        "AND b.erp_site=? AND b.erp_user=s.user WHERE s.user=? AND b.session_id IS NULL " +
+        "AND s.status IN ('running','paused','syncing','needs_review')").all(erpSite, payload.previousAssignee);
+      for (const row of legacy) if (!issues.some(issue => issue.sessionId === row.id)) {
+        issues.push({ sessionId: row.id, kind: "LEGACY", code: "UNREVIEWED_LEGACY_TIMER" });
+      }
+      if (knownTable("shared_sessions")) {
+        const groups = db.prepare("SELECT * FROM shared_sessions WHERE user=? ORDER BY started_ms,id").all(payload.previousAssignee);
+        for (const row of groups) {
+          const tasks = parseJson(row.tasks_json);
+          if (!Array.isArray(tasks)) fail(409, "Existing shared selection requires reviewed migration.");
+          const b = knownTable("support_multi_time_bindings") ? db.prepare(
+            "SELECT * FROM support_multi_time_bindings WHERE session_id=? AND erp_site=? AND erp_user=? AND mode='SHARED'")
+            .get(row.id, erpSite, payload.previousAssignee) : null;
+          if (!b && ["running", "paused", "syncing", "needs_review"].includes(row.status)) {
+            issues.push({ sessionId: row.id, kind: "SHARED", code: "UNREVIEWED_LEGACY_TIMER" }); continue;
+          }
+          if (!tasks.some(task => task.task === payload.taskId)) continue;
+          inspect(row, "SHARED", Boolean(b && parseJson(b.tasks_json)?.some(task => task.taskId === payload.taskId)));
+        }
+      }
+      frozenSessionIds.sort(); settledSessionIds.sort();
+      const receipt = { verified: issues.length === 0, complete: true, erpSite,
+        requestId: payload.requestId, taskId: payload.taskId, previousAssignee: payload.previousAssignee,
+        boundaryMs: payload.boundaryMs, boundaryBasis: payload.boundaryBasis, ledgerId, writerId,
+        receiptId: "assignment-time:" + sha(JSON.stringify([ledgerId, payloadHash])),
+        frozenSessionIds, settledSessionIds, issues, observations, nativeWrites: 0 };
+      db.prepare("INSERT INTO support_timer_assignment_fences VALUES(?,?,?,?,?,?,?,?)")
+        .run(erpSite, payload.requestId, payload.taskId, payload.previousAssignee,
+          payloadHash, JSON.stringify(payload), JSON.stringify(receipt), now());
+      audit(scope, null, receipt.verified ? "ASSIGNMENT_TIME_FROZEN" : "ASSIGNMENT_TIME_REVIEW_REQUIRED",
+        JSON.stringify({ requestId: payload.requestId, previousAssignee: payload.previousAssignee,
+          boundaryMs: payload.boundaryMs, receiptId: receipt.receiptId, frozenSessionIds, issues }));
+      return receipt;
+    });
+  };
   const dto = (scope, row) => {
     const b = binding(scope, row.id);
     const state = saved(row.id);
@@ -130,7 +333,8 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       activity: b.activity, mode: b.mode, status: raw.status, elapsedSeconds: state?.seconds ?? raw.elapsedSeconds,
       startedAt: raw.startedAt, endedAt: raw.endedAt, serverNow: raw.serverNow,
       timesheet: state?.state === "VERIFIED" ? state.timesheet : null,
-      saveState: state?.state || "NOT_REQUESTED", errorCode: raw.errorCode };
+      saveState: state?.state || "NOT_REQUESTED", errorCode: raw.errorCode,
+      assignmentBoundary: assignmentBoundaryFor(scope.erpUser, row.id) };
   };
   const facade = () => {
     const value = Object.create(store);
@@ -194,6 +398,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
         if (!requestMatches(existing)) fail(409, "This timer request was already used with different details.");
         return { conflict: false, session: store.present(store.get(existing.session_id, scope.erpUser)) };
       }
+      assertAssignmentEligibility(scope, input.taskId, proof.assignment);
       const active = store.actives(scope.erpUser);
       if (input.mode === "SINGLE" && active.length) fail(409, "Finish the existing timer before starting a single timer.");
       if (input.mode === "INDEPENDENT" && (active.length >= 8 || active.some(row => {
@@ -237,7 +442,16 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     if (row.status === "running") return dto(scope, row);
     const lastSegment = store.segments(id).at(-1);
     if (lastSegment && now() < lastSegment.to_ms) fail(409, "Server clock moved behind the saved timer segment; reconciliation is required.");
-    engine(facade()).resume({ user: scope.erpUser }, id);
+    const target = facade();
+    target.transaction = callback => store.transaction(() => {
+      assertAssignmentResumeAllowed(scope, id);
+      assertAssignmentEligibility(scope, b.task_id, proof.assignment);
+      const result = callback();
+      db.prepare("UPDATE sessions SET ended_ms=NULL,error_code=NULL WHERE id=? AND user=? AND status='running'")
+        .run(id, scope.erpUser);
+      return result;
+    });
+    engine(target).resume({ user: scope.erpUser }, id);
     audit(scope, id, "RESUMED");
     return dto(scope, store.get(id, scope.erpUser));
   };
@@ -262,6 +476,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   };
   const freeze = (scope, b) => {
     const currentStore = facade();
+    const row = store.get(b.session_id, scope.erpUser);
+    if (row?.status === "paused" && row.error_code === "ASSIGNMENT_BOUNDARY_FROZEN" && row.ended_ms !== null) {
+      currentStore.now = () => row.ended_ms;
+    }
     currentStore.transaction = callback => store.transaction(() => {
       const previous = saved(b.session_id);
       if (previous) return { existing: true };
@@ -275,7 +493,8 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     currentStore.beginStop(b.session_id, scope.erpUser);
   };
   const writerHooks = (scope, b) => ({
-    validate: async (_scope, { stage }) => validate(scope, stage, { binding: b }),
+    validate: async (_scope, { stage }) => validate(scope, stage, { binding: b,
+      assignmentCutoff: assignmentCutoffFor(scope, b.session_id, b.task_id, parseJson(b.assignment_json)) }),
     onDispatch: ({ bodyHash }) => audit(scope, b.session_id, "NATIVE_SAVE_DISPATCHED", bodyHash),
     onPending: ({ errorCode }) => {
       db.prepare("UPDATE sessions SET status='needs_review',error_code=?,updated_ms=? WHERE id=? AND user=? AND status IN ('syncing','needs_review')")
@@ -303,6 +522,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   const stop = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id);
     await validate(scope, "stop", { binding: b });
+    assertAssignmentSaveAllowed(scope, id);
     if (["completed", "discarded"].includes(store.get(id, scope.erpUser).status)) return dto(scope, store.get(id, scope.erpUser));
     if (!saved(id)) freeze(scope, b);
     const intent = saved(id);
@@ -313,6 +533,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     try { await nativeWriter.send(scope, id, writerHooks(scope, b)); }
     catch (error) {
       if (saved(id)?.state === "PENDING") audit(scope, id, "SAVE_BLOCKED_BEFORE_DISPATCH", "WRITER_OR_MAPPING_UNVERIFIED");
+      if (error.code === "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED" && saved(id)?.state === "PENDING") {
+        db.prepare("UPDATE sessions SET status='needs_review',error_code=?,updated_ms=? WHERE id=? AND user=? AND status!='completed'")
+          .run(error.code, now(), id, scope.erpUser);
+      }
       error.timer = dto(scope, store.get(id, scope.erpUser));
       throw error;
     }
@@ -337,5 +561,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       existingLedgerConflict: legacy.length > 0 };
   };
   return Object.freeze({ available: true, supportsIdempotency: true, supportsIndependent: true, nativeWriter,
-    start, pause, resume, stop, reconcile, requestStatus, status, listActivities });
+    start, pause, resume, stop, reconcile, requestStatus, status, listActivities,
+    freezeAssignment, assertAssignmentEligibility, assertAssignmentSaveAllowed,
+    assignmentBoundaryFor, assignmentCutoffFor, assertAssignmentResumeAllowed, assignmentBoundaryNow: now });
 }

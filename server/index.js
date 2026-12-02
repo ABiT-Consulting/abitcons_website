@@ -1,3 +1,4 @@
+import { readSupportSpeechConfiguration } from "./support-speech.js";
 import { readSupportPlatformConfiguration } from "./support-platform-config.js";
 import { configuredSupportRelayFactory } from "./support-relay-config.js";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -56,7 +57,8 @@ loadEnvironment();
 const erpSupport = createErpSupportService({ rootDir, timerFactory: configuredDevPulseFactory(),
   assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
   platformConfiguration: readSupportPlatformConfiguration(),
-  platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null });
+  platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,
+  speechConfiguration: readSupportSpeechConfiguration() });
 const port = Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");

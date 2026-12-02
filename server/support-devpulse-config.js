@@ -86,6 +86,14 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       }
       store = new TimeSessionStore(ledgerPath);
       const scopedProviders = { ...providers, assertWriter,
+          authorizeAssignmentFreeze: async (scope, boundary) => {
+            if (typeof providers.authorizeAssignmentFreeze !== "function") throw unavailable("The authorized assignment cutoff adapter is unavailable.");
+            const proof = await providers.authorizeAssignmentFreeze(scope, boundary);
+            if (!proof?.projectId || !config.approvedDevProjectIds.includes(proof.projectId)) {
+              throw unavailable("This cutoff is outside the designated DEV timer scope.");
+            }
+            return proof;
+          },
           readNativeTimeSchema: async scope => {
             const schema = await providers.readNativeTimeSchema(scope);
             if (schema?.verified !== true || schema.reviewed !== true || schema.erpSite !== erpSite ||

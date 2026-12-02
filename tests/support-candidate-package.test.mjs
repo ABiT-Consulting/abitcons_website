@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,chmodSync,symlinkSync } from "node:fs";
+import { dirname,join } from "node:path";
+import { tmpdir } from "node:os";
+import { packageSupportCandidate,validateCandidateCi,verifySupportCandidate } from "../scripts/package-support-candidate.mjs";
+const hash=v=>createHash("sha256").update(v).digest("hex");
+const CONFIG={schemaVersion:1,environment:"DEV",reviewed:false,applicationId:"ai.abit.supportportal.dev",origin:"",
+  startPath:"/#support-portal",externalOrigins:[]};
+const CONFIGS=["platforms/support-dev/configuration.example.json","platforms/support-dev/desktop/configuration.json",
+  "platforms/support-dev/android/app/src/main/assets/configuration.json","platforms/support-dev/ios/SupportPortalDev/configuration.json"];
+function fixture(t){
+  const base=mkdtempSync(join(tmpdir(),"support-package-fixture-")),root=join(base,"source"),pwaArtifact=join(base,"pwa"),output=join(base,"candidate");
+  mkdirSync(root);mkdirSync(pwaArtifact);t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const write=(path,value)=>{mkdirSync(dirname(path),{recursive:true});writeFileSync(path,typeof value==="string"?value:JSON.stringify(value));};
+  const source=(path,value)=>write(join(root,path),value);
+  const git=args=>execFileSync("git",args,{cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  git(["init","-q"]);git(["config","user.name","Support synthetic fixture"]);git(["config","user.email","fixture@example.test"]);
+  const pkg={name:"candidate-fixture",version:"1.0.0",type:"module",scripts:{start:"node server/index.js"},devDependencies:{vite:"5.4.0"}};
+  source("package.json",pkg);source("package-lock.json",{name:pkg.name,version:pkg.version,lockfileVersion:3,packages:{"":{...pkg}}});
+  source("server/index.js","import 'node:http';\n");source("server/erp-support.js","export const fixture=true;\n");
+  source("server/vendor/devpulse/pdf-lib.cjs","module.exports={};\n");source("platforms/support-dev/runtime-policy.cjs","module.exports={};\n");
+  source("scripts/package-support-candidate.mjs","// Synthetic package source fixture\n");
+  source("docs/support-v2/W16-release-runbook.md","# Fixture review-only runbook\n");
+  for(const path of CONFIGS)source(path,CONFIG);
+  const environment={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
+    BUILD_SOURCEBRANCH:"refs/heads/dev/support-v2-w01-20261201",BUILD_SOURCEVERSION:""};
+  const commit=()=>{git(["add","."]);git(["-c","commit.gpgsign=false","commit","-qm","Synthetic candidate fixture"]);environment.BUILD_SOURCEVERSION=git(["rev-parse","HEAD"]);};
+  commit();
+  source("dist/index.html",'<html><script type="module" src="/assets/app.js"></script><link href="/assets/app.css"></html>');
+  source("dist/assets/app.js","console.log('fixture');");source("dist/assets/app.css","body{color:black}");
+  const pwa={"bootstrap.js":"export const fixture=true;","configuration.json":JSON.stringify(CONFIG),"icon-192.png":"synthetic-png192",
+    "icon-512.png":"synthetic-png512","manifest.webmanifest":'{"name":"Fixture"}',"sw.js":"// no API caching","unconfigured.html":"Disabled"};
+  for(const[name,value]of Object.entries(pwa))write(join(pwaArtifact,name),value);
+  const validationManifest=join(base,"validation.json");
+  const evidence=()=>{
+    write(validationManifest,{sourceCommit:environment.BUILD_SOURCEVERSION,sourceBranch:environment.BUILD_SOURCEBRANCH,buildId:"1234",definitionId:"194",
+      environment:"isolated-dev-validation",productionDeployed:false,candidateAssets:["dist/assets/app.js","dist/assets/app.css"].map(path=>{
+        const bytes=readFileSync(join(root,path));return{path,bytes:bytes.length,sha256:hash(bytes)};})});
+    write(join(pwaArtifact,"build-evidence.json"),{platform:"pwa",sourceCommit:environment.BUILD_SOURCEVERSION,
+      sourceBranch:environment.BUILD_SOURCEBRANCH,buildId:"1234",definitionId:"194",runtimeConfiguration:{reviewed:false,origin:""},
+      artifacts:Object.keys(pwa).map(path=>{const bytes=readFileSync(join(pwaArtifact,path));return{path,bytes:bytes.length,sha256:hash(bytes)};})});
+  };
+  evidence();
+  const options={root,output,pwaArtifact,validationManifest,environment};
+  return{...options,write,source,commit,evidence,pkg,run:changes=>packageSupportCandidate({...options,...changes})};
+}
+test("W16 packages exact backend/frontend/locked files and same-build disabled PWA with verified checksums",t=>{
+  const f=fixture(t),result=f.run(),proof=verifySupportCandidate(f.output);
+  assert.equal(proof.verified,true);assert.equal(proof.sourceCommit,f.environment.BUILD_SOURCEVERSION);
+  assert.equal(proof.contentDigest,result.contentDigest);assert.equal(result.productionDeployed,false);
+  assert.equal(readFileSync(join(f.output,"dist/assets/app.js"),"utf8"),readFileSync(join(f.root,"dist/assets/app.js"),"utf8"));
+  const manifest=JSON.parse(readFileSync(join(f.output,"support-candidate-manifest.json")));
+  assert.equal(manifest.runtime,"Node24");assert.equal(manifest.entrypoint,"server/index.js");
+  assert.equal(manifest.externalConfigurationRequired,true);assert.equal(manifest.productionApproved,false);
+  assert.ok(manifest.files.some(row=>row.path==="platforms/support-dev/pwa/dist/bootstrap.js"));
+  assert.ok(manifest.files.some(row=>row.path==="package-lock.json"));
+});
+test("W16 packaging rejects unauthorized CI definition branch trigger commit and runtime",()=>{
+  const valid={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
+    BUILD_SOURCEBRANCH:"refs/heads/dev/support-v2-w01-20261201",BUILD_SOURCEVERSION:"a".repeat(40)};
+  for(const change of[{TF_BUILD:"false"},{SYSTEM_DEFINITIONID:"168"},{BUILD_REASON:"PullRequest"},
+    {BUILD_SOURCEBRANCH:"refs/heads/main"},{BUILD_SOURCEVERSION:"bad"}])assert.throws(()=>validateCandidateCi({...valid,...change},"v24.0.0"));
+  assert.throws(()=>validateCandidateCi(valid,"v22.0.0"));
+});
+test("W16 dirty tracked source or wrong Git commit cannot be sealed as a verified candidate",t=>{
+  const f=fixture(t);f.source("server/index.js","// changed after commit");
+  assert.throws(()=>f.run(),/Tracked candidate/);assert.equal(existsSync(f.output),false);
+  assert.throws(()=>f.run({environment:{...f.environment,BUILD_SOURCEVERSION:"b".repeat(40)}}),/Git HEAD/);
+});
+test("W16 private state and untracked modules outside the allowlist never enter a package",t=>{
+  const f=fixture(t);
+  for(const path of[".env","data/business.sqlite","private/key.pem","node_modules/untrusted/index.js","server/untracked.js"])
+    f.source(path,"SYNTHETIC_PRIVATE_EXCLUDED");
+  f.run();const manifest=JSON.parse(readFileSync(join(f.output,"support-candidate-manifest.json")));
+  assert.ok(!manifest.files.some(row=>/\.env|business|key.pem|node_modules|untracked/.test(row.path)));
+  assert.equal(existsSync(join(f.output,"data")),false);
+});
+test("W16 a private file in built frontend is rejected before artifact creation",t=>{
+  const f=fixture(t);f.source("dist/.env","SYNTHETIC_PRIVATE");
+  assert.throws(()=>f.run(),/private|unapproved/);assert.equal(existsSync(f.output),false);
+});
+test("W16 stale frontend manifest missing HTML asset or modified JS cannot pass packaging",t=>{
+  const f=fixture(t);f.source("dist/assets/app.js","changed output");
+  assert.throws(()=>f.run(),/hash differs/);f.evidence();
+  f.source("dist/index.html",'<script src="/assets/missing.js"></script><link href="/assets/app.css">');
+  assert.throws(()=>f.run(),/do not match/);
+});
+test("W16 another-build or modified PWA cannot be combined with candidate source",t=>{
+  const f=fixture(t),path=join(f.pwaArtifact,"build-evidence.json");
+  const proof=JSON.parse(readFileSync(path));f.write(path,{...proof,sourceCommit:"c".repeat(40)});
+  assert.throws(()=>f.run(),/PWA evidence/);f.write(path,proof);
+  f.write(join(f.pwaArtifact,"bootstrap.js"),"modified bootstrap");assert.throws(()=>f.run(),/PWA hash/);
+});
+test("W16 reviewed or nonempty runtime platform configuration is never activated by artifact packaging",t=>{
+  const f=fixture(t);f.source(CONFIGS[0],{...CONFIG,reviewed:true,origin:"https://dev.example.test"});
+  f.commit();f.evidence();assert.throws(()=>f.run(),/disabled/);
+});
+test("W16 new external runtime dependency or mismatched lock requires explicit packaging review",t=>{
+  const f=fixture(t);f.source("package.json",{...f.pkg,dependencies:{"unreviewed-module":"1.0.0"}});
+  f.commit();f.evidence();assert.throws(()=>f.run(),/matching root lock|runtime dependencies/);
+});
+test("W16 output overwrite and symbolic artifact files are rejected",t=>{
+  const f=fixture(t);f.run();assert.throws(()=>f.run(),/never overwritten/);
+  const g=fixture(t);rmSync(join(g.root,"dist/assets/app.js"));symlinkSync(join(g.root,"server/index.js"),join(g.root,"dist/assets/app.js"));
+  assert.throws(()=>g.run(),/symbolic/);assert.equal(existsSync(g.output),false);
+});
+test("W16 installed candidate verification detects content tamper and unexpected private files",t=>{
+  const f=fixture(t);f.run();const path=join(f.output,"dist/assets/app.js");chmodSync(path,0o644);writeFileSync(path,"tampered");
+  assert.throws(()=>verifySupportCandidate(f.output),/hash mismatch/);
+  const g=fixture(t);g.run();g.write(join(g.output,"secret.env"),"synthetic unexpected");
+  assert.throws(()=>verifySupportCandidate(g.output),/unexpected/);
+});
+
+test("W16 exact platform Git metadata is excluded while the required release runbook remains bundled",t=>{
+  const f=fixture(t);f.source("platforms/support-dev/.gitignore","node_modules/\ndist/\n");
+  f.commit();f.evidence();f.run();
+  assert.equal(existsSync(join(f.output,"platforms/support-dev/.gitignore")),false);
+  assert.equal(existsSync(join(f.output,"docs/support-v2/W16-release-runbook.md")),true);
+});
+
+test("W16 retains exact tracked legacy website upload assets without allowing runtime upload data",t=>{
+  const f=fixture(t),paths=["wp-content/uploads/2022/logo.png","wp-content/cache/min/1/wp-content/uploads/elementor/google-fonts/css/roboto.css"];
+  for(const path of paths)f.source("public/"+path,"EXACT_PUBLIC_PRESENTATION");
+  f.commit();f.evidence();
+  for(const path of paths)f.source("dist/"+path,"EXACT_PUBLIC_PRESENTATION");
+  f.run();const manifest=JSON.parse(readFileSync(join(f.output,"support-candidate-manifest.json")));
+  for(const path of paths){
+    assert.equal(readFileSync(join(f.output,"dist/"+path),"utf8"),"EXACT_PUBLIC_PRESENTATION");
+    assert.equal(manifest.files.find(row=>row.path==="dist/"+path).origin,`git-public:${f.environment.BUILD_SOURCEVERSION}:public/${path}`);
+  }
+  assert.equal(verifySupportCandidate(f.output).verified,true);
+  const g=fixture(t);g.source("dist/wp-content/uploads/2022/untracked.png","PRIVATE_UNTRACKED");
+  assert.throws(()=>g.run(),/not an exact tracked/);assert.equal(existsSync(g.output),false);
+});
+test("W16 modified or private files cannot use the legacy public asset exception",t=>{
+  const f=fixture(t),path="wp-content/uploads/2022/logo.png";
+  f.source("public/"+path,"EXACT_PUBLIC_PRESENTATION");f.commit();f.evidence();
+  f.source("dist/"+path,"MODIFIED_AFTER_COMMIT");
+  assert.throws(()=>f.run(),/differs from its exact tracked/);assert.equal(existsSync(f.output),false);
+  const g=fixture(t);g.source("dist/wp-content/uploads/private/key.png","PRIVATE");
+  assert.throws(()=>g.run(),/private|unapproved/);assert.equal(existsSync(g.output),false);
+});

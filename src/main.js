@@ -1,3 +1,4 @@
+import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
@@ -1130,15 +1131,42 @@ if (supportPortal) {
       }
     },
   });
-  const commandSpeech = createSupportSpeechCapture({ Recognition: window.SpeechRecognition || window.webkitSpeechRecognition,
+  const speechEvents = {
     onState: value => commandController.recording(value),
     onError: text => commandController.speechError(text),
     onText: (text, stoppedByOwner) => {
       if (commandController.setText(text, "voice") && stoppedByOwner) commandController.interpret(text, "voice");
     },
-  });
-  const syncCommandIdentity = () => commandController.setIdentity(
-    freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
+  };
+  const browserSpeech = createSupportSpeechCapture({ Recognition: window.SpeechRecognition || window.webkitSpeechRecognition, ...speechEvents });
+  const offlineSpeech = createSupportOfflineSpeechCapture({ browser: window, ...speechEvents,
+    request: async (path, options = {}) => {
+      if (!freshOperations() || !verifiedSupportAccess.canRecordTime ||
+          !["/api/support/speech", "/api/support/speech/transcribe"].includes(path)) {
+        throw Object.assign(new Error("The Support speech session changed."), { status: 403 });
+      }
+      const token = verifiedSessionToken, user = verifiedSupportUser.erpUser, site = verifiedSupportUser.erpSite;
+      const response = await fetch(apiBaseUrl + path, { method: options.method || "GET", credentials: "include",
+        headers: { ...options.headers, authorization: "Bearer " + token },
+        ...(options.body ? { body: options.body } : {}), signal: options.signal });
+      const value = await response.json().catch(() => ({}));
+      if (!response.ok) throw Object.assign(new Error(value.error || "Speech recognition is unavailable. Use text."), { status: response.status });
+      if (!freshOperations() || token !== verifiedSessionToken || user !== verifiedSupportUser.erpUser || site !== verifiedSupportUser.erpSite) {
+        throw Object.assign(new Error("The Support speech session changed."), { status: 403 });
+      }
+      return value;
+    } });
+  const commandSpeech = browserSpeech.supported ? browserSpeech : offlineSpeech;
+  let speechIdentityKey = "", speechIdentityGeneration = 0;
+  const syncCommandIdentity = () => {
+    const allowed = commandController.setIdentity(freshOperations() ? verifiedSupportUser : null,
+      freshOperations() ? verifiedSessionToken : "");
+    const key = allowed ? JSON.stringify([verifiedSupportUser.erpSite, verifiedSupportUser.erpUser,
+      verifiedSessionToken, verifiedSupportUser.roles, verifiedSupportUser.capabilities]) : "";
+    if (key !== speechIdentityKey) { commandSpeech.abort(); speechIdentityGeneration++; speechIdentityKey = key; }
+    offlineSpeech.setIdentity(allowed ? verifiedSupportUser : null, allowed ? String(speechIdentityGeneration) : "");
+    return allowed;
+  };
   commandView.addEventListener("submit", event => {
     if (!event.target.matches("[data-support-command-form]")) return;
     event.preventDefault(); if (!syncCommandIdentity()) return;

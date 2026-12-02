@@ -33,10 +33,16 @@ function fixture(t) {
       if (state.onValidate) return state.onValidate(scope, meta);
       return { verified: true, erpSite: SITE, erpUser: scope.erpUser, approved: state.approved,
         taskId: meta.taskId, projectId: meta.projectId, company: "Fixture Company", taskStatus: "Working",
-        assignment: state.assigned ? { name: "TODO-TEST-1", reference_type: "Task", reference_name: meta.taskId,
+        assignment: state.assigned ? { name: state.toDoId || "TODO-TEST-1", reference_type: "Task", reference_name: meta.taskId,
           allocated_to: scope.erpUser, status: "Open" } : null,
         application: { applicationId: meta.applicationId, name: "Fixture app", code: "APP", category: "WEB", revision: 1 },
         employee: state.employee ? { name: "EMP-TEST-1", user_id: scope.erpUser, company: "Fixture Company" } : null };
+    },
+    async authorizeAssignmentFreeze(scope, boundary) {
+      if (state.onFreezeAuthorization) return state.onFreezeAuthorization(scope, boundary);
+      return { verified: state.allowed, complete: true, erpSite: SITE, erpUser: scope.erpUser,
+        isAdmin: scope.erpUser === "admin@example.test", taskId: boundary.taskId,
+        previousAssignee: boundary.previousAssignee, toDoIds: boundary.toDoIds };
     },
     async assertWriter() {
       return { verified: state.writer, exclusive: state.writer, previousWriterFenced: state.writer,
@@ -552,4 +558,134 @@ test("durable Start receipt recovery is owner-scoped beyond recent history witho
   assert.equal(f.state.posted.length, posts);
   f.state.allowed = false;
   await assert.rejects(() => timer.requestStatus(CTX, INPUT.requestId), { status: 403 });
+});
+
+const ADMIN_SCOPE = Object.freeze({ erpSite: SITE, erpUser: "admin@example.test" });
+const cutoffInput = (f, patch = {}) => ({
+  erpSite: SITE, actor: ADMIN_SCOPE.erpUser, requestId: "assignment-boundary-0001",
+  taskId: INPUT.taskId, previousAssignee: USER, toDoIds: ["TODO-TEST-1"],
+  boundaryMs: Math.floor(f.state.now / 1000) * 1000, boundaryBasis: "AUTHORIZED_PRE_REMOVE", ...patch,
+});
+
+test("W07 cutoff freezes original elapsed once across restart, denies the old ToDo and never auto-saves time", async t => {
+  const f = fixture(t), started = await f.timer.start(INPUT);
+  f.advance(61000);
+  const input = cutoffInput(f), receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, input);
+  assert.equal(receipt.verified, true); assert.deepEqual(receipt.frozenSessionIds, [started.id]);
+  assert.equal(receipt.nativeWrites, 0); assert.equal(f.state.posted.length, 0);
+  assert.equal(f.store.get(started.id, USER).status, "paused");
+  assert.equal(f.store.get(started.id, USER).elapsed_ms, 61000);
+  assert.equal(f.store.segments(started.id).at(-1).to_ms, input.boundaryMs);
+  assert.equal(f.save(started.id), undefined);
+  f.advance(300000);
+  const recovered = f.reopen();
+  assert.deepEqual(await recovered.freezeAssignment(ADMIN_SCOPE, input), receipt);
+  assert.equal(f.store.segments(started.id).length, 1);
+  await assert.rejects(recovered.resume(CTX, started.id), { status: 409 });
+  f.state.toDoId = "TODO-NEW-NATIVE-ASSIGNMENT";
+  await assert.rejects(recovered.resume(CTX, started.id), { status: 409 });
+  f.state.toDoId = null;
+  const done = await recovered.stop(CTX, started.id);
+  assert.equal(done.elapsedSeconds, 61); assert.equal(done.saveState, "VERIFIED");
+  assert.equal(done.endedAt, new Date(input.boundaryMs).toISOString());
+  assert.equal(f.state.posted.length, 1);
+  const proof = recovered.assignmentCutoffFor(CTX, started.id, INPUT.taskId, { name: "TODO-TEST-1" });
+  assert.equal(proof.verified, true); assert.equal(proof.intervalEndMs, input.boundaryMs);
+  await assert.rejects(recovered.start({ ...INPUT, requestId: "new-request-after-cutoff-old" }), { status: 409 });
+  f.state.toDoId = "TODO-NEW-NATIVE-ASSIGNMENT";
+  assert.equal((await recovered.start({ ...INPUT, requestId: "new-request-after-cutoff-new" })).status, "running");
+});
+
+test("W07 cutoff leaves an unrelated Independent clock running while freezing only the reassigned task", async t => {
+  const f = fixture(t);
+  const one = await f.timer.start({ ...INPUT, mode: "INDEPENDENT" });
+  const two = await f.timer.start({ ...INPUT, mode: "INDEPENDENT", taskId: "TASK-OTHER",
+    requestId: "independent-unrelated-request" });
+  f.advance(60000);
+  const receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, cutoffInput(f));
+  assert.deepEqual(receipt.frozenSessionIds, [one.id]);
+  f.advance(60000);
+  const state = await f.timer.status(CTX);
+  assert.equal(state.active.find(row => row.id === one.id).elapsedSeconds, 60);
+  assert.equal(state.active.find(row => row.id === two.id).elapsedSeconds, 120);
+  assert.equal(state.active.find(row => row.id === two.id).status, "running");
+  assert.equal(f.state.posted.length, 0);
+});
+
+test("W07 persisted old-ToDo fence closes Start validation racing a native reassignment", async t => {
+  const f = fixture(t), entered = deferred(), release = deferred();
+  f.state.onValidate = async (scope, meta) => {
+    if (meta.stage !== "start") return { verified: true, erpSite: SITE, erpUser: scope.erpUser };
+    entered.resolve(); await release.promise;
+    return { verified: true, erpSite: SITE, erpUser: USER, approved: true,
+      taskId: INPUT.taskId, projectId: INPUT.projectId, company: "Fixture Company", taskStatus: "Working",
+      assignment: { name: "TODO-TEST-1", reference_type: "Task", reference_name: INPUT.taskId,
+        allocated_to: USER, status: "Open" },
+      application: { applicationId: INPUT.applicationId, name: "Fixture app", category: "WEB" },
+      employee: { name: "EMP-TEST-1", user_id: USER, company: "Fixture Company" } };
+  };
+  const pending = f.timer.start(INPUT);
+  await entered.promise;
+  const receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, cutoffInput(f));
+  assert.equal(receipt.verified, true); assert.deepEqual(receipt.frozenSessionIds, []);
+  release.resolve();
+  await assert.rejects(pending, { status: 409 });
+  assert.equal(f.store.actives(USER).length, 0); assert.equal(f.state.posted.length, 0);
+});
+
+test("W07 cutoff preserves a conflicting immutable SaveIntent and requires review instead of truncating native evidence", async t => {
+  const f = fixture(t), started = await f.timer.start(INPUT);
+  f.advance(60000); const boundary = cutoffInput(f);
+  f.advance(60000);
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE,
+    timeZone: "Asia/Dubai", hoursPrecision: 9, revision: "changed-schema-blocks-post" };
+  await assert.rejects(f.timer.stop(CTX, started.id), { status: 503 });
+  const original = { ...f.save(started.id) };
+  assert.equal(original.seconds, 120); assert.equal(original.state, "PENDING");
+  const receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, boundary);
+  assert.equal(receipt.verified, false);
+  assert.ok(receipt.issues.some(issue => issue.sessionId === started.id && issue.code === "IMMUTABLE_SAVE_AFTER_BOUNDARY"));
+  assert.deepEqual({ ...f.save(started.id) }, original);
+  await assert.rejects(f.timer.stop(CTX, started.id), { status: 409 });
+  assert.equal(f.state.posted.length, 0);
+});
+
+test("W07 cutoff cannot silently adopt or alter an active legacy DevPulse session", async t => {
+  const f = fixture(t);
+  const legacy = f.store.start({ user: USER, task: "LEGACY-UNMAPPED-TASK", project: "LEGACY-PROJECT",
+    activity: "Development", description: "Existing ledger work" }).session;
+  const before = { ...f.store.get(legacy.id, USER) };
+  const receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, cutoffInput(f));
+  assert.equal(receipt.verified, false);
+  assert.ok(receipt.issues.some(issue => issue.sessionId === legacy.id && issue.code === "UNREVIEWED_LEGACY_TIMER"));
+  assert.deepEqual({ ...f.store.get(legacy.id, USER) }, before);
+  assert.equal(f.state.posted.length, 0);
+});
+
+test("W07 freeze requires fresh Admin and exact immutable scope; revocation and stale receipt mutation fail closed", async t => {
+  const f = fixture(t), started = await f.timer.start(INPUT), boundary = cutoffInput(f);
+  await assert.rejects(f.timer.freezeAssignment(CTX, { ...boundary, actor: USER }), { status: 403 });
+  assert.equal(f.store.get(started.id, USER).status, "running");
+  const receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, boundary);
+  await assert.rejects(f.timer.freezeAssignment(ADMIN_SCOPE, { ...boundary, taskId: "TASK-DIFFERENT" }), { status: 409 });
+  assert.throws(() => f.store.db.exec("UPDATE support_timer_assignment_fences SET receipt_json='{}'"), /immutable/);
+  f.state.allowed = false;
+  await assert.rejects(f.timer.freezeAssignment(ADMIN_SCOPE, boundary), { status: 403 });
+  assert.equal(receipt.verified, true); assert.equal(f.state.posted.length, 0);
+});
+
+test("W07 cutoff proves an earlier pending SaveIntent without changing its body, seconds or native dispatch state", async t => {
+  const f = fixture(t), started = await f.timer.start(INPUT);
+  f.advance(60000);
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE, timeZone: "Asia/Dubai",
+    hoursPrecision: 9, revision: "blocked-native-schema" };
+  await assert.rejects(f.timer.stop(CTX, started.id), { status: 503 });
+  const original = { ...f.save(started.id) };
+  f.advance(60000);
+  const boundary = cutoffInput(f), receipt = await f.timer.freezeAssignment(ADMIN_SCOPE, boundary);
+  assert.equal(receipt.verified, true); assert.deepEqual(receipt.settledSessionIds, [started.id]);
+  assert.deepEqual({ ...f.save(started.id) }, original);
+  const proof = f.timer.assignmentCutoffFor(CTX, started.id, INPUT.taskId, { name: "TODO-TEST-1" });
+  assert.equal(proof.intervalEndMs, boundary.boundaryMs - 60000);
+  assert.equal(f.state.posted.length, 0);
 });

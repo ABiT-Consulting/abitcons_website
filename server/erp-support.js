@@ -1,3 +1,4 @@
+import { createSupportSpeechService } from "./support-speech.js";
 import { createSupportPlatformService } from "./support-platforms.js";
 import { createSupportVoiceTextWorkflow } from "./support-report-intents.js";
 import { createSupportOwnTimeReader } from "./support-own-time.js";
@@ -47,7 +48,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
   assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1", assignmentContract = null,
   historicalAssignments = null, messagingTransport = null, relayFactory = null,
-  platformConfiguration = null, platformAssetRoot = null }) {
+  platformConfiguration = null, platformAssetRoot = null, assignmentClock = Date.now,
+  speechConfiguration = null, speechExecutor = undefined, speechReferenceVerifier = undefined }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -1351,6 +1353,25 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (current.erpUser !== scope.erpUser) throw applicationError("Timer identity changed.", 403);
     return current;
   };
+  const requireRecordedAssignmentBoundary = async (current, taskId, original, cutoff, sessionId = null) => {
+    const denied = () => Object.assign(applicationError(
+      "The original native assignment is no longer current. Reviewed assignment history or the recorded timer cutoff is required; elapsed time was retained.", 409),
+      { code: "HISTORICAL_ASSIGNMENT_BOUNDARY_REQUIRED" });
+    if (!original?.name || original.reference_type !== "Task" || original.reference_name !== taskId ||
+        original.allocated_to !== current.erpUser || original.status !== "Open") throw denied();
+    const rows = await strictOptionRows("ToDo", ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", taskId], ["allocated_to", "=", current.erpUser], ["status", "=", "Open"]]);
+    if (rows.length === 1 && rows[0].name === original.name && rows[0].reference_type === "Task" &&
+        rows[0].reference_name === taskId && rows[0].allocated_to === current.erpUser && rows[0].status === "Open") return;
+    if (cutoff?.verified === true && cutoff.complete === true && cutoff.erpSite === erpSite &&
+        cutoff.erpUser === current.erpUser && cutoff.taskId === taskId &&
+        typeof cutoff.sessionId === "string" && cutoff.sessionId && (!sessionId || cutoff.sessionId === sessionId) &&
+        typeof cutoff.receiptId === "string" && cutoff.receiptId && typeof cutoff.ledgerId === "string" && cutoff.ledgerId &&
+        typeof cutoff.requestId === "string" && cutoff.requestId && Array.isArray(cutoff.nativeToDoIds) &&
+        cutoff.nativeToDoIds.includes(original.name) && Number.isSafeInteger(cutoff.boundaryMs) &&
+        Number.isSafeInteger(cutoff.intervalEndMs) && cutoff.intervalEndMs <= cutoff.boundaryMs) return;
+    throw denied();
+  };
   const validateTime = async (scope, options) => {
     const current = await timeIdentity(scope);
     const base = { verified: true, erpSite, erpUser: current.erpUser };
@@ -1371,6 +1392,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           b.project_id !== task.project || b.company !== project.company || b.employee !== mapped[0].name) {
         throw applicationError("Frozen timer attribution requires reconciliation; elapsed time was retained.", 409);
       }
+      let originalAssignment = null;
+      try { originalAssignment = JSON.parse(b.assignment_json); } catch { /* Missing immutable proof fails closed below. */ }
+      await requireRecordedAssignmentBoundary(current, taskId, originalAssignment, options.assignmentCutoff, b.session_id);
       await timeIdentity(scope);
       return { ...base, projectId: task.project, company: project.company, employee: mapped[0] };
     }
@@ -1378,6 +1402,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       const app = applications.getApplication(options.applicationId);
       if (!app || app.isSystem || app.company !== project.company || task.project !== options.projectId) {
         throw applicationError("Historical Task, Project and application attribution requires review.", 409);
+      }
+      if (options.stage === "save") {
+        await requireRecordedAssignmentBoundary(current, taskId, options.originalAssignment, options.assignmentCutoff, options.sessionId);
       }
       let history = null;
       if (options.stage === "manual") {
@@ -1420,6 +1447,28 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const nativeTimeProviders = {
       validate: validateTime,
+      authorizeAssignmentFreeze: async (ctx, boundary) => {
+        const actor = await assignmentActor(ctx);
+        if (boundary.erpSite !== erpSite || boundary.actor !== actor.erpUser ||
+            !Array.isArray(boundary.toDoIds) || !boundary.toDoIds.length ||
+            new Set(boundary.toDoIds).size !== boundary.toDoIds.length) {
+          throw applicationError("The reassignment timer boundary could not be verified.", 409);
+        }
+        const taskId = exactIdentifier(boundary.taskId, "ERP Task ID");
+        const previousAssignee = exactIdentifier(boundary.previousAssignee, "previous assignee");
+        const task = await getAccessibleTask(actor, taskId);
+        if (!assignmentNativeReady() || !assignmentContract.approvedDevProjectIds.includes(task.project)) {
+          throw applicationError("The timer cutoff is outside the reviewed DEV assignment scope.", 503);
+        }
+        const native = await readNativeAssignments(ctx, { taskId, stage: "freeze-time" });
+        const toDoIds = native.assignments.filter(row => row.allocated_to === previousAssignee).map(row => row.name).sort();
+        if (boundary.replay !== true && JSON.stringify(toDoIds) !== JSON.stringify([...boundary.toDoIds].sort())) {
+          throw applicationError("Native assignment changed before its timer cutoff; audit reconciliation is required.", 409);
+        }
+        const fresh = await assignmentActor(ctx);
+        return { verified: true, complete: true, erpSite, erpUser: fresh.erpUser, isAdmin: true,
+          taskId, projectId: task.project, previousAssignee, toDoIds: boundary.replay === true ? [...boundary.toDoIds] : toDoIds };
+      },
       authorizeReport: (scope, filters) => reportAuthorization(scope, {
         scope: filters.userIds.some(user => user !== scope.erpUser) ? "TEAM" : "OWN", userIds: filters.userIds }),
       readNativeTimeSchema: async scope => {
@@ -1952,8 +2001,17 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       throw applicationError("Native assignment changed before dispatch; reconcile this command.", 409);
     }
   };
-  assignmentWorkflow = createAssignmentWorkflow({ db, erpSite, providers: {
+  assignmentWorkflow = createAssignmentWorkflow({ db, erpSite, clock: assignmentClock, providers: {
     authorize: authorizeAssignmentScope, readAssignments: readNativeAssignments,
+    freezeAssignmentTime: async (ctx, boundary) => {
+      await assignmentActor(ctx);
+      if (!timerAvailable() || typeof internalTaskTimer.freezeAssignment !== "function") {
+        throw applicationError("Reassignment requires the reviewed authoritative timer ledger cutoff adapter.", 503);
+      }
+      const proof = await internalTaskTimer.freezeAssignment(ctx, boundary);
+      await assignmentActor(ctx);
+      return proof;
+    },
     addAssignment: async (ctx, scope) => {
       if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
       await unchangedNativeAssignments(ctx, scope);
@@ -2170,6 +2228,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     applicationBody(rawBody, ["requestId", "planHash", "confirmed"]));
   const getCommandStatus = async (request, requestId) => requireCommandWorkflow().status(await timeContext(request), requestId);
 
+  const speech = createSupportSpeechService({ erpSite, configuration: speechConfiguration,
+    executor: speechExecutor, referenceVerifier: speechReferenceVerifier,
+    authorizeStaff: async request => {
+      const current = await requireSession(request);
+      requireCapability(current, "staff:tasks:read");
+      return { ...current, erpSite };
+    } });
   const platforms = createSupportPlatformService({ rootDir, erpSite, configuration: platformConfiguration,
     assetRoot: platformAssetRoot, authorizeStaff: async request => {
       const current = await requireSession(request);
@@ -2178,7 +2243,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     } });
 
   return {
-    enabled: true, platforms,
+    enabled: true, platforms, speech,
     login,
     overview,
     createTask, authorizeClientIntake, getClientIntake, getClientIntakeExceptions, processTicketNotifications, recordTicketNotificationReceipt,

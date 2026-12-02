@@ -2,6 +2,16 @@ import { supportWorkspaceAccess } from "./support-staff-ui.js";
 const esc = value => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const fail = message => { throw new Error(message); };
+const assignmentHandoffMessage = row => !row.assignmentBoundary ? "" :
+  row.assignmentBoundary.requiresReview === true
+    ? "Time retained at an assignment handoff. Review the assignment boundary before saving; this interval cannot resume."
+    : row.status === "paused"
+      ? "Time retained at an assignment handoff. Choose Stop and save before starting a new session on an eligible assignment. This interval cannot resume."
+      : "Time retained at an assignment handoff. Verify the ERP result before starting a new session on an eligible assignment.";
+const assignmentHandoffNotice = row => {
+  const message = assignmentHandoffMessage(row);
+  return message ? '<p role="status" data-time-assignment-handoff>'+esc(message)+'</p>' : "";
+};
 
 // Both workspaces accept only a freshly verified identity. A stale async result
 // cannot cross account/site/session changes, and a pending command keeps its ID.
@@ -150,7 +160,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
   });
   const timerAction = (id, action) => operation(false, async stamp => {
     if (!["pause","resume","stop","reconcile"].includes(action)) fail("Invalid timer action.");
-    if (![...(state.time?.active || []), ...(state.time?.history || [])].some(row => row.id === id)) fail("Timer is unavailable.");
+    const known = [...(state.time?.active || []), ...(state.time?.history || [])].find(row => row.id === id);
+    if (!known) fail("Timer is unavailable.");
+    if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
     const result = await request("/api/support/time/" + encodeURIComponent(id) + "/" + action,
       { method: "POST", payload: {} });
     if (!current(stamp)) return;
@@ -310,6 +322,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const rows = [...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])];
     const known = rows.find(row => row.mode === kind && (kind === "MANUAL" ? row.requestId === id : row.id === id));
     if (!known) fail("The time record is not available to this account.");
+    if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
     const path = "/api/support/time/" + (kind === "SHARED" ? "shared" : "manual") + "/" + encodeURIComponent(id) + "/" + action;
     try {
       const result = await request(path, { method: "POST", payload: {} });
@@ -372,8 +385,9 @@ export function renderSupportTime(state) {
     '<button class="sp-plain-btn" type="submit"'+(time?.available?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
     rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · '+duration(row.elapsedSeconds)+' · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+
+      assignmentHandoffNotice(row)+
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
-      (row.status==='paused'?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
+      (row.status==='paused'&&!row.assignmentBoundary?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
       (['running','paused'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Stop and save</button>':'')+
       (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+'</article>').join('')+'</section>'+renderSupportMultiTime(state);
 }
@@ -408,7 +422,7 @@ export function renderSupportMultiTime(state) {
     if (row.mode === "MANUAL") return ["syncing","needs_review"].includes(row.status)
       ? button("reconcile", row.saveState==="NOT_RECORDED" ? "Check retained request" : "Verify ERP result") : "";
     return (row.status==="running" ? button("pause","Pause") : "")+
-      (row.status==="paused" ? button("resume","Resume") : "")+
+      (row.status==="paused" && !row.assignmentBoundary ? button("resume","Resume") : "")+
       (["running","paused"].includes(row.status) ? button("stop","Stop and save") : "")+
       (["syncing","needs_review"].includes(row.status) ? button("reconcile","Verify ERP result") : "")+
       (["syncing","needs_review"].includes(row.status) && row.saveState==="PENDING" ? button("stop","Retry same save") : "");
@@ -445,6 +459,7 @@ export function renderSupportMultiTime(state) {
         '<p>'+esc((row.tasks || []).map(task=>task.taskId).join(", "))+'</p>'+
         (row.saveState==="NOT_RECORDED" ? '<p role="status">Retained request awaiting assignment validation. ERP time has not been recorded.</p>' : "")+
         (row.errorCode ? '<p role="status">'+esc(row.errorCode)+'</p>' : "")+
+        assignmentHandoffNotice(row)+
         (nativeVerified ? '<p>Verified Draft non-billable ERP Timesheet: '+esc(row.timesheet)+'</p>' : "")+
         (Array.isArray(row.allocation) ? '<table><thead><tr><th>Task</th><th>Allocated time</th></tr></thead><tbody>'+
           row.allocation.map(item=>'<tr><td>'+esc(item.task)+'</td><td>'+fmt(item.seconds)+'</td></tr>').join("")+'</tbody></table>' : "")+

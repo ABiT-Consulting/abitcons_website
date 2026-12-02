@@ -179,6 +179,23 @@ jobs:
 
       - bash: |
           set -eu
+          node scripts/package-support-candidate.mjs \
+            --root "$BUILD_SOURCESDIRECTORY" \
+            --output "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-candidate" \
+            --pwa "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pwa-dev" \
+            --validation "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence/validation-manifest.json"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Seal matching backend frontend and PWA candidate without deployment
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-dev-candidate
+          artifact: support-dev-candidate
+        displayName: Publish immutable DEV candidate and checksum manifest
+
+      - bash: |
+          set -eu
           node --input-type=module -e '
             import {writeFileSync} from "node:fs";
             writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify({

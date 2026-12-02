@@ -1,3 +1,4 @@
+import { createSupportSpeechRoutes } from "./support-speech.js";
 import { createSupportPlatformRoutes } from "./support-platforms.js";
 import { createSupportCommandRoutes } from "./support-command-routes.js";
 import { createSupportReportRoutes } from "./support-report-routes.js";
@@ -10,6 +11,7 @@ import { createSupportApplicationRoutes } from "./support-application-routes.js"
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
 export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
+  const speechRoutes = service.speech ? createSupportSpeechRoutes({ service: service.speech, sendJson }) : null;
   const platformRoutes = service.platforms ? createSupportPlatformRoutes({ service: service.platforms, sendJson }) : null;
   const commandRoutes = createSupportCommandRoutes({ service, sendJson, readJsonBody });
   const reportRoutes = createSupportReportRoutes({ service, sendJson, readJsonBody });
@@ -22,6 +24,10 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
   const isReadRoute = path => path === "/api/support/my-tasks" || path === "/api/support/tasks" ||
     path === "/api/support/tasks/export" || /^\/api\/support\/tasks\/[^/]+(?:\/attachments(?:\/[^/]+\/content)?)?$/.test(path);
   return async (request, response, url) => {
+    if (speechRoutes && await speechRoutes(request, response, url)) return true;
+    if (!speechRoutes && ["/api/support/speech", "/api/support/speech/transcribe"].includes(url.pathname)) {
+      sendJson(response, 503, { error: "Support speech is not configured. Use text." }); return true;
+    }
     if (platformRoutes && await platformRoutes(request, response, url)) return true;
     if (!platformRoutes && (url.pathname === "/api/support/platforms" || url.pathname.startsWith("/support-dev/"))) {
       sendJson(response, 503, { error: "Support installation is not configured." }); return true;
