@@ -61,8 +61,15 @@ async function withFixture(run, config = {}) {
     onGet: null, missingWhatsapp: false, beforePrepare: null, timesheetMismatch: false,
     messageSenderBound: true, messageBeforePrepare: null, messageAfterResolve: null };
   let sequence = 0, uploads = 0, service, inspectDb, workItems, applications, routes;
-  const matches = (row, filters) => filters.every(([field, op, value]) => op === "=" ? row[field] === value :
-    op === "in" ? value.includes(row[field]) : op === "!=" ? row[field] !== value : op === "like" ? true : false);
+  const matches = (row, filters) => filters.every(filter => {
+    if (filter.length === 4) {
+      const [doctype,field,op,value] = filter;
+      return doctype === "Timesheet Detail" && Array.isArray(row.time_logs) && row.time_logs.some(line => matches(line, [[field,op,value]]));
+    }
+    const [field,op,value] = filter;
+    return op === "=" ? row[field] === value : op === "in" ? value.includes(row[field]) :
+      op === "!=" ? row[field] !== value : op === "like" ? true : false;
+  });
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input)), method = options.method || "GET";
     assert.equal(url.origin, SITE, "Every native call stays inside the synthetic ERP fixture.");
@@ -99,7 +106,9 @@ async function withFixture(run, config = {}) {
     if (config.workflow && method === "POST" && url.pathname === "/api/resource/Timesheet") {
       assert.equal(body.docstatus, 0); assert.equal(body.company, COMPANY);
       assert.ok(body.time_logs.every(row => row.is_billable === 0 && row.billable_hours === 0));
-      const doc = { ...body, name: "INTAKE-TIMESHEET-" + (timesheets.length + 1), total_billable_hours: 0 };
+      const name = "INTAKE-TIMESHEET-" + (timesheets.length + 1);
+      const doc = { ...body, name, total_billable_hours: 0,
+        time_logs: body.time_logs.map((line,index) => ({ ...line, name: name + "-DETAIL-" + index })) };
       timesheets.push(doc);
       return json(200, { data: doc });
     }
@@ -128,10 +137,13 @@ async function withFixture(run, config = {}) {
         type === "ToDo" ? todos : type === "Employee" ? employees : type === "Activity Type" ? [{ name: "Support" }] :
         type === "System Settings" ? [{ name: "System Settings", time_zone: "America/Adak", float_precision: "3" }] :
         type === "DocType" ? [{ name: "Timesheet Detail", fields: [{ fieldname: "hours", fieldtype: "Float" },
-          { fieldname: "from_time", fieldtype: "Datetime" }, { fieldname: "to_time", fieldtype: "Datetime" }] }] :
-        type === "Property Setter" ? [] : type === "Timesheet" ? timesheets :
+          { fieldname: "from_time", fieldtype: "Datetime" }, { fieldname: "to_time", fieldtype: "Datetime" }] },
+          { name: "Timesheet", fields: [{ fieldname: "user", fieldtype: "Link", options: "User", reqd: 0, read_only: 1 },
+            { fieldname: "employee", fieldtype: "Link", options: "Employee", reqd: 0, read_only: 0 },
+            { fieldname: "company", fieldtype: "Link", options: "Company", reqd: 0, read_only: 0 }] }] :
+        ["Property Setter", "Custom Field"].includes(type) ? [] : type === "Timesheet" ? timesheets :
         type === "Timesheet Detail" ? timesheets.flatMap(doc => doc.time_logs.map((row, index) => ({ ...row,
-          name: doc.name + "-" + index, parent: doc.name, parenttype: "Timesheet" }))) :
+          name: row.name || doc.name + "-DETAIL-" + index, parent: doc.name, parenttype: "Timesheet" }))) :
         ["Comment", "Communication"].includes(type) ? [] : null;
       if (rows) {
         if (id) {

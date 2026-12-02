@@ -162,6 +162,12 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     const scope = scopeOf(raw);
     if (!input || !valid(input.sessionId) || !valid(input.correlation) ||
         !Number.isSafeInteger(input.seconds) || input.seconds < 0) fail(422, "Invalid frozen native time intent.");
+    // An existing immutable identifier retains deterministic conflict semantics
+    // before validating a different actor's proposed body. Never reveal its data.
+    const owner = db.prepare("SELECT erp_site,erp_user FROM support_timer_saves WHERE session_id=?").get(input.sessionId);
+    if (owner && (owner.erp_site !== erpSite || owner.erp_user !== scope.erpUser)) {
+      fail(409, "This native SaveIntent ID already belongs to different immutable time.");
+    }
     const body = input.body;
     const nativeSchema = schemaValue(input.nativeSchema);
     if (!body || body.doctype !== "Timesheet" || body.docstatus !== 0 || !valid(body.company) ||

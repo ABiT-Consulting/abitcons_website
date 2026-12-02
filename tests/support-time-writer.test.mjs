@@ -86,6 +86,10 @@ test("common timer writer scope and exact intent remain immutable across channel
   const f = fixture(t); f.record(); assert.equal(f.record().state, "PENDING");
   assert.throws(() => f.writer.get({ ...CTX, erpUser: "other@example.test" }, "shared-fixture-session"), { status: 404 });
   assert.throws(() => f.writer.record({ ...CTX, erpUser: "other@example.test" }, { sessionId: "shared-fixture-session", ...f.input }), { status: 409 });
+  assert.throws(() => f.writer.record({ ...CTX, erpUser: "other@example.test" }, { sessionId: "new-foreign-session", ...f.input }), { status: 422 });
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM support_timer_saves").get().count, 1);
+  assert.deepEqual(f.writer.get(CTX, "shared-fixture-session").body, f.input.body);
+  assert.equal(f.posted(), 0);
 });
 test("common timer writer requires a current fence and reviewed schema before dispatch", async t => {
   const f = fixture(t); f.record();

@@ -2515,6 +2515,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     receiveTrustedEmail: messaging.receiveEmail, runSupportEmailInbox: messaging.runInbox,
     bindTicketCreatedMessageReceipt: messaging.registerTicketCreatedReceipt,
     processSupportReplies: messaging.processReplies, processSupportMessageDeliveries: messaging.processDeliveries,
+    quiesceRuntime: (reason, deadlineMs) => typeof internalTaskTimer?.quiesce === "function"
+      ? internalTaskTimer.quiesce({ reason, ...(deadlineMs === undefined ? {} : { deadlineMs }) })
+      : { verified: false, available: false, code: "DEV_TIMER_NOT_CONFIGURED", nativeWrites: 0 },
     close: () => { reportService.clear(); internalTaskTimer?.close?.(); db.close(); },
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",
