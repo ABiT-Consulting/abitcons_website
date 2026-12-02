@@ -1,0 +1,169 @@
+{
+  "files": [
+    {
+      "build": 10750,
+      "artifactPath": "dist/assets/index-BZiqXx71.css",
+      "bytes": 107063,
+      "sha256": "a91aa24554babaf8575df66e22c6e7c6be203d369f6ac0ff98c5b2995b052898",
+      "savedPath": "/srv/abit-dev-linux/tmp/support-portal-w07-w10-20261202/ci-10750-published-main.css"
+    },
+    {
+      "build": 10756,
+      "artifactPath": "dist/assets/index-BxAuIrO9.css",
+      "bytes": 107026,
+      "sha256": "8ee67715bdbf2aec440d2c2977e870242af5592ff5e3e2074e7088c8e27c095f",
+      "savedPath": "/srv/abit-dev-linux/tmp/support-portal-w07-w10-20261202/ci-10756-published-main.css"
+    }
+  ],
+  "byteDelta": -37,
+  "changeCount": 24,
+  "changes": [
+    {
+      "operation": "replace",
+      "before": "@media (prefers-color-scheme: dark)",
+      "after": "@media(prefers-color-scheme:dark)",
+      "preceding": ";--font-body: \"Archivo\", \"Inter\", \"Verdana\", system-ui, sans-serif}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (prefers-color-scheme: dark)",
+      "after": "@media(prefers-color-scheme:dark)",
+      "preceding": ";pointer-events:none}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (prefers-color-scheme: dark)",
+      "after": "@media(prefers-color-scheme:dark)",
+      "preceding": ";border-color:var(--line-strong)}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 1500px)",
+      "after": "@media(max-width:1500px)",
+      "preceding": "transform:translateY(-8px)}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 980px)",
+      "after": "@media(max-width:980px)",
+      "preceding": "min-height:2.7rem}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 720px)",
+      "after": "@media(max-width:720px)",
+      "preceding": "justify-content:flex-start}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 440px)",
+      "after": "@media(max-width:440px)",
+      "preceding": "width:100%}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (prefers-reduced-motion: reduce)",
+      "after": "@media(prefers-reduced-motion:reduce)",
+      "preceding": "width:fit-content}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 720px)",
+      "after": "@media(max-width:720px)",
+      "preceding": ";text-align:center}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (prefers-color-scheme: dark)",
+      "after": "@media(prefers-color-scheme:dark)",
+      "preceding": "{color:#334155}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:640px)",
+      "after": "@media(max-width:640px)",
+      "preceding": "color:#dbe6f4}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 980px)",
+      "after": "@media(max-width:980px)",
+      "preceding": "{padding:1rem}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 640px)",
+      "after": "@media(max-width:640px)",
+      "preceding": "padding-top:5.5rem}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width: 640px)",
+      "after": "@media(max-width:640px)",
+      "preceding": ";font-size:.72rem}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:640px)",
+      "after": "@media(max-width:640px)",
+      "preceding": "{padding:14px 16px}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:1100px)",
+      "after": "@media(max-width:1100px)",
+      "preceding": ";font-size:.83rem}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:780px)",
+      "after": "@media(max-width:780px)",
+      "preceding": "grid-template-columns:1fr}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:470px)",
+      "after": "@media(max-width:470px)",
+      "preceding": "padding:20px}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (prefers-color-scheme:dark)",
+      "after": "@media(prefers-color-scheme:dark)",
+      "preceding": "grid-template-columns:1fr}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:680px)",
+      "after": "@media(max-width:680px)",
+      "preceding": "{color:#142440}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:1290px)",
+      "after": "@media(max-width:1290px)",
+      "preceding": "{display:none!important}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:1080px)",
+      "after": "@media(max-width:1080px)",
+      "preceding": "width:118px}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:760px)",
+      "after": "@media(max-width:760px)",
+      "preceding": "display:none}}"
+    },
+    {
+      "operation": "replace",
+      "before": "@media (max-width:480px)",
+      "after": "@media(max-width:480px)",
+      "preceding": "padding:24px!important}}"
+    }
+  ],
+  "method": "Exact published-byte hash verification and static declaration-token diff; no runtime test",
+  "onlyMediaQueryWhitespaceChanges": true,
+  "removedWhitespaceBytes": 37
+}

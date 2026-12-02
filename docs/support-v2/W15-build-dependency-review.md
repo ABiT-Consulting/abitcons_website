@@ -81,3 +81,8 @@ A clean root npm audit would cover this root lock only. It would not prove nativ
 ## Verified audit checkpoint10755
 
 Azure194 build10755 succeeded on bf0f57cc. Published artifact5954 was downloaded and checked against the exact source and candidate hashes. Baseline audit reports6 vulnerabilities (5high,1moderate); generated candidate lock reports0 across all severities. The exact generated package and lock have been applied for the next full Azure website/PWA/integration run. No local install, audit, test or build ran. See W15-dependency-audit-10755.json. Native platform dependency/device acceptance and full security acceptance remain separate.
+
+
+## Final validation10756
+
+Applied source6cb80b169ad4b668ff6923edfb8203492b4d460f passed Azure10756/TestRun1001850:731/731, zero failed/skipped. Mandatory published npm audit reports0; frontend, PWA and immutable candidate5956 succeeded. Actual package/lock match the reviewed10755 proposal. W15 ERP status Pending Review and progress comment lmgu2g3m45 were read back. Original installed/native acceptance remains pending.

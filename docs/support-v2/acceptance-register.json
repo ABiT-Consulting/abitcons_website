@@ -19,7 +19,7 @@
   "candidate": {
     "repository": "ABiT-Consulting/abitcons_website",
     "branch": "dev/support-v2-w01-20261201",
-    "lastVerifiedCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+    "lastVerifiedCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
     "lastFocusedVerifiedCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac"
   },
   "baselineTarget": {
@@ -132,6 +132,28 @@
       "verification": "Coordinator native CI/TestRun and published artifact readbacks verified",
       "establishesDeployment": false,
       "establishesFullAcceptance": false
+    },
+    {
+      "id": "CI-10756",
+      "kind": "SYNTHETIC_CI_AUDIT_AND_PUBLISHED_CANDIDATE",
+      "pipelineId": 194,
+      "buildId": 10756,
+      "testRunId": 1001850,
+      "commit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
+      "result": "SUCCEEDED",
+      "passed": 731,
+      "failed": 0,
+      "skipped": 0,
+      "total": 731,
+      "rootBuildDependencyVulnerabilities": 0,
+      "previousRootBuildDependencyVulnerabilities": 6,
+      "artifactId": 5956,
+      "candidateManifestSha256": "b683cfbdb7f2eee767c99b5533051c9552a1f7e5607c914415454b529f46bd72",
+      "contentDigest": "3231b51f0e8f3c0e1382425bb0e55609d8642b4faee13783227be854e96427f8",
+      "selectedPublishedFilesIndependentlyRehashed": 34,
+      "verification": "Coordinator native CI/TestRun, published audit and artifact readbacks verified",
+      "establishesDeployment": false,
+      "establishesFullAcceptance": false
     }
   ],
   "syntheticSourceInventory": [
@@ -139,8 +161,8 @@
       "path": "tests/support-acceptance-gates.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "4cc88201562199d13cd25f909394f2856d506d5df049bd3c53827554fed72389",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -149,8 +171,8 @@
       "path": "tests/support-access-integration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "68b0472f81a99bf0d0aebf2e8eb78971e3e3dedb3635b73a0fb77580daf4b89b",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -159,8 +181,8 @@
       "path": "tests/support-admin-auth-bridge.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "a380f1a1bf5fcda9699f89e1dbef05db878dc91a792e0ed3a516f25b8a8b8a75",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -169,8 +191,8 @@
       "path": "tests/support-applications-integration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "7833bbeffd6be06a140f501aa54ce5a0a926eb3812a317d3637549606243e327",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -179,8 +201,8 @@
       "path": "tests/support-applications-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "0dd7706105270ee5243b6333b140b1b6328d4a4517642506b2ae543935416542",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -189,8 +211,8 @@
       "path": "tests/support-applications.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c1309ec6bc728bb116c7e99f2af3960a169c7641dc5f541321c0f4c417fd2ada",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -199,8 +221,8 @@
       "path": "tests/support-assignment-catalog.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "6a3f95c78d89ecccbf3faff7fbf54b06dfaff7a2b61a812cd7f5f4e9c5970a57",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -209,8 +231,8 @@
       "path": "tests/support-assignment-workflow.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "06c3e348ef17634aafa9caec473bc4b0c428eb4f6d785f1ff5af31be5bed89e2",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -219,8 +241,8 @@
       "path": "tests/support-auth-recovery.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "2ada7b53515aa24d83084e58b2d21035768503047a4c649ad13488a1c2a5c1a4",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -229,8 +251,8 @@
       "path": "tests/support-candidate-package.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "e146fe8f6dbb35ec9e0783ce367b5d0e8c650a0b9d903bec9880acd04f80c204",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -239,8 +261,8 @@
       "path": "tests/support-client-intake-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "b3b86a6eb2b53e9ef2de4bd173509eaf37de738d88e0b9cf3f99f3320cbfd170",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -249,8 +271,8 @@
       "path": "tests/support-client-intake.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "f3aaef63a08bdac33716fe76733817e7c4659ab3c6f2c4ca9abe8e623b63e4bd",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -259,8 +281,8 @@
       "path": "tests/support-client-integration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "84048b4db376e5db33e37a591daea0d19fd06631b1faa89332b88e2d03c0c450",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -269,8 +291,8 @@
       "path": "tests/support-command-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "33132e4fc3e7e5be95815b08ddc1c9591495abbdab8f4d98ccb7444afb5b5daf",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -279,8 +301,8 @@
       "path": "tests/support-dashboard-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c3b84aad5f68778e2282ef23c40ce95a3c21a0dce5b9c3a2cc9cc010ff1058b8",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -289,8 +311,8 @@
       "path": "tests/support-devpulse-timer.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "fb64f115c1b1ead9a2b100c5f557205d7dcab2f9874b296febd944a9c78bfc0d",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -299,8 +321,8 @@
       "path": "tests/support-email-replies.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "dd7114705fbeecff33400b0a851c55d4951e2357a7065e8f576683fc43c06a0d",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -309,8 +331,8 @@
       "path": "tests/support-enrollments.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c0819e11f226860272dbc1e7412a8a68e5bef9e3365f1ed303570d4b8f4b2987",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -319,8 +341,8 @@
       "path": "tests/support-identity.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "28e04812c443f3f1bbf907fd28afc007fc093e5571c3e5ad88d37bf5a1db1c45",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -329,8 +351,8 @@
       "path": "tests/support-internal-create.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "0c15729867da67e1f88542a434d51d35cb18339d0e8c4b1a91d7cca6ab284142",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -339,8 +361,8 @@
       "path": "tests/support-internal-integration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "03de017526362a760112c6d83c0021d558e120d366854f0400c2af0f6191b739",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -349,8 +371,8 @@
       "path": "tests/support-internal-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "def3e270e37ab6df2bcbb3afe7e13acb0bc761ad7f96b4fd957d7e65b036a18b",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -359,8 +381,8 @@
       "path": "tests/support-message-commands.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "5d4596ead453abcfb8b48da3296a30e7cc9a34e25427680ea623c81ca16654cc",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -369,8 +391,8 @@
       "path": "tests/support-messaging-integration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c7b2fdebed2723fa9637de496a0d7c2b71d29ed54dddcd8c10e2e95ad7014285",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -379,8 +401,8 @@
       "path": "tests/support-migration.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "f8ad19967ab8bbe631039e406ef99777f409bb1e971d8d94c1bd7c0152dfbe48",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -389,8 +411,8 @@
       "path": "tests/support-multi-time-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "b2f012c5ce7f966386d6bbfe23d2f9b69b833663b22d10aae9892c6fb17094d8",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -399,8 +421,8 @@
       "path": "tests/support-multi-time.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "4fd0ac55639cb1f2d3d1be01f8299ee7dcbc4af4b74af78810bed50490c70ce0",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -409,8 +431,8 @@
       "path": "tests/support-native-time.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "d2e48e33c76701aaf2640ba2ace0370634c5adf4529167c90723f415738858b2",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -419,8 +441,8 @@
       "path": "tests/support-operations-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "ffc78b483cc53063d0647fa71116be86de857b91c652f01bc2980bb27910619a",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -429,8 +451,8 @@
       "path": "tests/support-own-time.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "3accc3a663ccef0e1fac8c61a1ebbbcb2f965eb1f579e5ee5253db385aa12921",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -439,8 +461,8 @@
       "path": "tests/support-platform-config.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "318e44f64c975eb22ea3f93f2d34beb8512e83499bfa9f91570fe848c74e6a13",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -449,8 +471,8 @@
       "path": "tests/support-platform-policy.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "1fd20172e6fa89ef626361e115b38e75ab6e7ab45d9acf5fd657ecae8e38663b",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -459,8 +481,8 @@
       "path": "tests/support-platforms-service.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "d481cc2f908b4d4f2348f3dc80c8e8432459a4671addc6871f1cc47ac50b1f85",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -469,8 +491,8 @@
       "path": "tests/support-report-intents.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c3f43564dedad91a326f2bd6cb87fecff9da301b222b2ee6c78cafa94a0bad63",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -479,8 +501,8 @@
       "path": "tests/support-report-service.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "deb660843d6d4ce8f4564de89335ed47e78132f2c78ef5a745462a8dcfc655d9",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -489,8 +511,8 @@
       "path": "tests/support-reports-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "42700d462635d43a612628d35bb9af967afe31d0b4dd406b03e50007d5b2fb8b",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -499,8 +521,8 @@
       "path": "tests/support-runtime-config.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "d3cd2c4bc567a62d38e4215f3aa0436e53fe05801289a65377462f51d8396c24",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -509,8 +531,8 @@
       "path": "tests/support-runtime-inspection.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "8f4f0ec46e49de08be844ab16fd621363bc89dcb98537f8148b03259081f4fd4",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -519,8 +541,8 @@
       "path": "tests/support-speech-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "33e554c54f64f50f6c47a07b264dc6cf1d961c6c86fbb653507823a046fb9be9",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -529,8 +551,8 @@
       "path": "tests/support-speech.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "c1ea95ae6e79184b25f5874f6779d76cb796f4ca031b204ee5a16de42b4f77f5",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -539,8 +561,8 @@
       "path": "tests/support-staff-ui.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "730677caf31cdba71ff745234b5180c7606ac2edfd536a2022bc22518cc1dce3",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -549,8 +571,8 @@
       "path": "tests/support-ticket-outbox.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "22aad70c16d14ad8659f5e33a5a148f91652d1d9e4424a2b1134fa6f020d4791",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -559,8 +581,8 @@
       "path": "tests/support-time-ledger-reports.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "38be352787b803a79b0d222047cc078a0fe67d25447dcd892bc0dd6c93bfa0f9",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -569,8 +591,8 @@
       "path": "tests/support-time-reports.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "8efddc30d7b5d40a2bd1515f15e444a4705eecfe7a26c95886410ba560167696",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -579,8 +601,8 @@
       "path": "tests/support-time-writer.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "2dd8992e92da0bbb4071c033900ba37471438d2a09900ddad23ce6538e708dd7",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -589,8 +611,8 @@
       "path": "tests/support-username-auth.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "ecf2322c541c7e58d6e0a63cfa153a295ac0e26c071e7743e7331eed994f684b",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -599,8 +621,8 @@
       "path": "tests/support-whatsapp-replies.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "97475580eb483ad156cad81e570b7fcb52109943b1a9c92ca93fbf45138660bc",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -609,8 +631,8 @@
       "path": "tests/support-work-items.test.mjs",
       "kind": "SYNTHETIC_TEST_SOURCE",
       "currentSha256": "dffe9f91d715fcafc51bb9da4bc8ff34e881c2f3de88567d4a74acbdbb392b92",
-      "baselineBuildId": 10750,
-      "baselineCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+      "baselineBuildId": 10756,
+      "baselineCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
       "unchangedSinceBaseline": true,
       "currentRevisionExecution": "BASELINE_CI_VERIFIED",
       "establishesInstalledAcceptance": false
@@ -2850,7 +2872,7 @@
   "interpretation": "Source, synthetic CI, native compiler output, deployment, delivered messages, physical-device evidence and full acceptance are separate stages. No native/device/messaging/source acceptance pass is claimed.",
   "structureDigest": "97c8ddf5df7a28200a4bfdccc2b2f34b437997144c2934266da2387ce4bd9799",
   "executionCheckpoint": {
-    "asOf": "2026-12-02T09:57:44.076093+00:00",
+    "asOf": "2026-12-02T10:14:49.170158+00:00",
     "verification": "Coordinator current native CI/TestRun, published artifacts and keyed ERP status/comment readbacks; full acceptance not inferred",
     "totalPackages": 16,
     "fullAcceptanceCompleted": 0,
@@ -2994,7 +3016,7 @@
         "task": "TASK-2026-06510",
         "status": "Pending Review",
         "status_readback_verified": true,
-        "progress_note": "6bmurkgele",
+        "progress_note": "m1s6b3ecuv",
         "note_readback_verified": true,
         "description_dates_assignments_preserved": true
       },
@@ -3012,7 +3034,7 @@
         "task": "TASK-2026-06512",
         "status": "Pending Review",
         "status_readback_verified": true,
-        "progress_note": "72bva75kr0",
+        "progress_note": "lmgu2g3m45",
         "note_readback_verified": true,
         "description_dates_assignments_preserved": true
       },
@@ -3021,12 +3043,18 @@
         "task": "TASK-2026-06513",
         "status": "Pending Review",
         "status_readback_verified": true,
-        "progress_note": "72lq6hfo7j",
+        "progress_note": "m2f59c3qg2",
         "note_readback_verified": true,
         "description_dates_assignments_preserved": true
       }
     ],
-    "erpUpdatePending": false
+    "erpUpdatePending": false,
+    "rootBuildDependencyAudit": {
+      "buildId": 10756,
+      "reportedVulnerabilities": 0
+    },
+    "latestBuildId": 10756,
+    "latestValidatedCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f"
   },
   "executionCheckpointHistory": [
     {
@@ -3074,6 +3102,185 @@
           "progressNote": "78rjr4qqm2"
         }
       ]
+    },
+    {
+      "asOf": "2026-12-02T09:57:44.076093+00:00",
+      "verification": "Coordinator current native CI/TestRun, published artifacts and keyed ERP status/comment readbacks; full acceptance not inferred",
+      "totalPackages": 16,
+      "fullAcceptanceCompleted": 0,
+      "devCheckpointsReady": [
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13",
+        "W14",
+        "W15",
+        "W16"
+      ],
+      "devCheckpointsReadyCount": 15,
+      "currentlyWorking": [],
+      "currentlyWorkingCount": 0,
+      "remaining": [
+        "W01"
+      ],
+      "remainingCount": 1,
+      "checkpointScopeQualification": "W15 is QA tooling/synthetic regression readiness; W16 is immutable candidate/release preparation. Neither is executed native acceptance or release. All 16 packages still require original full acceptance.",
+      "blockedAcceptance": "W01 source/schema/authenticated Client baseline; native DEV target, Project/Company/Employee and assignment contract; sole-writer handoff and history; messaging references/approved recipient tests; relay/speech configuration; platform signing/device acceptance; G1-G6 release sign-offs.",
+      "verifiedErpCheckpoints": [
+        {
+          "package": "W01",
+          "task": "TASK-2026-06500",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "c4ptq4tbsm",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W02",
+          "task": "TASK-2026-04651",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7g2c8dpprt",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W03",
+          "task": "TASK-2026-06501",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7m2e6tee28",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W04",
+          "task": "TASK-2026-06502",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7nt40vne8e",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W05",
+          "task": "TASK-2026-06503",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7pedrqeuib",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W06",
+          "task": "TASK-2026-04668",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7qbp9nap9s",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W07",
+          "task": "TASK-2026-06504",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "b2p5ng7pvv",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W08",
+          "task": "TASK-2026-06505",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7qintbh96d",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W09",
+          "task": "TASK-2026-06506",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7rf7f9q3eq",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W10",
+          "task": "TASK-2026-06507",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "b4vvoc14cp",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W11",
+          "task": "TASK-2026-06508",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "5d5g024bem",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W12",
+          "task": "TASK-2026-06509",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "b56tqad3es",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W13",
+          "task": "TASK-2026-06510",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "6bmurkgele",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W14",
+          "task": "TASK-2026-06511",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "7tlef9e09t",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W15",
+          "task": "TASK-2026-06512",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "72bva75kr0",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        },
+        {
+          "package": "W16",
+          "task": "TASK-2026-06513",
+          "status": "Pending Review",
+          "status_readback_verified": true,
+          "progress_note": "72lq6hfo7j",
+          "note_readback_verified": true,
+          "description_dates_assignments_preserved": true
+        }
+      ],
+      "erpUpdatePending": false
     }
   ]
 }
