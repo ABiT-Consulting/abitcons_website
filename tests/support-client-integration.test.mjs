@@ -333,7 +333,12 @@ test("completed Client receipt remains readable after project archival but not a
     assert.equal(recovered.status, 200); assert.equal(recovered.value.state, "COMPLETE");
     f.users[CLIENT].custom_support_customer = FOREIGN;
     const denied = await status(f, client, payload.requestId);
-    assert.equal(denied.status, 403); assert.equal(denied.value.intake, undefined);
+    assert.equal(denied.status, 401, "The previous customer session requires a fresh sign-in.");
+    assert.equal(denied.value.intake, undefined);
+    const remapped = await f.login(CLIENT);
+    const crossCustomer = await status(f, remapped, payload.requestId);
+    assert.equal(crossCustomer.status, 403, "Fresh authentication cannot recover another customer's receipt.");
+    assert.equal(crossCustomer.value.intake, undefined);
     assert.equal(f.taskWrites().length, 1);
   });
 });
