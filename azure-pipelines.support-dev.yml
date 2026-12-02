@@ -3,6 +3,9 @@ trigger: none
 pr: none
 
 parameters:
+  - name: auditDependencies
+    type: boolean
+    default: false
   - name: packagePlatforms
     type: boolean
     default: false
@@ -20,8 +23,53 @@ variables:
   node_version: '24.x'
 
 jobs:
+  - ${{ if eq(parameters.auditDependencies, true) }}:
+    - job: AuditSupportBuildDependencies
+      displayName: Audit locked dependencies and prepare reviewed Vite patch
+      timeoutInMinutes: 10
+      steps:
+        - checkout: self
+          clean: true
+          persistCredentials: false
+        - bash: |
+            set -eu
+            test "$SYSTEM_DEFINITIONID" = "194"
+            test "$BUILD_SOURCEBRANCH" = "refs/heads/dev/support-v2-w01-20261201"
+            test "$BUILD_REASON" = "Manual"
+            mkdir -p "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dependency-audit"
+          displayName: Verify isolated manual audit identity
+        - task: UseNode@1
+          inputs:
+            version: $(node_version)
+        - bash: |
+            set -eu
+            destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dependency-audit"
+            cp package.json "$destination/package.before.json"
+            cp package-lock.json "$destination/package-lock.before.json"
+            npm audit --package-lock-only --ignore-scripts --json > "$destination/audit.before.json" || test "$?" -eq 1
+            npm install --package-lock-only --ignore-scripts --save-exact --save-dev vite@6.4.6
+            npm update --package-lock-only --ignore-scripts rollup postcss nanoid source-map-js
+            cp package.json "$destination/package.candidate.json"
+            cp package-lock.json "$destination/package-lock.candidate.json"
+            npm audit --package-lock-only --ignore-scripts --json > "$destination/audit.candidate.json" || test "$?" -eq 1
+            node --input-type=module -e '
+              import {readFileSync,writeFileSync} from "node:fs";
+              const p=process.env.BUILD_ARTIFACTSTAGINGDIRECTORY+"/support-dependency-audit/";
+              const before=JSON.parse(readFileSync(p+"audit.before.json")),after=JSON.parse(readFileSync(p+"audit.candidate.json"));
+              if(before.error||after.error)throw Error("Registry audit unavailable; no clean audit claim");
+              const proof={buildId:process.env.BUILD_BUILDID,definitionId:process.env.SYSTEM_DEFINITIONID,sourceCommit:process.env.BUILD_SOURCEVERSION,
+                before:before.metadata?.vulnerabilities,after:after.metadata?.vulnerabilities,sourcePatchOnly:true,applicationTestsRun:false,productionDeployed:false};
+              writeFileSync(p+"audit-summary.json",JSON.stringify(proof,null,2)+"\n");console.log(JSON.stringify(proof));
+            '
+          displayName: Audit baseline and exact Vite6 compatible lock proposal without builds
+        - task: PublishPipelineArtifact@1
+          condition: always()
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/support-dependency-audit
+            artifact: support-dependency-audit
   - job: ValidateSupportCandidate
     displayName: Validate isolated Support candidate
+    condition: eq('${{ parameters.auditDependencies }}', 'false')
     timeoutInMinutes: 20
     steps:
       - checkout: self
@@ -45,13 +93,16 @@ jobs:
         env:
           VALIDATION_DEFINITION_ID: $(System.DefinitionId)
 
-      - task: NodeTool@0
+      - task: UseNode@1
         inputs:
-          versionSpec: $(node_version)
+          version: $(node_version)
         displayName: Use Node 24 with built-in SQLite support
 
       - bash: npm ci --ignore-scripts
         displayName: Install locked build dependencies
+
+      - bash: npm audit --package-lock-only --ignore-scripts --json > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/npm-audit.json"
+        displayName: Require clean current locked build-dependency audit
 
       - bash: |
           set -eu
