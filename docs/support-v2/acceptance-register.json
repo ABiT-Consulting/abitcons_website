@@ -1,0 +1,2752 @@
+{
+  "version": 1,
+  "project": "PROJ-0189",
+  "scope": "Support Portal specification v2.0",
+  "createdAt": "2026-12-02T08:37:19Z",
+  "specification": {
+    "name": "ABiT_Support_Portal_DevPulse_Functional_Technical_Specification(1).pdf",
+    "version": "2.0",
+    "date": "2026-12-01",
+    "pages": 43,
+    "library_file_id": "libfile_fde3_f-48363ac9138c81919a0eecd7dac577f4_f07abf98efe08191b7d0cba56d620f65",
+    "path": "/srv/abit-dev-linux/tmp/support-portal-v2-spec-20261201/ABiT_Support_Portal_DevPulse_Functional_Technical_Specification(1).pdf",
+    "sha256": "3c5e9576615af661d747b6059844e35619726f5d6e93e8c810aebbfb3fc310ae",
+    "size_bytes": 207829
+  },
+  "planningRegisterId": "support-portal-v2-w01-w16-20261201",
+  "requirementsDigest": "577cd30424426e9a39a630d821b42ccd60ac477ba5184340c8742dba2779aa8c",
+  "policyDigest": "6b07d214c9aa48b8ff583b24139e1c6859a447aa5533c07d6fb8fb55a19952db",
+  "candidate": {
+    "repository": "ABiT-Consulting/abitcons_website",
+    "branch": "dev/support-v2-w01-20261201",
+    "lastVerifiedCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+    "lastFocusedVerifiedCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac"
+  },
+  "baselineTarget": {
+    "environment": "PRODUCTION",
+    "readOnly": true,
+    "origin": "https://support.abit.ai",
+    "backendOrigin": "https://abitask.abit.ai",
+    "erpSite": "https://erp.abit.ai",
+    "sourceCommit": null,
+    "scopeId": null,
+    "verified": false,
+    "clientCompany": "CHT",
+    "clientOwnerLogin": "umar",
+    "clientOwnerEmail": "umer.sadiq@cht.com"
+  },
+  "acceptanceTarget": {
+    "environment": "DEV",
+    "origin": null,
+    "erpSite": "https://erp.abit.ai",
+    "sourceCommit": null,
+    "scopeId": null,
+    "approvedDevProjectIds": [],
+    "verified": false
+  },
+  "businessRules": {
+    "productRoles": [
+      "Client",
+      "Assignee",
+      "Admin"
+    ],
+    "adminIncludesAssignee": true,
+    "separateTeamLeadRole": false,
+    "clientWorkflowUnchanged": true,
+    "internalDataPrivate": true,
+    "reuseDevPulseWriter": true,
+    "reuseHafilatWithoutMutation": true,
+    "productionRequiresApproval": true,
+    "realRecipientsRequireApproval": true
+  },
+  "supportingEvidence": [
+    {
+      "id": "CI-10741",
+      "kind": "SYNTHETIC_CI",
+      "pipelineId": 194,
+      "buildId": 10741,
+      "testRunId": 1001835,
+      "commit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "result": "SUCCEEDED",
+      "passed": 540,
+      "failed": 0,
+      "total": 540,
+      "verification": "Coordinator readback verified",
+      "establishesDeployment": false,
+      "establishesFullAcceptance": false
+    },
+    {
+      "id": "W01-EXISTING-CHECKPOINT",
+      "kind": "HISTORICAL_SYNTHETIC_CI",
+      "buildId": 10603,
+      "commit": "b434c039a8370ee84b30469ef15da805610b8bea",
+      "passed": 33,
+      "failed": 0,
+      "total": 33,
+      "verification": "Existing user-confirmed checkpoint reused; unchanged tests not rerun",
+      "establishesDeployment": false,
+      "establishesFullAcceptance": false
+    },
+    {
+      "id": "CI-10745",
+      "kind": "SYNTHETIC_AND_NATIVE_COMPILER_CI",
+      "pipelineId": 194,
+      "buildId": 10745,
+      "commit": "8c94d18e32364a63bd5dc246ceca1796303370ac",
+      "result": "SUCCEEDED",
+      "passed": 28,
+      "failed": 0,
+      "total": 28,
+      "verifiedSyntheticFiles": [
+        "tests/support-migration.test.mjs",
+        "tests/support-platform-policy.test.mjs"
+      ],
+      "compiledPlatforms": [
+        "Windows Electron",
+        "macOS Electron",
+        "Android",
+        "Swift native iOS simulator"
+      ],
+      "runtimeConfiguration": "DISABLED",
+      "verification": "Coordinator build/native artifact readback verified",
+      "establishesDeployment": false,
+      "establishesPhysicalDeviceAcceptance": false,
+      "establishesFullAcceptance": false
+    }
+  ],
+  "syntheticSourceInventory": [
+    {
+      "path": "tests/support-access-integration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "68b0472f81a99bf0d0aebf2e8eb78971e3e3dedb3635b73a0fb77580daf4b89b",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-applications.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "c1309ec6bc728bb116c7e99f2af3960a169c7641dc5f541321c0f4c417fd2ada",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-applications-integration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "7833bbeffd6be06a140f501aa54ce5a0a926eb3812a317d3637549606243e327",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-applications-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "0dd7706105270ee5243b6333b140b1b6328d4a4517642506b2ae543935416542",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-assignment-catalog.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "6a3f95c78d89ecccbf3faff7fbf54b06dfaff7a2b61a812cd7f5f4e9c5970a57",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-assignment-workflow.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "f5e2b106829c5590f1782b8e0c1dd6b6c3dbb24f0181546347c3dc6cb4f42c57",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-auth-recovery.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "2ada7b53515aa24d83084e58b2d21035768503047a4c649ad13488a1c2a5c1a4",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-client-intake.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "f3aaef63a08bdac33716fe76733817e7c4659ab3c6f2c4ca9abe8e623b63e4bd",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-client-intake-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "b3b86a6eb2b53e9ef2de4bd173509eaf37de738d88e0b9cf3f99f3320cbfd170",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-client-integration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "84048b4db376e5db33e37a591daea0d19fd06631b1faa89332b88e2d03c0c450",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-dashboard-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "c3b84aad5f68778e2282ef23c40ce95a3c21a0dce5b9c3a2cc9cc010ff1058b8",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-devpulse-timer.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "746734f472a31fd4904162fcb5516de25ef00485a0d6e227e294df5fefa79d3e",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-email-replies.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "dd7114705fbeecff33400b0a851c55d4951e2357a7065e8f576683fc43c06a0d",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-enrollments.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "c0819e11f226860272dbc1e7412a8a68e5bef9e3365f1ed303570d4b8f4b2987",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-identity.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "28e04812c443f3f1bbf907fd28afc007fc093e5571c3e5ad88d37bf5a1db1c45",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-internal-create.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "0c15729867da67e1f88542a434d51d35cb18339d0e8c4b1a91d7cca6ab284142",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-internal-integration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "f948ad2b55f33af10b82effda939da1facddc880bb2c8541b5248fdc6fdee04f",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-internal-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "def3e270e37ab6df2bcbb3afe7e13acb0bc761ad7f96b4fd957d7e65b036a18b",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-message-commands.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "5d4596ead453abcfb8b48da3296a30e7cc9a34e25427680ea623c81ca16654cc",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-messaging-integration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "c7b2fdebed2723fa9637de496a0d7c2b71d29ed54dddcd8c10e2e95ad7014285",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-migration.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "f8ad19967ab8bbe631039e406ef99777f409bb1e971d8d94c1bd7c0152dfbe48",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "FOCUSED_CI_VERIFIED_10745",
+      "establishesInstalledAcceptance": false,
+      "latestFocusedBuildId": 10745,
+      "latestFocusedCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac"
+    },
+    {
+      "path": "tests/support-multi-time.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "d8f4fef3ccd5dfcfdaff93a1d56669e59aa30c532ac3210e4c54c83dcdd64cb3",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-multi-time-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "b2f012c5ce7f966386d6bbfe23d2f9b69b833663b22d10aae9892c6fb17094d8",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-native-time.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "d2e48e33c76701aaf2640ba2ace0370634c5adf4529167c90723f415738858b2",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-operations-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "4504737cd99a18ff225512a901259c2231e75076bec9ab11345178cc3dff8064",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-own-time.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "3accc3a663ccef0e1fac8c61a1ebbbcb2f965eb1f579e5ee5253db385aa12921",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-platform-policy.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "1fd20172e6fa89ef626361e115b38e75ab6e7ab45d9acf5fd657ecae8e38663b",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "FOCUSED_CI_VERIFIED_10745",
+      "establishesInstalledAcceptance": false,
+      "latestFocusedBuildId": 10745,
+      "latestFocusedCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac"
+    },
+    {
+      "path": "tests/support-report-intents.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "c3f43564dedad91a326f2bd6cb87fecff9da301b222b2ee6c78cafa94a0bad63",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-report-service.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "deb660843d6d4ce8f4564de89335ed47e78132f2c78ef5a745462a8dcfc655d9",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-reports-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "42700d462635d43a612628d35bb9af967afe31d0b4dd406b03e50007d5b2fb8b",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-runtime-inspection.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "8f4f0ec46e49de08be844ab16fd621363bc89dcb98537f8148b03259081f4fd4",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-staff-ui.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "b5f51ed0350e78905b2c39acfed36966d51ffed3b6184711cd5b028362132d9c",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-ticket-outbox.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "22aad70c16d14ad8659f5e33a5a148f91652d1d9e4424a2b1134fa6f020d4791",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-time-ledger-reports.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "38be352787b803a79b0d222047cc078a0fe67d25447dcd892bc0dd6c93bfa0f9",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-time-reports.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "8efddc30d7b5d40a2bd1515f15e444a4705eecfe7a26c95886410ba560167696",
+      "baselineBuildId": null,
+      "baselineCommit": null,
+      "unchangedSinceBaseline": false,
+      "currentRevisionExecution": "PENDING_CHANGED_SOURCE_CI",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-time-writer.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "2dd8992e92da0bbb4071c033900ba37471438d2a09900ddad23ce6538e708dd7",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-whatsapp-replies.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "97475580eb483ad156cad81e570b7fcb52109943b1a9c92ca93fbf45138660bc",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    },
+    {
+      "path": "tests/support-work-items.test.mjs",
+      "kind": "SYNTHETIC_TEST_SOURCE",
+      "currentSha256": "dffe9f91d715fcafc51bb9da4bc8ff34e881c2f3de88567d4a74acbdbb392b92",
+      "baselineBuildId": 10741,
+      "baselineCommit": "2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",
+      "unchangedSinceBaseline": true,
+      "currentRevisionExecution": "BASELINE_CI_VERIFIED",
+      "establishesInstalledAcceptance": false
+    }
+  ],
+  "tests": [
+    {
+      "id": "T01",
+      "criterion": "Map the deployed Support build to its exact source/backend/schema; archive asset identity and API contracts. Unmatched candidate code does not pass.",
+      "status": "PENDING",
+      "packages": [
+        "W01",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-05",
+        "SP-08"
+      ],
+      "syntheticSources": [
+        "tests/support-runtime-inspection.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "SOURCE_RUNTIME",
+        "ASSET_API_CONTRACT",
+        "DATABASE_SCHEMA"
+      ],
+      "requiredScenarios": [
+        "frontend_source",
+        "bridge_destination",
+        "backend_source_revision",
+        "active_host_binding",
+        "database_engine_schema",
+        "deployed_assets_api"
+      ],
+      "requiredRoles": [],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B01"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T02",
+      "criterion": "Compare client dashboard, tasks, new-task, projects and account at mobile/desktop widths before and after. Navigation, fields and familiar statuses remain unchanged; ticket/reply/file journeys pass.",
+      "status": "PENDING",
+      "packages": [
+        "W01",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-01",
+        "SP-02",
+        "SP-04",
+        "SP-08"
+      ],
+      "syntheticSources": [
+        "tests/support-client-integration.test.mjs",
+        "tests/support-client-intake-ui.test.mjs",
+        "tests/support-auth-recovery.test.mjs",
+        "tests/support-dashboard-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "CLIENT_VISUAL_BASELINE",
+        "CLIENT_WORKFLOW",
+        "ATTACHMENT_ACCESS"
+      ],
+      "requiredScenarios": [
+        "dashboard",
+        "task_list",
+        "new_ticket",
+        "projects",
+        "account",
+        "navigation_fields_statuses",
+        "ticket_submit",
+        "reply_submit",
+        "attachment_upload_download",
+        "mobile_desktop_comparison"
+      ],
+      "requiredRoles": [
+        "Client"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B02"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T03",
+      "criterion": "Client access to staff URLs and direct API IDs is denied, while own existing screens work. No internal record, count, filename or attachment leaks.",
+      "status": "PENDING",
+      "packages": [
+        "W02",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-04",
+        "SP-06",
+        "SP-14"
+      ],
+      "syntheticSources": [
+        "tests/support-access-integration.test.mjs",
+        "tests/support-work-items.test.mjs",
+        "tests/support-identity.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "AUTHORIZATION",
+        "CLIENT_WORKFLOW",
+        "ATTACHMENT_ACCESS"
+      ],
+      "requiredScenarios": [
+        "staff_url_denial",
+        "direct_api_denial",
+        "own_client_workflow",
+        "internal_counts_denied",
+        "internal_filenames_bytes_denied"
+      ],
+      "requiredRoles": [
+        "Client"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B02",
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T04",
+      "criterion": "Enabled enrolled non-customer Assignee lands on My Tasks; cannot approve, assign another user or alter transports. Unknown, disabled and unprovisioned users fail closed.",
+      "status": "PENDING",
+      "packages": [
+        "W02",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-06"
+      ],
+      "syntheticSources": [
+        "tests/support-identity.test.mjs",
+        "tests/support-enrollments.test.mjs",
+        "tests/support-staff-ui.test.mjs",
+        "tests/support-access-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "AUTHORIZATION",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "enrolled_assignee_landing",
+        "approval_denied",
+        "cross_assignment_denied",
+        "transport_change_denied",
+        "unknown_disabled_unprovisioned_denied"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T05",
+      "criterion": "Admin has Admin Center and personal Assignee functions in one account, including self-assignment/time. Removing Admin leaves enabled staff Assignee; stale messages lose Admin authority.",
+      "status": "PENDING",
+      "packages": [
+        "W02",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-06",
+        "SP-07"
+      ],
+      "syntheticSources": [
+        "tests/support-identity.test.mjs",
+        "tests/support-enrollments.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-operations-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "AUTHORIZATION",
+        "STAFF_WORKFLOW",
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET",
+        "COMMAND_AUDIT"
+      ],
+      "requiredScenarios": [
+        "admin_personal_assignee",
+        "admin_center",
+        "self_assignment_time",
+        "admin_revoked_retains_assignee",
+        "stale_message_denied"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T06",
+      "criterion": "Internal task in a client-linked project is absent from client lists, summaries, search, direct reads, files, conversation, exports and client-intake alerts.",
+      "status": "PENDING",
+      "packages": [
+        "W03",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-02",
+        "SP-04",
+        "SP-08",
+        "SP-14"
+      ],
+      "syntheticSources": [
+        "tests/support-work-items.test.mjs",
+        "tests/support-access-integration.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-ticket-outbox.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "AUTHORIZATION",
+        "NATIVE_TASK",
+        "CLIENT_ISOLATION",
+        "ATTACHMENT_ACCESS",
+        "NOTIFICATION_AUDIT"
+      ],
+      "requiredScenarios": [
+        "internal_client_project",
+        "lists_counts_search_denied",
+        "direct_read_conversation_denied",
+        "attachment_export_denied",
+        "no_client_intake_alert"
+      ],
+      "requiredRoles": [
+        "Client",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TASK"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B02",
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T07",
+      "criterion": "Reconcile legacy visible IDs, ERP Task IDs and history. Legitimate existing client tasks remain visible; unknown new imports are private. No duplicate site-qualified Task mapping.",
+      "status": "PENDING",
+      "packages": [
+        "W03",
+        "W14",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-02",
+        "SP-03",
+        "SP-05",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-work-items.test.mjs",
+        "tests/support-access-integration.test.mjs",
+        "tests/support-migration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "LEGACY_RECONCILIATION",
+        "NATIVE_TASK",
+        "CLIENT_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "legacy_visible_ids_reconciled",
+        "erp_ids_history_preserved",
+        "unknown_import_private",
+        "site_task_unique"
+      ],
+      "requiredRoles": [
+        "Client",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TASK"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B02",
+        "B03",
+        "B09"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T08",
+      "criterion": "Map web/EXE/APK/macOS/iOS/PWA apps across projects. New internal tasks require app; legacy tasks can use explicit Unclassified. App rename leaves historical totals unchanged.",
+      "status": "PENDING",
+      "packages": [
+        "W04",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-15"
+      ],
+      "syntheticSources": [
+        "tests/support-applications.test.mjs",
+        "tests/support-applications-integration.test.mjs",
+        "tests/support-applications-ui.test.mjs",
+        "tests/support-time-reports.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "APPLICATION_ATTRIBUTION",
+        "NATIVE_TASK",
+        "REPORT_RECONCILIATION"
+      ],
+      "requiredScenarios": [
+        "all_platform_categories",
+        "cross_project_mapping",
+        "internal_requires_application",
+        "legacy_unclassified_reviewed",
+        "historical_rename_stability"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TASK"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T09",
+      "criterion": "My Tasks and every picker return all exact own assignments across pagination/projects. Admin personal view obeys the same rule; project membership alone cannot authorize another task timer.",
+      "status": "PENDING",
+      "packages": [
+        "W05",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-02",
+        "SP-05",
+        "SP-07",
+        "SP-10"
+      ],
+      "syntheticSources": [
+        "tests/support-assignment-catalog.test.mjs",
+        "tests/support-own-time.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-staff-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "PAGINATION",
+        "NATIVE_ASSIGNMENT",
+        "AUTHORIZATION",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "complete_native_pages",
+        "all_task_pickers",
+        "exact_own_assignment",
+        "admin_personal_scope",
+        "project_only_timer_denied"
+      ],
+      "requiredRoles": [
+        "Assignee",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T10",
+      "criterion": "Assignee creates/self-assigns internal work; Admin may choose an eligible user/self. Creation success followed by Start failure retains ERP ID and retries Start only.",
+      "status": "PENDING",
+      "packages": [
+        "W05",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-03",
+        "SP-07",
+        "SP-10",
+        "SP-14"
+      ],
+      "syntheticSources": [
+        "tests/support-internal-create.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-internal-ui.test.mjs",
+        "tests/support-operations-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TASK",
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET",
+        "INTAKE_RECOVERY",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "assignee_create_self_assign",
+        "admin_create_eligible_self_other",
+        "create_start_failure_preserves_id",
+        "retry_start_only"
+      ],
+      "requiredRoles": [
+        "Assignee",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TASK",
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T11",
+      "criterion": "Retry, restart and uncertain responses create one intake and one ERP Task; approval reuses it. Pending ERP sync preserves the existing compatible client error/success contract.",
+      "status": "PENDING",
+      "packages": [
+        "W06",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-03",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-client-intake.test.mjs",
+        "tests/support-client-integration.test.mjs",
+        "tests/support-client-intake-ui.test.mjs",
+        "tests/support-assignment-workflow.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TASK",
+        "NATIVE_ASSIGNMENT",
+        "INTAKE_RECOVERY",
+        "CLIENT_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "same_request_replay",
+        "restart_recovery",
+        "uncertain_create_no_duplicate",
+        "approval_reuses_task",
+        "pending_sync_client_contract"
+      ],
+      "requiredRoles": [
+        "Client",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TASK",
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B02",
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T12",
+      "criterion": "Each new client ticket targets every active authorized Admin once per channel; static recipients cannot exclude eligible Admins. WhatsApp priority and independent email work; imports/internal work do not fan out.",
+      "status": "PENDING",
+      "packages": [
+        "W06",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-08",
+        "SP-09",
+        "SP-16",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-ticket-outbox.test.mjs",
+        "tests/support-client-integration.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NOTIFICATION_ROSTER",
+        "MESSAGE_DELIVERY",
+        "NOTIFICATION_AUDIT"
+      ],
+      "requiredScenarios": [
+        "all_active_authorized_admins",
+        "one_per_recipient_channel",
+        "no_static_exclusion",
+        "whatsapp_priority_independent_email",
+        "imports_internal_no_fanout"
+      ],
+      "requiredRoles": [
+        "Client",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [
+        "WHATSAPP",
+        "EMAIL"
+      ],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T13",
+      "criterion": "Portal Approve & Assign verifies native ERP assignment, records actor/version, updates own task list and emits one assignee notification event.",
+      "status": "PENDING",
+      "packages": [
+        "W07",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-03",
+        "SP-07",
+        "SP-11"
+      ],
+      "syntheticSources": [
+        "tests/support-assignment-workflow.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-client-integration.test.mjs",
+        "tests/support-operations-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_ASSIGNMENT",
+        "COMMAND_AUDIT",
+        "STAFF_WORKFLOW",
+        "NOTIFICATION_AUDIT"
+      ],
+      "requiredScenarios": [
+        "native_assignment_readback",
+        "actor_version_audit",
+        "my_tasks_refresh",
+        "one_assignee_event"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T14",
+      "criterion": "Two Admins/two channels choose different assignees concurrently: one succeeds; other sees current state. Same-user repeat is idempotent; reassignment requires reason and fresh authorization/version.",
+      "status": "PENDING",
+      "packages": [
+        "W07",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-03",
+        "SP-07",
+        "SP-11",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-assignment-workflow.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs",
+        "tests/support-internal-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_ASSIGNMENT",
+        "CONCURRENCY",
+        "COMMAND_AUDIT",
+        "AUTHORIZATION"
+      ],
+      "requiredScenarios": [
+        "concurrent_admin_different_targets",
+        "cross_channel_collision",
+        "same_target_idempotence",
+        "explicit_reassign_reason_fresh_version"
+      ],
+      "requiredRoles": [
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T15",
+      "criterion": "Lost ERP assignment response remains Pending until exact readback; no duplicate assignment or false success. Reassigning active work preserves old user's elapsed-time evidence.",
+      "status": "PENDING",
+      "packages": [
+        "W07",
+        "W14",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-03",
+        "SP-07",
+        "SP-11",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-assignment-workflow.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-devpulse-timer.test.mjs",
+        "tests/support-migration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_ASSIGNMENT",
+        "RECEIPT_RECOVERY",
+        "TIMER_RECOVERY",
+        "COMMAND_AUDIT"
+      ],
+      "requiredScenarios": [
+        "lost_assignment_response_pending",
+        "readback_resolves_no_repeat",
+        "reassign_preserves_previous_elapsed"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04",
+        "B09"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T16",
+      "criterion": "Admin quotes WhatsApp alert and sends assign to Kamran: one eligible identity is resolved, existing Task is approved/assigned, verified same-channel ACK and assignee WhatsApp/email notice arrive.",
+      "status": "PENDING",
+      "packages": [
+        "W08",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-08",
+        "SP-11",
+        "SP-16"
+      ],
+      "syntheticSources": [
+        "tests/support-whatsapp-replies.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "WHATSAPP_INGRESS",
+        "NATIVE_ASSIGNMENT",
+        "MESSAGE_DELIVERY",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "quoted_alert_correlation",
+        "unique_eligible_identity",
+        "existing_task_assignment",
+        "same_channel_verified_ack",
+        "assignee_dual_channel_notice",
+        "assignee_task_visible"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [
+        "WHATSAPP",
+        "EMAIL"
+      ],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T17",
+      "criterion": "Ambiguous names, missing quote, unauthorized sender, expired clarification and disabled assignee yield clarification/rejection without unintended assignment.",
+      "status": "PENDING",
+      "packages": [
+        "W08",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-11",
+        "SP-16"
+      ],
+      "syntheticSources": [
+        "tests/support-whatsapp-replies.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "WHATSAPP_INGRESS",
+        "AUTHORIZATION",
+        "COMMAND_AUDIT",
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredScenarios": [
+        "ambiguous_name",
+        "missing_quote",
+        "unauthorized_sender",
+        "expired_clarification",
+        "disabled_assignee",
+        "no_unintended_assignment"
+      ],
+      "requiredRoles": [
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T18",
+      "criterion": "Hafilat and Support coexist with exact application routing, authorized credential scope, webhook signature and dedupe. Existing Hafilat approvals still work.",
+      "status": "PENDING",
+      "packages": [
+        "W08",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-16"
+      ],
+      "syntheticSources": [
+        "tests/support-whatsapp-replies.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "HAFILAT_REGRESSION",
+        "WHATSAPP_INGRESS",
+        "ROUTING_OWNERSHIP",
+        "AUTHORIZATION"
+      ],
+      "requiredScenarios": [
+        "exact_support_hafilat_routing",
+        "authorized_credential_reference",
+        "signature_verification",
+        "message_dedupe",
+        "hafilat_approval_regression"
+      ],
+      "requiredRoles": [
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T19",
+      "criterion": "Trusted Admin email reply resolves sender/thread, executes the same assignment command and receives threaded ACK. A repeat through WhatsApp does not duplicate Task/event.",
+      "status": "PENDING",
+      "packages": [
+        "W09",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-08",
+        "SP-09",
+        "SP-11",
+        "SP-17"
+      ],
+      "syntheticSources": [
+        "tests/support-email-replies.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "EMAIL_INGRESS",
+        "NATIVE_ASSIGNMENT",
+        "MESSAGE_DELIVERY",
+        "COMMAND_AUDIT"
+      ],
+      "requiredScenarios": [
+        "trusted_sender_thread",
+        "unified_assignment",
+        "threaded_ack",
+        "whatsapp_repeat_no_task_event_duplicate"
+      ],
+      "requiredRoles": [
+        "Admin",
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [
+        "WHATSAPP",
+        "EMAIL"
+      ],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T20",
+      "criterion": "Forged headers, forwarded commands, quoted old replies, auto-replies, bounces and ACK loops do not assign. Large backlog, restart and UIDVALIDITY reset neither skip nor repeat commands.",
+      "status": "PENDING",
+      "packages": [
+        "W09",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-09",
+        "SP-11",
+        "SP-17",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-email-replies.test.mjs",
+        "tests/support-message-commands.test.mjs",
+        "tests/support-messaging-integration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "EMAIL_INGRESS",
+        "INBOX_RECOVERY",
+        "AUTHORIZATION",
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredScenarios": [
+        "forged_headers",
+        "forwarded_command",
+        "quoted_old_reply",
+        "autoreply_bounce_ack_loop",
+        "backlog_restart",
+        "uidvalidity_reset_no_skip_duplicate"
+      ],
+      "requiredRoles": [
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B06",
+        "B07"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T21",
+      "criterion": "Single timer requires eligible approved assignment; pause excludes idle; Stop creates exact Draft non-billable ERP time. Pending Review cannot start even if ERP assignment exists.",
+      "status": "PENDING",
+      "packages": [
+        "W10",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-12"
+      ],
+      "syntheticSources": [
+        "tests/support-devpulse-timer.test.mjs",
+        "tests/support-time-writer.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-client-integration.test.mjs",
+        "tests/support-native-time.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET",
+        "TIMER_RECOVERY",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "eligible_approved_assignment",
+        "pause_excludes_idle",
+        "draft_nonbillable_exact_native_time",
+        "pending_approval_start_denied"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_ASSIGNMENT",
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T22",
+      "criterion": "Double Stop, two devices, sleep/restart and lost ERP response preserve exact duration and one save intent. Readback matches user/company/task/project/app/activity/interval/seconds/docstatus.",
+      "status": "PENDING",
+      "packages": [
+        "W10",
+        "W14",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-12",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-devpulse-timer.test.mjs",
+        "tests/support-time-writer.test.mjs",
+        "tests/support-native-time.test.mjs",
+        "tests/support-operations-ui.test.mjs",
+        "tests/support-migration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TIMESHEET",
+        "TIMER_RECOVERY",
+        "DEVICE",
+        "RECEIPT_RECOVERY"
+      ],
+      "requiredScenarios": [
+        "double_stop",
+        "two_devices",
+        "sleep_restart_recovery",
+        "lost_native_response",
+        "one_save_intent",
+        "exact_native_attribution_seconds"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04",
+        "B09"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T23",
+      "criterion": "Shared four hours across two same-company projects saves 2h + 2h. 3601 equal seconds across three tasks saves 1201 + 1200 + 1200. Pauses add zero; weights conserve total; cross-company selection rejects.",
+      "status": "PENDING",
+      "packages": [
+        "W11",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-13"
+      ],
+      "syntheticSources": [
+        "tests/support-multi-time.test.mjs",
+        "tests/support-multi-time-ui.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-time-writer.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TIMESHEET",
+        "SHARED_ALLOCATION",
+        "AUTHORIZATION"
+      ],
+      "requiredScenarios": [
+        "four_hours_two_projects",
+        "3601_three_equal_tasks",
+        "pause_zero",
+        "weighted_conservation",
+        "cross_company_denied"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T24",
+      "criterion": "Manual single/shared time checks historical assignment, prior-31-day/720-minute baseline and description, detects local and ERP-only overlap, and prevents duplicate manual/timer entries.",
+      "status": "PENDING",
+      "packages": [
+        "W11",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-13",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-multi-time.test.mjs",
+        "tests/support-multi-time-ui.test.mjs",
+        "tests/support-time-writer.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TIMESHEET",
+        "MANUAL_HISTORY",
+        "OVERLAP",
+        "RECEIPT_RECOVERY"
+      ],
+      "requiredScenarios": [
+        "historical_assignment_interval",
+        "prior_31_days_720_minutes",
+        "required_description_activity",
+        "local_erp_only_overlap",
+        "manual_timer_no_duplicate"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04",
+        "B05"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T25",
+      "criterion": "Up to eight unique independent timers remain available, mutually exclusive with shared. ERP-rejected overlaps retain non-billable review evidence. Cutover creates no duplicate active writer.",
+      "status": "PENDING",
+      "packages": [
+        "W11",
+        "W14",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-13",
+        "SP-20"
+      ],
+      "syntheticSources": [
+        "tests/support-multi-time.test.mjs",
+        "tests/support-devpulse-timer.test.mjs",
+        "tests/support-internal-integration.test.mjs",
+        "tests/support-migration.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "NATIVE_TIMESHEET",
+        "WRITER_FENCE",
+        "OVERLAP",
+        "MIGRATION_REHEARSAL",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "eight_unique_independent",
+        "shared_exclusion",
+        "rejected_overlap_retained",
+        "one_writer_cutover",
+        "accepted_native_write_rollback_reconciliation"
+      ],
+      "requiredRoles": [
+        "Assignee"
+      ],
+      "requiredNativeReadbacks": [
+        "NATIVE_TIMESHEET"
+      ],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B04",
+        "B09"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T26",
+      "criterion": "Own/Admin reports reconcile all ERP pages and Draft/Submitted/Pending/Needs Review totals, app/category and Asia/Dubai boundaries; CSV/PDF agree. Voice uses the existing central relay and same authorization with manual fallback.",
+      "status": "PENDING",
+      "packages": [
+        "W12",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-15",
+        "SP-18"
+      ],
+      "syntheticSources": [
+        "tests/support-time-reports.test.mjs",
+        "tests/support-time-ledger-reports.test.mjs",
+        "tests/support-report-service.test.mjs",
+        "tests/support-report-intents.test.mjs",
+        "tests/support-reports-ui.test.mjs",
+        "tests/support-own-time.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "REPORT_RECONCILIATION",
+        "CSV",
+        "PDF",
+        "RELAY_PARITY",
+        "AUTHORIZATION",
+        "PAGINATION"
+      ],
+      "requiredScenarios": [
+        "own_admin_scope",
+        "all_native_pages",
+        "draft_submitted_pending_review_totals",
+        "immutable_application_category",
+        "dubai_boundaries",
+        "csv_pdf_agree",
+        "existing_relay_voice_text_manual_parity"
+      ],
+      "requiredRoles": [
+        "Assignee",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [],
+      "blockerIds": [
+        "B03",
+        "B09"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T27",
+      "criterion": "Windows, Android, macOS and PWA real-device install/sign-in/task list/internal create/shared/manual/independent time/session recovery/permissions/upgrade tests pass.",
+      "status": "PENDING",
+      "packages": [
+        "W13",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-19"
+      ],
+      "syntheticSources": [
+        "tests/support-platform-policy.test.mjs",
+        "tests/support-multi-time-ui.test.mjs",
+        "tests/support-operations-ui.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "PACKAGE_SIGNATURE",
+        "DEVICE",
+        "UPGRADE",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "install_signin",
+        "own_tasks_internal_create",
+        "all_time_modes",
+        "session_recovery_permissions",
+        "upgrade_identity_continuity"
+      ],
+      "requiredRoles": [
+        "Assignee",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [
+        "WINDOWS",
+        "ANDROID",
+        "MACOS",
+        "PWA_DESKTOP",
+        "PWA_MOBILE"
+      ],
+      "blockerIds": [
+        "B08"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    },
+    {
+      "id": "T28",
+      "criterion": "Native iOS/iPadOS approved signing/distribution and physical iPhone/iPad parity/background/resume tests pass. PWA results are not native IPA evidence.",
+      "status": "PENDING",
+      "packages": [
+        "W13",
+        "W15"
+      ],
+      "auditAreas": [
+        "SP-19"
+      ],
+      "syntheticSources": [
+        "tests/support-platform-policy.test.mjs"
+      ],
+      "requiredArtifactKinds": [
+        "PACKAGE_SIGNATURE",
+        "NATIVE_IPA",
+        "DEVICE",
+        "UPGRADE",
+        "STAFF_WORKFLOW"
+      ],
+      "requiredScenarios": [
+        "approved_native_signing_distribution",
+        "physical_iphone",
+        "physical_ipad",
+        "native_parity",
+        "background_resume",
+        "native_upgrade_recovery"
+      ],
+      "requiredRoles": [
+        "Assignee",
+        "Admin"
+      ],
+      "requiredNativeReadbacks": [],
+      "requiredDeliveryChannels": [],
+      "physicalDeviceKinds": [
+        "NATIVE_IPHONE",
+        "NATIVE_IPAD"
+      ],
+      "blockerIds": [
+        "B08"
+      ],
+      "installedEvidenceIds": [],
+      "remainingGap": "Installed target, actor/scenario artifacts and required exact readbacks are pending. Synthetic coverage does not satisfy this acceptance criterion."
+    }
+  ],
+  "auditAreas": [
+    {
+      "id": "SP-01",
+      "area": "Client shell",
+      "tests": [
+        "T02"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-02",
+      "area": "Company/project view",
+      "tests": [
+        "T02",
+        "T06",
+        "T07",
+        "T09"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-03",
+      "area": "Ticket to ERP Task",
+      "tests": [
+        "T07",
+        "T10",
+        "T11",
+        "T13",
+        "T14",
+        "T15"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-04",
+      "area": "Attachments",
+      "tests": [
+        "T02",
+        "T03",
+        "T06"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-05",
+      "area": "ERP status sync",
+      "tests": [
+        "T01",
+        "T07",
+        "T09"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-06",
+      "area": "Login / role routing",
+      "tests": [
+        "T03",
+        "T04",
+        "T05"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-07",
+      "area": "Admin workspace",
+      "tests": [
+        "T05",
+        "T09",
+        "T10",
+        "T13",
+        "T14",
+        "T15"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-08",
+      "area": "Conversation / Notify",
+      "tests": [
+        "T01",
+        "T02",
+        "T06",
+        "T12",
+        "T16",
+        "T19"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-09",
+      "area": "Admin email",
+      "tests": [
+        "T12",
+        "T19",
+        "T20"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-10",
+      "area": "My Tasks",
+      "tests": [
+        "T09",
+        "T10"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-11",
+      "area": "Approval / assignment",
+      "tests": [
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17",
+        "T19",
+        "T20"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-12",
+      "area": "Single timer",
+      "tests": [
+        "T21",
+        "T22"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-13",
+      "area": "Manual / shared time",
+      "tests": [
+        "T23",
+        "T24",
+        "T25"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-14",
+      "area": "Internal work isolation",
+      "tests": [
+        "T03",
+        "T06",
+        "T10"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-15",
+      "area": "App registry",
+      "tests": [
+        "T08",
+        "T26"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-16",
+      "area": "WhatsApp workflow",
+      "tests": [
+        "T12",
+        "T16",
+        "T17",
+        "T18"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-17",
+      "area": "Email reply workflow",
+      "tests": [
+        "T19",
+        "T20"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-18",
+      "area": "Time reports",
+      "tests": [
+        "T26"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-19",
+      "area": "Target apps",
+      "tests": [
+        "T27",
+        "T28"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "SP-20",
+      "area": "Reliable integration",
+      "tests": [
+        "T07",
+        "T11",
+        "T12",
+        "T14",
+        "T15",
+        "T20",
+        "T22",
+        "T24",
+        "T25"
+      ],
+      "status": "PENDING",
+      "sourcePages": [
+        5,
+        6
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "id": "W01",
+      "taskId": "TASK-2026-06500",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06500",
+      "title": "Verify deployed source, backend, schema and client baseline",
+      "dependencies": [],
+      "tests": [
+        "T01",
+        "T02"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W02",
+      "taskId": "TASK-2026-04651",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-04651",
+      "title": "Client, Assignee and Admin roles with inherited staff functions",
+      "dependencies": [
+        "W01"
+      ],
+      "tests": [
+        "T03",
+        "T04",
+        "T05"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W03",
+      "taskId": "TASK-2026-06501",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06501",
+      "title": "Internal-work isolation, stable ERP identity and data migration",
+      "dependencies": [
+        "W01"
+      ],
+      "tests": [
+        "T06",
+        "T07"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W04",
+      "taskId": "TASK-2026-06502",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06502",
+      "title": "Application registry, platform categories and historical attribution",
+      "dependencies": [
+        "W02",
+        "W03"
+      ],
+      "tests": [
+        "T08"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W05",
+      "taskId": "TASK-2026-06503",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06503",
+      "title": "Assigned My Tasks catalog and internal Create / Create and Start",
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04"
+      ],
+      "tests": [
+        "T09",
+        "T10"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W06",
+      "taskId": "TASK-2026-04668",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-04668",
+      "title": "Durable ticket intake, idempotency and all-Admin notifications",
+      "dependencies": [
+        "W02",
+        "W03"
+      ],
+      "tests": [
+        "T11",
+        "T12"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W07",
+      "taskId": "TASK-2026-06504",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06504",
+      "title": "Unified portal approve, assign and explicit reassign workflow",
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06"
+      ],
+      "tests": [
+        "T13",
+        "T14",
+        "T15"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W08",
+      "taskId": "TASK-2026-06505",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06505",
+      "title": "WhatsApp reply assignment and verified confirmation",
+      "dependencies": [
+        "W06",
+        "W07"
+      ],
+      "tests": [
+        "T16",
+        "T17",
+        "T18"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W09",
+      "taskId": "TASK-2026-06506",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06506",
+      "title": "Trusted email reply assignment and threaded confirmation",
+      "dependencies": [
+        "W06",
+        "W07"
+      ],
+      "tests": [
+        "T19",
+        "T20"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W10",
+      "taskId": "TASK-2026-06507",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06507",
+      "title": "Single timer and verified Draft non-billable ERP time",
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04",
+        "W05"
+      ],
+      "tests": [
+        "T21",
+        "T22"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W11",
+      "taskId": "TASK-2026-06508",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06508",
+      "title": "Shared, manual and independent multi-task time",
+      "dependencies": [
+        "W10"
+      ],
+      "tests": [
+        "T23",
+        "T24",
+        "T25"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W12",
+      "taskId": "TASK-2026-06509",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06509",
+      "title": "Own/Admin reports, PDF/CSV and voice/text parity",
+      "dependencies": [
+        "W05",
+        "W10",
+        "W11"
+      ],
+      "tests": [
+        "T26"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W13",
+      "taskId": "TASK-2026-06510",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06510",
+      "title": "Windows, Android, macOS, PWA and native iPhone/iPad delivery",
+      "dependencies": [
+        "W02",
+        "W05",
+        "W10",
+        "W11",
+        "W12"
+      ],
+      "tests": [
+        "T27",
+        "T28"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W14",
+      "taskId": "TASK-2026-06511",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06511",
+      "title": "Migration reconciliation and rollback rehearsal",
+      "dependencies": [
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13"
+      ],
+      "tests": [
+        "T07",
+        "T15",
+        "T22",
+        "T25"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W15",
+      "taskId": "TASK-2026-06512",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06512",
+      "title": "Execute T01-T28 acceptance, regression and hardening",
+      "dependencies": [
+        "W01",
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13",
+        "W14"
+      ],
+      "tests": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26",
+        "T27",
+        "T28"
+      ],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    },
+    {
+      "id": "W16",
+      "taskId": "TASK-2026-06513",
+      "taskUrl": "https://erp.abit.ai/app/task/TASK-2026-06513",
+      "title": "Approval-gated production release, cutover and handover",
+      "dependencies": [
+        "W14",
+        "W15"
+      ],
+      "tests": [],
+      "fullAcceptance": "PENDING",
+      "erpStatusPolicy": "Read current ERP status and verify each actual status update; this register does not replace ERP readback.",
+      "assignedTo": "rumanahmadpk123@gmail.com",
+      "assignmentChangeAuthorized": false
+    }
+  ],
+  "releaseGates": [
+    {
+      "id": "G1",
+      "name": "Baseline and decisions",
+      "packages": [
+        "W01"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "G2",
+      "name": "Roles, isolation and applications",
+      "packages": [
+        "W02",
+        "W03",
+        "W04"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "G3",
+      "name": "Staff work and ERP time/reports",
+      "packages": [
+        "W05",
+        "W10",
+        "W11",
+        "W12"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "G4",
+      "name": "Intake and replies",
+      "packages": [
+        "W06",
+        "W07",
+        "W08",
+        "W09"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "G5",
+      "name": "Device delivery",
+      "packages": [
+        "W13"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "G6",
+      "name": "Migration, sign-offs and production release",
+      "packages": [
+        "W14",
+        "W15",
+        "W16"
+      ],
+      "status": "PENDING"
+    }
+  ],
+  "blockers": [
+    {
+      "id": "B01",
+      "owner": "Hosting / application owner",
+      "system": "support.abit.ai frontend and bridge; abitask.abit.ai backend",
+      "requiredAction": "Provide authoritative active binding/origin and read-only running application/process, deployed/source paths, revision/local-change hashes, effective bridge destination and sanitized database engine/schema report. Use the existing approved host route; no DNS setup or credential export.",
+      "packages": [
+        "W01"
+      ],
+      "tests": [
+        "T01"
+      ]
+    },
+    {
+      "id": "B02",
+      "owner": "Authorized Client owner and QA",
+      "system": "Existing Linux Chrome CDP 9228, Guacamole connection 2, existing Support tab",
+      "requiredAction": "Complete verified Client-owner browser access for umar / umer.sadiq@cht.com — CHT, then capture approved before/after dashboard, tasks, ticket, projects, account, conversation and attachment evidence at mobile/desktop widths. Enter any password/OTP only in the browser. Use designated DEV records for submitted regression actions.",
+      "packages": [
+        "W01",
+        "W02",
+        "W03",
+        "W15"
+      ],
+      "tests": [
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T11"
+      ]
+    },
+    {
+      "id": "B03",
+      "owner": "ERPNext / DEV environment owner",
+      "system": "Reviewed Support DEV backend and ERPNext approved DEV project scope",
+      "requiredAction": "Identify the exact reviewed DEV origin and deployment revision, approved Project/Company/Employee mappings, native assignment contract with notification suppression, native permission/readback scope and complete reviewed legacy visibility/application mappings. Activate only the already authorized DEV scope through its owner route.",
+      "packages": [
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W10",
+        "W11",
+        "W12"
+      ],
+      "tests": [
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T13",
+        "T14",
+        "T15",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26"
+      ]
+    },
+    {
+      "id": "B04",
+      "owner": "DevPulse ledger / Operations owner",
+      "system": "Existing authoritative DevPulse ledger and supervisor",
+      "requiredAction": "Provide existing ledger identity/path, reviewed sole-writer handoff/fence receipt, active-session drain/transfer evidence and native time schema mapping. Reconcile accepted/uncertain native writes before restoring another writer; do not create a second ledger/writer.",
+      "packages": [
+        "W10",
+        "W11",
+        "W14"
+      ],
+      "tests": [
+        "T15",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25"
+      ]
+    },
+    {
+      "id": "B05",
+      "owner": "ERPNext history owner",
+      "system": "Installed historical assignment audit and complete Timesheet overlap source",
+      "requiredAction": "Supply a reviewed read-only adapter proving exact past assignment intervals for each user/task. Current ToDo existence or creation time is insufficient. Preserve queued manual intent; shared/independent safe work continues.",
+      "packages": [
+        "W11"
+      ],
+      "tests": [
+        "T24"
+      ]
+    },
+    {
+      "id": "B06",
+      "owner": "Hafilat messaging / mail owner",
+      "system": "Authorized existing WhatsApp provider references, trusted email ingress and inbox ownership",
+      "requiredAction": "Provide approved Support namespace/account routing, authorized credential references, templates, identity mappings, webhook signature contract, trusted email authentication/thread boundary and durable cursor/consumer ownership. Keep Hafilat application and existing consumers unchanged.",
+      "packages": [
+        "W06",
+        "W08",
+        "W09",
+        "W14"
+      ],
+      "tests": [
+        "T12",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20"
+      ]
+    },
+    {
+      "id": "B07",
+      "owner": "Muhammad Imran / authorized messaging approver",
+      "system": "Real-recipient WhatsApp/email acceptance",
+      "requiredAction": "Approve the named test recipients and channels before actual test sends, then capture provider delivery/thread/ACK and native assignment readbacks. This approval remains pending; synthetic receipts do not replace it.",
+      "packages": [
+        "W06",
+        "W08",
+        "W09",
+        "W15"
+      ],
+      "tests": [
+        "T12",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20"
+      ]
+    },
+    {
+      "id": "B08",
+      "owner": "Device release / signing owner",
+      "system": "Existing approved Azure native build route, signing references and physical device matrix",
+      "requiredAction": "Confirm Support package identity/upgrade continuity, Windows/Android/macOS signing reference owners, Apple Team/bundle/provisioning and native iPhone/iPad distribution route. Provide supported physical Windows, Android, Intel/Apple Silicon Mac, iPhone/iPad and PWA device coverage. No private signing keys or passwords in chat.",
+      "packages": [
+        "W13"
+      ],
+      "tests": [
+        "T27",
+        "T28"
+      ]
+    },
+    {
+      "id": "B09",
+      "owner": "Operations and business/ERP reviewers",
+      "system": "Installed DEV rehearsal and D06/D07 policy",
+      "requiredAction": "Record load envelope, retention/RPO/RTO, staffed recovery ownership and the reviewed independent-overlap/amendment policy; execute installed migration/failure/rollback and exact native count/seconds reconciliation.",
+      "packages": [
+        "W14",
+        "W15"
+      ],
+      "tests": [
+        "T07",
+        "T15",
+        "T22",
+        "T25",
+        "T26"
+      ]
+    },
+    {
+      "id": "B10",
+      "owner": "Release / business approver",
+      "system": "Production release and cutover",
+      "requiredAction": "After all acceptance and sign-offs, approve the concrete commit/artifacts/target and cutover/rollback plan. Existing DEV authorization does not authorize production release.",
+      "packages": [
+        "W16"
+      ],
+      "tests": []
+    }
+  ],
+  "acceptanceRecords": [],
+  "productionReleaseEvidence": null,
+  "currentCounts": {
+    "totalPackages": 16,
+    "fullAcceptanceCompleted": 0,
+    "totalAcceptanceTests": 28,
+    "installedAcceptancePassed": 0,
+    "auditAreasAccepted": 0,
+    "totalAuditAreas": 20
+  },
+  "interpretation": "Source, synthetic CI, native compiler output, deployment, delivered messages, physical-device evidence and full acceptance are separate stages. No native/device/messaging/source acceptance pass is claimed.",
+  "structureDigest": "97c8ddf5df7a28200a4bfdccc2b2f34b437997144c2934266da2387ce4bd9799",
+  "executionCheckpoint": {
+    "asOf": "2026-12-02T08:56:05Z",
+    "verification": "Coordinator current ERP/CI readbacks; not inferred from source presence",
+    "totalPackages": 16,
+    "fullAcceptanceCompleted": 0,
+    "devCheckpointsReady": [
+      "W02",
+      "W03",
+      "W04",
+      "W05",
+      "W06",
+      "W07",
+      "W08",
+      "W09",
+      "W10",
+      "W11",
+      "W14"
+    ],
+    "devCheckpointsReadyCount": 11,
+    "currentlyWorking": [
+      "W12",
+      "W13",
+      "W15",
+      "W16"
+    ],
+    "currentlyWorkingCount": 4,
+    "remaining": [
+      "W01"
+    ],
+    "remainingCount": 1,
+    "blockedAcceptance": "Exact W01 origin/schema and authenticated Client baseline; installed DEV ledger/ERP/native messaging/device acceptance; production approval remains open.",
+    "verifiedErpCheckpoints": [
+      {
+        "package": "W14",
+        "status": "Pending Review",
+        "readbackVerified": true,
+        "progressNote": "77cfb3ah7k"
+      },
+      {
+        "package": "W16",
+        "status": "Working",
+        "readbackVerified": true,
+        "progressNote": "78rjr4qqm2"
+      }
+    ]
+  }
+}
