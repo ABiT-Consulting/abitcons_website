@@ -81,3 +81,12 @@ An existing immutable SaveIntent whose segments extend beyond the proposed cutof
 At native save, the original open ToDo must still be exact, or a verified same-ledger cutoff must cover every frozen UTC segment. A direct ERP reassignment/removal outside Support has no reliable historical cutoff from polling alone. A delayed Stop retains the observed elapsed segments and immutable PENDING intent, exposes Needs Review, and sends no Timesheet. Resolution requires authoritative native assignment history or an approved operator reconciliation; current absence or a newly observed ToDo is not substituted for historical proof.
 
 Focused new regressions cover missing/false cutoff proof, lost receipt/restart, external removal before the controlled boundary, delayed Stop, stale Start validation, new-assignment eligibility, independent isolation, shared selection conservation, immutable intent conflicts, pre-cutoff pending intents, legacy preservation, current Admin checks and external-removal native-save denial. These are candidate tests for Azure execution; no installed or physical-device acceptance is claimed by source presence.
+
+
+## Native rejection after a frozen handoff — remaining recovery gap
+
+Reviewed at Azure10750/commit5544a51554a7e3e9613f76b2cf729d1efb28ae49. If current authorization fails before the durable native dispatch flag, restoring authorization and replaying the same immutable request can proceed. If native dispatch has already been recorded and its result is rejected or uncertain, the command remains PENDING and retains the Task lock. The original ToDo stays fenced: its captured interval can Stop, but it cannot Resume or start another interval on that same old assignment.
+
+The supported forward path is reviewed native reconciliation of the original desired assignment, followed by the original Admin's read-only command status/readback. Only exact verified native state completes the command. If ownership must subsequently return, use a fresh explicit reassignment that creates a genuinely new eligible native ToDo.
+
+There is currently no cancellation/restore-original-owner operation for a dispatched pending request. Resetting dispatch flags, deleting fences, merely restoring permissions, or inferring that a timed-out write never occurred is not supported. A safe automated alternative needs an authoritative native operation/outcome contract; that deployed adapter/schema is not yet verified. Keep this operational acceptance gap open. No actual native recovery was executed by the synthetic tests.
