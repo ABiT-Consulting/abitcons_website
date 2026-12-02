@@ -15,5 +15,11 @@
   },
   "devDependencies": {
     "vite": "6.4.6"
+  },
+  "dependencies": {
+    "imapflow": "2.12.2",
+    "mailauth": "8.2.0",
+    "mailparser": "3.15.2",
+    "nodemailer": "10.6.3"
   }
 }

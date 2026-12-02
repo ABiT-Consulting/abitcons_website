@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isSupportClientDevMutationProof, assertSupportClientDevMutationProvenance } from "./support-client-dev-scope.js";
 
 const minted = new WeakMap();
 const fail = (code, message, status = 503) => { throw Object.assign(new Error(message), { status, code }); };
@@ -10,7 +11,7 @@ const hash = value => createHash("sha256").update(JSON.stringify(value)).digest(
 const record = value => value && typeof value === "object" && !Array.isArray(value);
 const exactKeys = (value, keys) => record(value) && Object.keys(value).every(key => keys.includes(key));
 const identityKeys = ["environment", "applicationId", "runtimeId", "sourceRevision"];
-const runtimeValid = value => record(value) && value.environment === "DEV" && id(value.applicationId) &&
+const runtimeValid = value => record(value) && ["DEV", "PRODUCTION"].includes(value.environment) && id(value.applicationId) &&
   id(value.runtimeId) && /^[a-f0-9]{40}$/.test(value.sourceRevision || "");
 const sameRuntime = (a, b) => runtimeValid(a) && runtimeValid(b) && identityKeys.every(key => a[key] === b[key]);
 const identityOf = value => Object.freeze(Object.fromEntries(identityKeys.map(key => [key, value[key]])));
@@ -25,6 +26,8 @@ const OPERATIONS = Object.freeze({
   ASSIGN_ADD: "/api/method/frappe.desk.form.assign_to.add",
   ASSIGN_REMOVE: "/api/method/frappe.desk.form.assign_to.remove",
   DRAFT_TIME_CREATE: "/api/resource/Timesheet",
+  STAFF_REPLY_CREATE: "/api/resource/Comment",
+  TASK_NOTIFY_CREATE: "/api/resource/Notification%20Log",
 });
 const freezeProof = value => {
   for (const item of value.taskRefs) { if (item.creationReceipt) Object.freeze(item.creationReceipt); Object.freeze(item); }
@@ -80,7 +83,10 @@ export function createSupportDevMutationProvenance({ db, erpSite, runtimeIdentit
       actorUserId: input.actorUserId, company: input.company,
       projectIds: [...input.projectIds], taskRefs,
       targetUserIds: [...input.targetUserIds], relatedUserIds: [...(input.relatedUserIds || [])],
-      requestId: input.requestId == null ? null : input.requestId, bodySha256: hash(input.body) });
+      requestId: input.requestId == null ? null : input.requestId,
+      method: input.method || "POST", path: input.path || OPERATIONS[input.operation],
+      nativePrincipalUserId: input.nativePrincipalUserId || null,
+      assignmentId: input.assignmentId || null, bodySha256: hash(input.body) });
     minted.set(proof, () => {
       if (!db.isOpen) invalid("The private DEV provenance database is closed.");
       for (const task of proof.taskRefs) {
@@ -95,8 +101,31 @@ export function createSupportDevMutationProvenance({ db, erpSite, runtimeIdentit
 }
 
 function exactBodyTarget({ method, path, body, provenance: proof }) {
-  if (method !== "POST" || path !== OPERATIONS[proof.operation] || !record(body) ||
+  if (method !== proof.method || path !== proof.path || !record(body) ||
       hash(body) !== proof.bodySha256) denied("The native request differs from its server-verified operation or payload.");
+  const directAdd = proof.operation === "ASSIGN_ADD" && method === "POST" && path === "/api/resource/ToDo";
+  const directCancel = proof.operation === "ASSIGN_REMOVE" && method === "PUT" &&
+    id(proof.assignmentId) && path === "/api/resource/ToDo/" + encodeURIComponent(proof.assignmentId);
+  if (!directAdd && !directCancel && (method !== "POST" || path !== OPERATIONS[proof.operation])) {
+    denied("This native operation does not admit the requested ERP route.");
+  }
+  if (directAdd) {
+    if (!exactKeys(body, ["reference_type", "reference_name", "allocated_to", "assigned_by", "status", "description"]) ||
+        proof.taskRefs.length !== 1 || proof.targetUserIds.length !== 1 || body.reference_type !== "Task" ||
+        body.reference_name !== proof.taskRefs[0].taskId || body.allocated_to !== proof.targetUserIds[0] ||
+        !id(proof.nativePrincipalUserId) || body.assigned_by !== proof.nativePrincipalUserId ||
+        body.status !== "Open" || typeof body.description !== "string" || /[<>]/.test(body.description)) {
+      denied("A direct native assignment must retain its verified Task, recipient and actual API principal.");
+    }
+    return;
+  }
+  if (directCancel) {
+    if (!exactKeys(body, ["status"]) || Object.keys(body).length !== 1 || body.status !== "Cancelled" ||
+        proof.taskRefs.length !== 1 || proof.targetUserIds.length !== 1) {
+      denied("Only the exact verified native ToDo may be cancelled; assignment history must be retained.");
+    }
+    return;
+  }
   if (proof.operation === "INTERNAL_TASK_CREATE") {
     if (!exactKeys(body, ["subject", "description", "project", "status", "priority", "exp_end_date"]) ||
         proof.taskRefs.length || proof.projectIds.length !== 1 || body.project !== proof.projectIds[0] ||
@@ -115,7 +144,22 @@ function exactBodyTarget({ method, path, body, provenance: proof }) {
         proof.targetUserIds.length !== 1 || body.assign_to !== proof.targetUserIds[0]) {
       denied("Native assignment remove must match the exact reviewed Task and previous assignee.");
     }
-  } else {
+  } else if (proof.operation === "STAFF_REPLY_CREATE") {
+    if (!exactKeys(body, ["comment_type", "reference_doctype", "reference_name", "content", "comment_email", "comment_by"]) ||
+        body.comment_type !== "Comment" || body.reference_doctype !== "Task" ||
+        proof.taskRefs.length !== 1 || body.reference_name !== proof.taskRefs[0].taskId ||
+        body.comment_email !== proof.actorUserId || typeof body.content !== "string" ||
+        !sameSet(proof.targetUserIds, [proof.actorUserId])) {
+      denied("A Staff reply must match the authenticated actor and accessible Task.");
+    }
+  } else if (proof.operation === "TASK_NOTIFY_CREATE") {
+    if (!exactKeys(body, ["type", "for_user", "subject", "email_content", "document_type", "document_name", "from_user"]) ||
+        body.type !== "Alert" || body.document_type !== "Task" || proof.taskRefs.length !== 1 ||
+        body.document_name !== proof.taskRefs[0].taskId || proof.targetUserIds.length !== 1 ||
+        body.for_user !== proof.targetUserIds[0] || body.from_user !== proof.actorUserId) {
+      denied("A task alert must match its currently verified native assignee and Admin actor.");
+    }
+  } else if (proof.operation === "DRAFT_TIME_CREATE") {
     if (!exactKeys(body, ["doctype", "docstatus", "company", "user", "employee", "time_logs"]) ||
         body.doctype !== "Timesheet" || body.docstatus !== 0 || body.company !== proof.company ||
         body.user !== proof.actorUserId || !sameSet(proof.targetUserIds, [body.user]) ||
@@ -126,11 +170,12 @@ function exactBodyTarget({ method, path, body, provenance: proof }) {
         !sameSet(body.time_logs.map(row => JSON.stringify([row.task, row.project])), proof.taskRefs.map(taskKey))) {
       denied("Only exact User-owned Draft, non-billable time for the approved Tasks may be dispatched.");
     }
-  }
+  } else denied("The native mutation operation is unsupported.");
 }
 
 /** Verify both capability provenance and exact native target before dispatch. */
 export function assertSupportDevMutationProvenance(event) {
+  if (isSupportClientDevMutationProof(event?.provenance)) return assertSupportClientDevMutationProvenance(event);
   const proof = event?.provenance, check = proof && minted.get(proof);
   if (!check) denied("This native mutation has no trusted DEV workflow provenance.");
   check();
@@ -142,8 +187,9 @@ export function assertSupportDevMutationProvenance(event) {
 export function createSupportDevMutationPolicy(value, { runtimeIdentity, now = Date.now } = {}) {
   const allowed = ["version", "environment", "reviewed", "reviewId", "reviewedBy", "expiresAt",
     "applicationId", "runtimeId", "sourceRevision", "erpSite", "approvedActorUserIds",
-    "approvedAssigneeUserIds", "projects", "existingTasks"];
-  if (!exactKeys(value, allowed) || value.version !== 1 || value.reviewed !== true ||
+    "approvedAssigneeUserIds", "projects", "existingTasks", "allowedOperations", "clientScopeSha256"];
+  if (!exactKeys(value, allowed) || value.environment !== "DEV" || runtimeIdentity?.environment !== "DEV" ||
+      value.version !== 1 || value.reviewed !== true ||
       !id(value.reviewId) || !id(value.reviewedBy) || !sameRuntime(value, runtimeIdentity) ||
       !canonicalSite(value.erpSite) || !Number.isFinite(Date.parse(value.expiresAt)) ||
       Date.parse(value.expiresAt) <= now() || !uniqueIds(value.approvedActorUserIds) ||
@@ -164,15 +210,32 @@ export function createSupportDevMutationPolicy(value, { runtimeIdentity, now = D
     }
     tasks.set(item.taskId, Object.freeze({ ...item }));
   }
+  if (value.clientScopeSha256 !== undefined && !/^[a-f0-9]{64}$/.test(value.clientScopeSha256)) {
+    invalid("An explicit Client DEV scope must be bound to its reviewed configuration digest.");
+  }
+  const originalOperations = ["INTERNAL_TASK_CREATE", "ASSIGN_ADD", "ASSIGN_REMOVE", "DRAFT_TIME_CREATE"];
+  const allowedOperations = value.allowedOperations || originalOperations;
+  if (!uniqueIds(allowedOperations) || allowedOperations.some(operation => !Object.hasOwn(OPERATIONS, operation))) {
+    invalid("The approved DEV native operation list is invalid.");
+  }
   const policy = JSON.parse(JSON.stringify(value)), runtime = identityOf(runtimeIdentity);
   const actors = new Set(policy.approvedActorUserIds), recipients = new Set(policy.approvedAssigneeUserIds);
   return Object.freeze({
     summary: Object.freeze({ version: 1, reviewed: true, scopeSha256: hash(policy),
       expiresAt: policy.expiresAt, actors: actors.size, assignees: recipients.size,
-      projects: projects.size, existingTasks: tasks.size }),
+      projects: projects.size, existingTasks: tasks.size, allowedOperations: Object.freeze([...allowedOperations]),
+      clientScopeSha256: policy.clientScopeSha256 || null }),
     assertMutation(event) {
       if (Date.parse(policy.expiresAt) <= now()) invalid("The reviewed native DEV scope has expired.");
       const proof = assertSupportDevMutationProvenance(event);
+      if (isSupportClientDevMutationProof(proof)) {
+        if (!sameRuntime(proof, runtime) || proof.erpSite !== policy.erpSite ||
+            !policy.clientScopeSha256 || proof.scopeSha256 !== policy.clientScopeSha256) {
+          denied("This Client mutation is not bound to the runtime's explicitly reviewed Client scope.");
+        }
+        return Object.freeze({ verified: true, scopeSha256: hash(policy), operation: proof.operation });
+      }
+      if (!allowedOperations.includes(proof.operation)) denied("This native operation is not approved for DEV dispatch.");
       if (!sameRuntime(proof, runtime) || proof.erpSite !== policy.erpSite ||
           !actors.has(proof.actorUserId) || proof.targetUserIds.some(user => !recipients.has(user)) ||
           proof.relatedUserIds.some(user => !recipients.has(user)) ||

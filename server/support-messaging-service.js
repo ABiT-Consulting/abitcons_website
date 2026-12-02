@@ -64,6 +64,11 @@ export function createSupportMessagingService({
           await onAssignmentVerified(result);
         return result;
       },
+      verifyAssignmentEvent: async scope => {
+        if (typeof identity.verifyAssignmentEvent !== "function")
+          throw fail("Current native assignment event verification is unavailable.", 503);
+        return identity.verifyAssignmentEvent(scope);
+      },
       verifyRecipient: async scope => {
         if (typeof identity.verifyRecipient !== "function") throw fail("Current recipient eligibility is unavailable.", 503);
         return identity.verifyRecipient(scope);
@@ -73,7 +78,9 @@ export function createSupportMessagingService({
       reconcileDelivery: scope => routeDelivery("reconcileDelivery", scope),
     },
   });
-  const whatsapp = whatsappSettings ? createSupportWhatsAppReplies({
+  const metaConfigured = whatsappSettings && ["wabaId", "phoneNumberId", "webhookSecretRef"]
+    .every(key => canonical(whatsappSettings[key], 300));
+  const whatsapp = metaConfigured ? createSupportWhatsAppReplies({
     erpSite, commands: messages, account: whatsappSettings,
     providers: {
       resolveSecret: scope => {
@@ -156,11 +163,31 @@ export function createSupportMessagingService({
       ticketId: row.ticket_id, taskId: row.task_id, expectedVersion: input.expectedVersion,
       expiresMs: input.expiresMs, ...(row.channel === "email" ? { replyToken: input.replyToken } : {}) });
   }
+  async function receiveRelayWhatsApp(proof) {
+    if (!reviewed || !whatsappSettings || whatsappSettings.relayInboxReviewed !== true ||
+        typeof transport.isVerifiedRelayReply !== "function" || !transport.isVerifiedRelayReply(proof) ||
+        proof?.source !== "ABIT_RELAY_LOOKUP" || proof.received !== true || proof.application !== "support" ||
+        proof.erpSite !== erpSite || proof.accountId !== whatsappSettings.accountId)
+      throw fail("An exact server-minted ABiT relay reply proof is required.", 403);
+    const sender = await identity.resolveSender({ application: "support", erpSite, channel: "whatsapp",
+      accountId: whatsappSettings.accountId, senderId: proof.senderId });
+    if (sender?.verified !== true || sender.erpSite !== erpSite || sender.channel !== "whatsapp" ||
+        sender.accountId !== whatsappSettings.accountId || sender.senderId !== proof.senderId ||
+        sender.erpUser !== proof.erpUser || !transport.isVerifiedRelayReply(proof))
+      throw fail("The authenticated relay sender mapping changed.", 403);
+    return messages.receive({ authenticated: true, application: "support", erpSite, channel: "whatsapp",
+      accountId: whatsappSettings.accountId, erpUser: sender.erpUser, senderId: proof.senderId,
+      messageId: proof.messageId, quotedMessageId: proof.quotedMessageId, text: proof.text });
+  }
+
   const unavailable = channel => { throw fail("The reviewed Support " + channel + " adapter is not configured.", 503); };
   return Object.freeze({
     configuration: () => Object.freeze({
       application: "support", erpSite,
-      whatsappReady: Boolean(whatsapp && typeof transport.resolveSecret === "function"),
+      whatsappReady: Boolean(whatsapp && typeof transport.resolveSecret === "function" ||
+        whatsappSettings?.relayInboxReviewed && typeof transport.isVerifiedRelayReply === "function"),
+      metaWebhookReady: Boolean(whatsapp && typeof transport.resolveSecret === "function"),
+      relayInboxReady: Boolean(whatsappSettings?.relayInboxReviewed && typeof transport.isVerifiedRelayReply === "function"),
       emailReady: Boolean(email && typeof transport.verifyEmailIngress === "function"),
       inboxReady: Boolean(inbox && typeof transport.inbox.inspectMailbox === "function" && typeof transport.inbox.listPage === "function"),
       dispatchEnabled: reviewed && transport.dispatchEnabled === true,
@@ -169,7 +196,9 @@ export function createSupportMessagingService({
     receiveWhatsApp: input => whatsapp ? whatsapp.receive(input) : unavailable("WhatsApp"),
     receiveEmail: input => email ? email.receive(input) : unavailable("email"),
     runInbox: options => inbox ? inbox.run(options) : unavailable("inbox"),
-    registerTicketCreatedReceipt,
+    registerTicketCreatedReceipt, receiveRelayWhatsApp,
+    enqueueAssignmentEvent: input => messages.enqueueAssignmentEvent(input),
+    processAssignmentEvents: options => messages.processAssignmentEvents(options),
     processReplies: options => messages.processReplies(options),
     processDeliveries: options => messages.processDeliveries(options),
     dispatchDelivery: id => messages.dispatch(id),

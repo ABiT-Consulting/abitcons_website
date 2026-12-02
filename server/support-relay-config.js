@@ -6,6 +6,8 @@ import { createExistingSupportRelay } from "./support-report-intents.js";
 const TOKEN_REFERENCE = "/srv/abit-dev-linux/relay-runtime/secrets/relay.token";
 export function configuredSupportRelayFactory(path = process.env.SUPPORT_RELAY_CONFIG_FILE || "", checks = {}) {
   if (!path) return null;
+  const expectedEnvironment = checks.expectedEnvironment ?? "DEV";
+  if (!["DEV", "PRODUCTION"].includes(expectedEnvironment)) return null;
   const readConfig = checks.readConfig || (file => {
     if (!isAbsolute(file)) throw new Error("Private absolute reference required.");
     const stat = lstatSync(file);
@@ -15,7 +17,7 @@ export function configuredSupportRelayFactory(path = process.env.SUPPORT_RELAY_C
   return ({ erpSite }) => {
     try {
       const value = readConfig(path);
-      if (value.version !== 1 || value.environment !== "DEV" || value.reviewed !== true ||
+      if (value.version !== 1 || value.environment !== expectedEnvironment || value.reviewed !== true ||
           value.erpSite !== erpSite || value.namespace !== "abit:support" ||
           value.relayUrl !== "http://127.0.0.1:8810/chatgpt-relay" || value.tokenReference !== TOKEN_REFERENCE ||
           typeof value.reviewId !== "string" || !value.reviewId.trim() ||

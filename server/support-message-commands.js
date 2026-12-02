@@ -110,6 +110,133 @@ export function createSupportMessageCommands({
         BEGIN SELECT RAISE(ABORT,'Reply delivery identity is immutable'); END;
     `);
   });
+  // Delivery provenance is explicit. Native assignment notifications do not
+  // fabricate an inbound reply; the legacy reply_id is empty for these rows.
+  atomic(db, () => {
+    const fields = new Set(db.prepare("PRAGMA table_info(support_message_deliveries)").all().map(row => row.name));
+    if (!fields.has("source_kind")) db.exec("ALTER TABLE support_message_deliveries ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'REPLY'");
+    if (!fields.has("source_id")) db.exec("ALTER TABLE support_message_deliveries ADD COLUMN source_id TEXT");
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS support_message_assignment_sources(
+        erp_site TEXT NOT NULL,event_id TEXT NOT NULL,source_kind TEXT NOT NULL,identity_hash TEXT NOT NULL,
+        source_json TEXT NOT NULL,proof_json TEXT,state TEXT NOT NULL,
+        retry_after_ms INTEGER NOT NULL DEFAULT 0,created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,
+        PRIMARY KEY(erp_site,event_id));
+      CREATE TABLE IF NOT EXISTS support_message_internal_assignment_sources(
+        erp_site TEXT NOT NULL,creator TEXT NOT NULL,request_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,assignee TEXT NOT NULL,event_id TEXT NOT NULL,
+        PRIMARY KEY(erp_site,creator,request_id,task_id,assignee));
+      CREATE TRIGGER IF NOT EXISTS support_message_assignment_source_immutable BEFORE UPDATE ON support_message_assignment_sources
+        WHEN OLD.erp_site!=NEW.erp_site OR OLD.event_id!=NEW.event_id OR OLD.source_kind!=NEW.source_kind
+          OR OLD.identity_hash!=NEW.identity_hash OR OLD.source_json!=NEW.source_json
+          OR (OLD.proof_json IS NOT NULL AND OLD.proof_json IS NOT NEW.proof_json)
+        BEGIN SELECT RAISE(ABORT,'Assignment notification identity is immutable'); END;
+      CREATE TRIGGER IF NOT EXISTS support_message_delivery_source_immutable BEFORE UPDATE ON support_message_deliveries
+        WHEN OLD.source_kind!=NEW.source_kind OR OLD.source_id IS NOT NEW.source_id
+          OR OLD.event_id IS NOT NEW.event_id
+        BEGIN SELECT RAISE(ABORT,'Delivery provenance is immutable'); END;
+    `);
+  });
+  const assignmentSource = eventId => db.prepare("SELECT * FROM support_message_assignment_sources WHERE erp_site=? AND event_id=?").get(erpSite, eventId);
+  function retainAssignmentEvent(input) {
+    if (input?.erpSite !== erpSite || !["W07_ASSIGNMENT", "INTERNAL_CREATE"].includes(input.source))
+      throw fail("Exact native assignment event provenance is required.", 403);
+    const source = { erpSite, source: input.source, eventId: text(input.eventId, "assignment event", 500),
+      taskId: text(input.taskId, "Task"), assignee: text(input.assignee, "assignee", 140),
+      requestId: text(input.requestId, "assignment request", 500) };
+    if (source.source === "W07_ASSIGNMENT") Object.assign(source, {
+      actor: text(input.actor, "assignment actor", 140), channel: text(input.channel, "assignment channel", 30),
+      nativeToDoId: text(input.nativeToDoId, "native ToDo", 140), stateRevision: input.stateRevision });
+    else source.creator = text(input.creator, "internal creator", 140);
+    if (source.source === "W07_ASSIGNMENT" && (!Number.isSafeInteger(source.stateRevision) || source.stateRevision < 1))
+      throw fail("The durable assignment revision is invalid.", 409);
+    if (source.source === "INTERNAL_CREATE" && source.eventId !== "internal-assignment:" +
+        digest([erpSite, source.creator, source.requestId, source.taskId, source.assignee]))
+      throw fail("Internal assignment event identity is invalid.", 409);
+    const identityHash = digest(source), previous = assignmentSource(source.eventId);
+    if (previous && previous.identity_hash !== identityHash) throw fail("Assignment notification identity conflicts.", 409);
+    db.prepare("INSERT OR IGNORE INTO support_message_assignment_sources(erp_site,event_id,source_kind,identity_hash,source_json,state,created_ms,updated_ms) VALUES(?,?,?,?,?,'PENDING',?,?)")
+      .run(erpSite, source.eventId, source.source, identityHash, JSON.stringify(source), now(), now());
+    return assignmentSource(source.eventId);
+  }
+  async function assignmentEventProof(source) {
+    if (typeof providers.verifyAssignmentEvent !== "function")
+      throw fail("Current native assignment event verification is unavailable.", 503);
+    const proof = await providers.verifyAssignmentEvent(immutable(source));
+    if (proof?.verified !== true || proof.erpSite !== erpSite || proof.eventId !== source.eventId ||
+        proof.taskId !== source.taskId || proof.assignee !== source.assignee ||
+        typeof proof.current !== "boolean") throw fail("The native assignment event scope is unverified.", 503);
+    if (proof.current && (!canonicalNativeId(proof.nativeToDoId) || !canonicalNativeId(proof.version) ||
+        source.nativeToDoId && source.nativeToDoId !== proof.nativeToDoId))
+      throw fail("The current native assignment receipt is incomplete.", 503);
+    return proof;
+  }
+  const canonicalNativeId = value => typeof value === "string" && value.length > 0 && value.length <= 500 &&
+    value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+  async function enqueueAssignmentEvent(input) {
+    let retained = retainAssignmentEvent(input);
+    if (retained.state !== "PENDING") return immutable({ eventId: retained.event_id, state: retained.state });
+    try {
+      const source = JSON.parse(retained.source_json), proof = await assignmentEventProof(source);
+      return atomic(db, () => {
+        retained = assignmentSource(source.eventId);
+        if (retained.state !== "PENDING") return immutable({ eventId: retained.event_id, state: retained.state });
+        if (proof.current === false) {
+          db.prepare("UPDATE support_message_assignment_sources SET state='SUPERSEDED',updated_ms=? WHERE erp_site=? AND event_id=?")
+            .run(now(), erpSite, source.eventId);
+          return immutable({ eventId: source.eventId, state: "SUPERSEDED" });
+        }
+        const stableProof = { erpSite, eventId: source.eventId, taskId: source.taskId,
+          assignee: source.assignee, nativeToDoId: proof.nativeToDoId, version: proof.version };
+        for (const channel of ["whatsapp", "email"]) {
+          const stable = [erpSite, "ASSIGNEE", source.eventId, source.assignee, channel],
+            deliveryId = "smd_" + digest(stable), key = "support-message:" + digest(stable),
+            payload = { application: "support", state: "VERIFIED", taskId: source.taskId,
+              assignee: source.assignee, eventId: source.eventId, version: proof.version };
+          db.prepare("INSERT OR IGNORE INTO support_message_deliveries(erp_site,delivery_id,kind,reply_id,event_id,erp_user,channel,payload_json,idempotency_key,status,created_ms,updated_ms,source_kind,source_id) VALUES(?,?,'ASSIGNEE','',?,?,?,?,?,'QUEUED',?,?,'ASSIGNMENT_EVENT',?)")
+            .run(erpSite, deliveryId, source.eventId, source.assignee, channel, JSON.stringify(payload), key, now(), now(), source.eventId);
+        }
+        db.prepare("UPDATE support_message_assignment_sources SET state='QUEUED',proof_json=?,updated_ms=? WHERE erp_site=? AND event_id=?")
+          .run(JSON.stringify(stableProof), now(), erpSite, source.eventId);
+        audit(null, null, "NATIVE_ASSIGNMENT_NOTIFICATIONS_QUEUED", source.source);
+        return immutable({ eventId: source.eventId, state: "QUEUED" });
+      });
+    } catch (error) {
+      db.prepare("UPDATE support_message_assignment_sources SET retry_after_ms=?,updated_ms=? WHERE erp_site=? AND event_id=? AND state='PENDING'")
+        .run(now() + 30000, now(), erpSite, retained.event_id);
+      if ([400, 401, 403, 409, 422].includes(error.status))
+        return immutable({ eventId: retained.event_id, state: "PENDING", reason: "NATIVE_ASSIGNMENT_REVIEW_REQUIRED" });
+      return immutable({ eventId: retained.event_id, state: "PENDING", reason: "NATIVE_ASSIGNMENT_UNVERIFIED" });
+    }
+  }
+  async function processAssignmentEvents({ limit = 100 } = {}) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw fail("Invalid assignment notification batch.");
+    const exists = table => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
+    if (exists("support_assignment_events")) {
+      const rows = db.prepare("SELECT e.* FROM support_assignment_events e LEFT JOIN support_message_assignment_sources s ON s.erp_site=e.erp_site AND s.event_id=e.event_id WHERE e.erp_site=? AND s.event_id IS NULL ORDER BY e.created_ms,e.event_id LIMIT ?").all(erpSite, limit);
+      for (const row of rows) retainAssignmentEvent({ erpSite, source: "W07_ASSIGNMENT", eventId: row.event_id,
+        taskId: row.task_id, assignee: row.assignee, actor: row.actor, requestId: row.request_id,
+        channel: row.channel, nativeToDoId: row.native_todo_id, stateRevision: row.state_revision });
+    }
+    if (exists("support_internal_create_requests")) {
+      // Exact source mapping avoids time/key cursors skipping a concurrently
+      // confirmed creation. The native request remains the durable source.
+      const rows = db.prepare("SELECT r.* FROM support_internal_create_requests r LEFT JOIN support_message_internal_assignment_sources s ON s.erp_site=r.erp_site AND s.creator=r.creator AND s.request_id=r.request_id AND s.task_id=r.task_id AND s.assignee=r.assignee WHERE r.erp_site=? AND r.creation_status='CREATED' AND r.binding_status='BOUND' AND r.assignment_status='CONFIRMED' AND s.event_id IS NULL ORDER BY r.created_ms,r.creator,r.request_id LIMIT ?")
+        .all(erpSite, limit);
+      for (const row of rows) atomic(db, () => {
+        const eventId = "internal-assignment:" + digest([erpSite, row.creator, row.request_id, row.task_id, row.assignee]);
+        retainAssignmentEvent({ erpSite, source: "INTERNAL_CREATE", eventId, creator: row.creator,
+          requestId: row.request_id, taskId: row.task_id, assignee: row.assignee });
+        db.prepare("INSERT OR IGNORE INTO support_message_internal_assignment_sources VALUES(?,?,?,?,?,?)")
+          .run(erpSite, row.creator, row.request_id, row.task_id, row.assignee, eventId);
+      });
+    }
+    const rows = db.prepare("SELECT source_json FROM support_message_assignment_sources WHERE erp_site=? AND state='PENDING' AND retry_after_ms<=? ORDER BY updated_ms,event_id LIMIT ?").all(erpSite, now(), limit);
+    const results = [];
+    for (const row of rows) results.push(await enqueueAssignmentEvent(JSON.parse(row.source_json)));
+    return immutable({ processed: results.length, results });
+  }
+
   const alertRow = id => db.prepare("SELECT * FROM support_message_alerts WHERE erp_site=? AND alert_id=?").get(erpSite, id);
   const replyRow = id => db.prepare("SELECT * FROM support_message_replies WHERE erp_site=? AND reply_id=?").get(erpSite, id);
   const deliveryRow = id => db.prepare("SELECT * FROM support_message_deliveries WHERE erp_site=? AND delivery_id=?").get(erpSite, id);
@@ -433,6 +560,16 @@ export function createSupportMessageCommands({
       };
       const verifyAssignment = async () => {
         if (scope.payload.state !== "VERIFIED") return;
+        const event = row.kind === "ASSIGNEE" && assignmentSource(row.event_id);
+        if (event) {
+          const current = await assignmentEventProof(JSON.parse(event.source_json));
+          if (!current.current) throw Object.assign(fail("This assignment was superseded.", 409), { superseded: true });
+          const recorded = event.proof_json && JSON.parse(event.proof_json);
+          if (!recorded || current.nativeToDoId !== recorded.nativeToDoId ||
+              current.version !== scope.payload.version || current.eventId !== scope.payload.eventId)
+            throw fail("Current native assignment no longer matches the queued notification.", 503);
+          return;
+        }
         const source = replyRow(row.reply_id);
         if (!source?.command_id || !source.command_json || typeof providers.commandStatus !== "function")
           throw fail("Current native assignment readback is unavailable.", 503);
@@ -472,8 +609,8 @@ export function createSupportMessageCommands({
       const current = deliveryRow(deliveryId);
       if (current.lease_token === token && activeLease(current)) {
         const inFlight = ["SENDING", "UNCERTAIN"].includes(current.status);
-        patchDelivery(current, { status: error.status === 403 ? "REVOKED" : inFlight ? "UNCERTAIN" : "BLOCKED",
-          reason: error.status === 403 ? "RECIPIENT_AUTHORIZATION_REVOKED" : inFlight ? "DELIVERY_UNVERIFIED" : "TRANSPORT_UNAVAILABLE",
+        patchDelivery(current, { status: error.superseded && !inFlight ? "SUPERSEDED" : error.status === 403 ? "REVOKED" : inFlight ? "UNCERTAIN" : "BLOCKED",
+          reason: error.superseded && !inFlight ? "ASSIGNMENT_SUPERSEDED" : error.status === 403 ? "RECIPIENT_AUTHORIZATION_REVOKED" : inFlight ? "DELIVERY_UNVERIFIED" : "TRANSPORT_UNAVAILABLE",
           lease_token: null, lease_until: 0 });
       }
     }
@@ -482,11 +619,12 @@ export function createSupportMessageCommands({
   }
   async function processDeliveries({ limit = 100 } = {}) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw fail("Invalid delivery batch.");
-    const rows = db.prepare("SELECT delivery_id FROM support_message_deliveries WHERE erp_site=? AND status NOT IN ('ACCEPTED','DELIVERED','BOUNCED','REVOKED','SUPERSEDED') ORDER BY CASE channel WHEN 'whatsapp' THEN 0 ELSE 1 END,created_ms,delivery_id LIMIT ?").all(erpSite, limit);
     const results = [];
     const lane = async channel => {
-      for (const row of rows) if (deliveryRow(row.delivery_id).channel === channel)
-        results.push(await dispatch(row.delivery_id));
+      // Independent per-channel selection prevents blocked WhatsApp backlog
+      // consuming the complete shared batch and starving email confirmations.
+      const rows = db.prepare("SELECT delivery_id FROM support_message_deliveries WHERE erp_site=? AND channel=? AND status NOT IN ('ACCEPTED','DELIVERED','BOUNCED','REVOKED','SUPERSEDED') ORDER BY updated_ms,delivery_id LIMIT ?").all(erpSite, channel, limit);
+      for (const row of rows) results.push(await dispatch(row.delivery_id));
     };
     const lanes = await Promise.allSettled([lane("whatsapp"), lane("email")]);
     if (lanes.some(result => result.status === "rejected")) throw fail("Message delivery worker requires reconciliation.", 503);
@@ -499,5 +637,6 @@ export function createSupportMessageCommands({
     for (const row of rows) results.push(await process(row.reply_id));
     return immutable({ processed: results.length, results });
   }
-  return Object.freeze({ registerAlert, receive, process, processReplies, status, dispatch, processDeliveries });
+  return Object.freeze({ registerAlert, receive, process, processReplies, status, dispatch, processDeliveries,
+    enqueueAssignmentEvent, processAssignmentEvents });
 }

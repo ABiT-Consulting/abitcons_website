@@ -1,12 +1,18 @@
 import { readDevPulseLegacyReadConfiguration } from "./support-devpulse-legacy-read.js";
 import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycle.js";
 import { readSupportDevRuntime } from "./support-dev-runtime.js";
+import { readSupportProductionRuntime } from "./support-production-runtime.js";
+import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
+import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
+import { configuredSupportAssignmentHistory } from "./support-assignment-history-config.js";
+import { configuredSupportAssignmentOutcomes } from "./support-assignment-outcome-config.js";
+import { configuredSupportMessagingFactory } from "./support-messaging-config.js";
 import { readSupportSpeechConfiguration } from "./support-speech.js";
 import { readSupportPlatformConfiguration } from "./support-platform-config.js";
 import { configuredSupportRelayFactory } from "./support-relay-config.js";
-import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -56,37 +62,115 @@ const loadEnvironment = () => {
 };
 
 loadEnvironment();
-const devRuntime = readSupportDevRuntime({ rootDir });
-let devLifecycle = null;
-if (devRuntime) {
-  process.env.SQLITE_PATH = devRuntime.applicationDbPath;
-  process.env.SUPPORT_SESSION_DB = devRuntime.sessionDbPath;
+const productionRuntime = readSupportProductionRuntime({ rootDir });
+const devRuntime = productionRuntime ? null : readSupportDevRuntime({ rootDir });
+const supportRuntime = productionRuntime || devRuntime;
+const expectedEnvironment = productionRuntime ? "PRODUCTION" : "DEV";
+let runtimeLifecycle = null;
+
+// A reviewed release can select only these private references, never arbitrary
+// process options or another application's environment.
+const referenceKeys = new Set(["environmentFile", "timerConfigurationFile", "assignmentContractFile",
+  "clientScopeFile", "clientIntakeConfigurationFile", "assignmentHistoryConfigurationFile", "assignmentOutcomeConfigurationFile",
+  "messagingConfigurationFile", "relayConfigurationFile", "platformConfigurationFile",
+  "speechConfigurationFile", "legacyTimeReadConfigurationFile", "enrollmentsFile",
+  "visibilityManifestFile", "pwaArtifactRoot"]);
+const runtimeReferences = productionRuntime?.configurationReferences || {};
+for (const [key, value] of Object.entries(runtimeReferences)) {
+  if (!referenceKeys.has(key) || typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
+    throw Object.assign(new Error("Unknown or noncanonical production configuration reference."),
+      { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
 }
-const erpSupport = createErpSupportService({ rootDir, timerFactory: devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW"
-  ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity,
-    ...(devRuntime ? { requiredOwnershipMode: "ISOLATED_DEV", runtimeExpiresAtMs: devRuntime.expiresAtMs } : {}) }),
-  legacyTimeProvenanceConfiguration: readDevPulseLegacyReadConfiguration(),
-  nativeMutationRuntimeIdentity: devRuntime?.runtimeIdentity || null,
-  assertNativeMutationAdmission: devRuntime ? event => {
-    if (Date.now() >= devRuntime.expiresAtMs) devLifecycle?.stop("EXPIRY");
-    devRuntime.assertNativeMutationAdmission({ ...event, stopping: devLifecycle?.stopping === true });
+if (productionRuntime && ["environmentFile", "timerConfigurationFile", "assignmentContractFile"]
+    .some(key => !runtimeReferences[key]))
+  throw Object.assign(new Error("Production requires explicit environment, timer and assignment references."),
+    { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+const reference = (key, fallback = undefined) => runtimeReferences[key] ||
+  (productionRuntime ? key === "pwaArtifactRoot" ? resolve(rootDir, "platforms/support-dev/pwa/dist") : "" : fallback);
+if (runtimeReferences.environmentFile) {
+  const path = runtimeReferences.environmentFile, stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(path) !== path ||
+      (stat.mode & 0o077) !== 0 || stat.size > 65536 ||
+      typeof process.getuid !== "function" || stat.uid !== process.getuid())
+    throw Object.assign(new Error("Production environment must be an owned private regular file."),
+      { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+  const allowed = new Set(["ERPNEXT_SUPPORT_URL", "ERPNEXT_SUPPORT_API_KEY", "ERPNEXT_SUPPORT_API_SECRET",
+    "ERPNEXT_URL", "ERPNEXT_API_KEY", "ERPNEXT_API_SECRET",
+    "SUPPORT_INTERNAL_CREATE_ENABLED", "SUPPORT_ASSIGNMENT_WRITES_ENABLED", "SESSION_TTL_HOURS", "SUPPORT_SESSION_TTL_HOURS"]);
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text || text.startsWith("#")) continue;
+    const separator = text.indexOf("="), key = text.slice(0, separator).trim();
+    if (separator < 1 || !allowed.has(key))
+      throw Object.assign(new Error("Production environment contains an unapproved setting."),
+        { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+    const value = text.slice(separator + 1).trim().replace(/^[\'"]|[\'"]$/g, "");
+    if (process.env[key] !== undefined && process.env[key] !== value)
+      throw Object.assign(new Error("A preloaded environment setting conflicts with the reviewed production reference."),
+        { code: "SUPPORT_PRODUCTION_ENV_CONFLICT", status: 503 });
+  }
+  loadEnvFile(path);
+}
+if (productionRuntime) {
+  const effectiveSite = String(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL || "").trim().replace(/\/$/, "");
+  if (effectiveSite !== productionRuntime.erpSite)
+    throw Object.assign(new Error("The effective ERP site differs from the reviewed production target."),
+      { code: "SUPPORT_PRODUCTION_ERP_REQUIRED", status: 503 });
+  productionRuntime.initializeState();
+}
+if (supportRuntime) {
+  process.env.SQLITE_PATH = supportRuntime.applicationDbPath;
+  process.env.SUPPORT_SESSION_DB = supportRuntime.sessionDbPath;
+}
+if (productionRuntime) {
+  process.env.SUPPORT_ENROLLMENTS_FILE = runtimeReferences.enrollmentsFile || "";
+  process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE = runtimeReferences.visibilityManifestFile || "";
+}
+const timerFactory = devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW" ? null :
+  configuredDevPulseFactory(reference("timerConfigurationFile"), {
+    environment: expectedEnvironment, runtimeIdentity: supportRuntime?.runtimeIdentity,
+    ...(supportRuntime ? { requiredOwnershipMode: productionRuntime ? "PRODUCTION_HANDOFF" : "ISOLATED_DEV",
+      runtimeExpiresAtMs: supportRuntime.expiresAtMs } : {}),
+  });
+const assignmentContract = readSupportAssignmentContract(reference("assignmentContractFile"), { expectedEnvironment });
+if (productionRuntime && (!timerFactory || !assignmentContract))
+  throw Object.assign(new Error("Production requires reviewed timer ownership and native assignment references."),
+    { code: "SUPPORT_PRODUCTION_INTEGRATION_REQUIRED", status: 503 });
+const erpSupport = createErpSupportService({
+  rootDir, timerFactory, assignmentContract,
+  legacyTimeProvenanceConfiguration: readDevPulseLegacyReadConfiguration(reference("legacyTimeReadConfigurationFile")),
+  nativeMutationRuntimeIdentity: supportRuntime?.runtimeIdentity || null,
+  runtimePublicOrigin: productionRuntime?.publicOrigin || null,
+  assertNativeMutationAdmission: supportRuntime ? event => {
+    if (Date.now() >= supportRuntime.expiresAtMs) runtimeLifecycle?.stop("EXPIRY");
+    supportRuntime.assertNativeMutationAdmission({ ...event, stopping: runtimeLifecycle?.stopping === true });
   } : null,
-  assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
-  platformConfiguration: readSupportPlatformConfiguration(),
-  platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,
-  speechConfiguration: readSupportSpeechConfiguration() });
-if (devRuntime?.publicIdentity.mode === "NATIVE_DEV" && erpSupport.enabled !== true) {
-  throw Object.assign(new Error("Native DEV requires its verified ERP service; alternate backend fallback is disabled."),
-    { code: "SUPPORT_DEV_ERP_REQUIRED", status: 503 });
-}
-const port = devRuntime?.port || Number(process.env.PORT || 3000);
+  clientScopeConfiguration: readSupportClientDevScopeConfiguration(reference("clientScopeFile")),
+  clientIntakeConfiguration: readSupportClientIntakeConfiguration(reference("clientIntakeConfigurationFile")),
+  historicalAssignmentsFactory: configuredSupportAssignmentHistory(reference("assignmentHistoryConfigurationFile"), { expectedEnvironment }),
+  assignmentOutcomesFactory: configuredSupportAssignmentOutcomes(reference("assignmentOutcomeConfigurationFile"), { expectedEnvironment }),
+  messagingFactory: configuredSupportMessagingFactory(reference("messagingConfigurationFile")),
+  relayFactory: configuredSupportRelayFactory(reference("relayConfigurationFile"), { expectedEnvironment }),
+  platformConfiguration: readSupportPlatformConfiguration(reference("platformConfigurationFile"), {
+    expectedEnvironment, expectedOrigin: productionRuntime?.publicOrigin || null,
+    applicationId: supportRuntime?.runtimeIdentity.applicationId || null,
+  }),
+  platformAssetRoot: reference("pwaArtifactRoot", process.env.SUPPORT_PWA_ARTIFACT_DIR ||
+    process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || resolve(rootDir, "platforms/support-dev/pwa/dist")),
+  speechConfiguration: readSupportSpeechConfiguration(reference("speechConfigurationFile"), { expectedEnvironment }),
+});
+if ((productionRuntime || devRuntime?.publicIdentity.mode === "NATIVE_DEV") &&
+    (erpSupport.enabled !== true || productionRuntime && erpSupport.erpSite !== productionRuntime.erpSite))
+  throw Object.assign(new Error("The native runtime requires its exact ERP service; alternate backend fallback is disabled."),
+    { code: productionRuntime ? "SUPPORT_PRODUCTION_ERP_REQUIRED" : "SUPPORT_DEV_ERP_REQUIRED", status: 503 });
+const port = supportRuntime?.port || Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");
 
 mkdirSync(dirname(dbPath), { recursive: true });
 
 const db = new DatabaseSync(dbPath);
-if (devRuntime) chmodSync(dbPath, 0o600);
+if (supportRuntime) chmodSync(dbPath, 0o600);
 db.exec(`
   PRAGMA foreign_keys = ON;
 
@@ -1363,8 +1447,8 @@ const serveStatic = (request, response, requestUrl) => {
   }
 
   const extension = extname(filePath);
-  const devIndex = devRuntime && filePath === join(publicDir, "index.html")
-    ? devRuntime.renderIndex(readFileSync(filePath, "utf8")) : null;
+  const devIndex = supportRuntime && filePath === join(publicDir, "index.html")
+    ? supportRuntime.renderIndex(readFileSync(filePath, "utf8")) : null;
   response.writeHead(200, {
     "Content-Type": mimeTypes[extension] || "application/octet-stream",
     ...(devIndex !== null ? { "Cache-Control": "no-store", "Content-Length": Buffer.byteLength(devIndex) } : {}),
@@ -1382,13 +1466,14 @@ const serveStatic = (request, response, requestUrl) => {
 const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
 
 const server = createServer(async (request, response) => {
-  if (devLifecycle && !devLifecycle.beginRequest()) {
-    sendJson(response, 503, { error: "The DEV runtime is stopping or expired.", code: "SUPPORT_DEV_RUNTIME_STOPPING" });
+  if (runtimeLifecycle && !runtimeLifecycle.beginRequest()) {
+    sendJson(response, 503, { error: "The Support runtime is stopping or expired.",
+      code: productionRuntime ? "SUPPORT_PRODUCTION_ADMISSION_CLOSED" : "SUPPORT_DEV_RUNTIME_STOPPING" });
     return;
   }
   try {
     const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
-    const devRestriction = devRuntime?.checkRequest(request, requestUrl.pathname);
+    const devRestriction = supportRuntime?.checkRequest(request, requestUrl.pathname);
     if (devRestriction) {
       sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });
       return;
@@ -1398,7 +1483,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (requestUrl.pathname === "/api/health" && request.method === "GET") {
-      sendJson(response, 200, { ok: true });
+      sendJson(response, 200, { ok: true, ...(productionRuntime ? { runtime: productionRuntime.publicIdentity } : {}) });
       return;
     }
 
@@ -1463,21 +1548,35 @@ const server = createServer(async (request, response) => {
     const message = error instanceof Error ? error.message : "Unexpected server error.";
     sendJson(response, error.status || 500, { error: message });
   } finally {
-    devLifecycle?.endRequest();
+    runtimeLifecycle?.endRequest();
   }
 });
 
-server.listen(port, devRuntime?.bindHost, () => {
-  console.log(`ABiT server running at http://${devRuntime?.bindHost || "localhost"}:${port}`);
-  if (devRuntime) console.log("SUPPORT_DEV_RUNTIME " + JSON.stringify(devRuntime.publicIdentity));
+server.listen(port, supportRuntime?.bindHost, () => {
+  console.log(`ABiT server running at http://${supportRuntime?.bindHost || "localhost"}:${port}`);
+  if (supportRuntime) console.log((productionRuntime ? "SUPPORT_PRODUCTION_RUNTIME " : "SUPPORT_DEV_RUNTIME ") +
+    JSON.stringify(supportRuntime.publicIdentity));
   else console.log(`SQLite database: ${dbPath}`);
+  if (supportRuntime && supportRuntime.publicIdentity.mode !== "READ_ONLY_PREVIEW" && erpSupport.enabled) {
+    try {
+      const worker = erpSupport.createMessagingWorker({
+        beginWork: () => runtimeLifecycle?.beginRequest() === true,
+        endWork: () => runtimeLifecycle?.endRequest(),
+      });
+      worker?.start();
+    } catch (error) {
+      console.error("SUPPORT_MESSAGING_WORKER_UNAVAILABLE " + (error?.code || "CONFIGURATION_REQUIRED"));
+      runtimeLifecycle?.stop("WORKER_CONFIGURATION");
+    }
+  }
 });
-if (devRuntime) {
-  devLifecycle = createSupportDevRuntimeLifecycle({ runtime: devRuntime, service: erpSupport, server,
+if (supportRuntime) {
+  const label = productionRuntime ? "SUPPORT_PRODUCTION" : "SUPPORT_DEV";
+  runtimeLifecycle = createSupportDevRuntimeLifecycle({ runtime: supportRuntime, service: erpSupport, server,
     closeStores: () => { erpSupport.close?.(); db.close(); },
-    onClosed: receipt => { console.log("SUPPORT_DEV_SHUTDOWN " + JSON.stringify(receipt)); process.exit(0); },
-    onBlocked: receipt => console.error("SUPPORT_DEV_SHUTDOWN_BLOCKED " + JSON.stringify(receipt)) });
-  process.once("SIGTERM", () => devLifecycle.stop("SHUTDOWN"));
-  process.once("SIGINT", () => devLifecycle.stop("SHUTDOWN"));
-  devLifecycle.start();
+    onClosed: receipt => { console.log(label + "_SHUTDOWN " + JSON.stringify(receipt)); process.exit(0); },
+    onBlocked: receipt => console.error(label + "_SHUTDOWN_BLOCKED " + JSON.stringify(receipt)) });
+  process.once("SIGTERM", () => runtimeLifecycle.stop("SHUTDOWN"));
+  process.once("SIGINT", () => runtimeLifecycle.stop("SHUTDOWN"));
+  runtimeLifecycle.start();
 }

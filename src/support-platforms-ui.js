@@ -1,15 +1,23 @@
 import { supportWorkspaceAccess } from "./support-staff-ui.js";
-import { installSupportDevPwa } from "../platforms/support-dev/pwa/install.mjs";
+import { installSupportPwa } from "../platforms/support-dev/pwa/install.mjs";
 
 const escapeHtml = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const availableState = (identity, state, origin) => {
+  const production = state?.environment === "PRODUCTION";
+  const basePath = production ? "/support-app/" : "/support-dev/";
+  const packageValid = production ? typeof state?.applicationId === "string" &&
+    /^[a-z][a-z0-9]*(?:[.][a-z][a-z0-9]*)+$/.test(state.applicationId) && state.applicationId !== "ai.abit.supportportal.dev" :
+    state?.environment === "DEV" && state?.applicationId === "ai.abit.supportportal.dev";
   if (!supportWorkspaceAccess(identity).isStaff || !supportWorkspaceAccess(state?.identity).isStaff ||
       identity.erpSite !== state.identity.erpSite || identity.erpUser !== state.identity.erpUser ||
-      state.available !== true || state.environment !== "DEV" || state.applicationId !== "ai.abit.supportportal.dev" ||
-      state.configuration?.reviewed !== true || state.configuration.origin !== origin ||
-      state.manifestUrl !== "/support-dev/manifest.webmanifest" || state.serviceWorkerUrl !== "/support-dev/sw.js")
-    throw new Error("Support installation is unavailable for this signed-in DEV session.");
+      state.available !== true || !packageValid || state.configuration?.environment !== state.environment ||
+      state.configuration?.applicationId !== state.applicationId || state.configuration?.reviewed !== true ||
+      state.configuration.origin !== origin || state.manifestUrl !== basePath + "manifest.webmanifest" ||
+      state.serviceWorkerUrl !== basePath + "sw.js" ||
+      (production && (!state.configuration.reviewId || !state.configuration.reviewedBy ||
+        !Number.isFinite(Date.parse(state.configuration.expiresAt)) || Date.parse(state.configuration.expiresAt) <= Date.now())))
+    throw new Error("Support installation is unavailable for this signed-in session.");
   return state.configuration;
 };
 
@@ -21,7 +29,7 @@ export function renderSupportPlatformControls({ identity, state } = {}) {
     '<h3>Install Support</h3><p>Open your Support workspace as a web app on this device.</p>' +
     '<button type="button" data-support-platform-action="install-pwa"' + (available ? "" : " disabled") +
     '>Install web app</button><p role="status" data-support-platform-status>' +
-    escapeHtml(available ? "Choose Install to continue in this browser." : "Installation is not available for this DEV environment yet.") +
+    escapeHtml(available ? "Choose Install to continue in this browser." : "Installation is not available for this environment yet.") +
     '</p></section>';
 }
 
@@ -46,7 +54,7 @@ export function createSupportPlatformInstallController({ identity, state, browse
     const existing = page?.querySelector?.('link[rel="manifest"]');
     const target = new URL(state.manifestUrl, browser.location.origin).href;
     if (existing && existing.href !== target)
-      throw new Error("Another application manifest is active. Preserve it and use the reviewed Support DEV page.");
+      throw new Error("Another application manifest is active. Preserve it and use the reviewed Support page.");
     if (!existing) {
       if (!page?.createElement || !page.head?.appendChild) throw new Error("Support installation is unavailable.");
       manifestLink = page.createElement("link"); manifestLink.rel = "manifest"; manifestLink.href = target;
@@ -62,7 +70,12 @@ export function createSupportPlatformInstallController({ identity, state, browse
     const fresh = await refreshState();
     if (disposed) throw new Error("Support installation controller was closed.");
     const currentConfiguration = availableState(identity, fresh, browser.location.origin);
-    const worker = await installSupportDevPwa({ configuration: currentConfiguration, identity: fresh.identity, browser, userInitiated: true });
+    if (fresh.environment !== state.environment || fresh.applicationId !== state.applicationId ||
+        currentConfiguration.origin !== configuration.origin)
+      throw new Error("The application profile changed. Refresh Support before installation.");
+    const worker = await installSupportPwa({ configuration: currentConfiguration, identity: fresh.identity, browser,
+      userInitiated: true, expectedEnvironment: fresh.environment, expectedOrigin: browser.location.origin,
+      applicationId: fresh.applicationId });
     if (disposed) throw new Error("Support installation controller was closed.");
     if (!deferredPrompt) return { ...worker, installed: false, state: "BROWSER_INSTALL_ACTION_REQUIRED",
       message: "Use this browser's Install app or Add to Home Screen action when it is available." };

@@ -9,6 +9,7 @@ import { TimeSessionStore } from "./vendor/devpulse/time-session-store.mjs";
 import { createSupportMultiTime } from "./support-multi-time.js";
 import { createSupportDevPulseTimer } from "./support-devpulse-timer.js";
 import { acquireIsolatedDevLedger } from "./support-dev-ledger-ownership.js";
+import { acquireProductionLedger, createSupportProductionLifecycle } from "./support-production-ledger.js";
 
 const unavailable = reason => Object.assign(new Error(reason), { status: 503 });
 const privateJson = path => {
@@ -24,9 +25,9 @@ const privateJson = path => {
 const validId = value => typeof value === "string" && value.length > 0 && value.length <= 180 &&
   value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
 
-// Existing-ledger mode still requires the separately completed writer handoff.
-// Explicit ISOLATED_DEV mode can initialize only its reviewed new private ledger,
-// with real lifetime OS locking and database provenance, never a fictional fence.
+// DEV remains the default and retains its isolated initialization contract.
+// Production must opt into a separate reviewed runtime and PRODUCTION_HANDOFF;
+// its real lifetime lease and old-writer fence never reuse a DEV authority.
 export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPULSE_CONFIG_FILE || "",
   checks = {}) {
   if (!configFile) return null;
@@ -62,27 +63,41 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
     };
     try {
       const config = readJson(configFile);
-      if (checks.requiredOwnershipMode !== undefined &&
+      const environment = checks.environment || "DEV";
+      const production = environment === "PRODUCTION";
+      const projectIds = production ? config.approvedProjectIds : config.approvedDevProjectIds;
+      const userIds = production ? config.approvedUserIds : config.approvedDevUserIds;
+      const companyIds = production ? config.approvedCompanyIds : config.approvedDevCompanyIds;
+      if (!["DEV", "PRODUCTION"].includes(environment) ||
+          production && (checks.runtimeIdentity?.environment !== "PRODUCTION" ||
+            checks.requiredOwnershipMode !== "PRODUCTION_HANDOFF" || config.ownershipMode !== "PRODUCTION_HANDOFF")) {
+        throw Object.assign(unavailable("Production time requires its explicit production runtime and writer handoff."),
+          { code: "PRODUCTION_TIMER_RUNTIME_REQUIRED" });
+      }
+      if (!production && checks.requiredOwnershipMode !== undefined &&
           (checks.requiredOwnershipMode !== "ISOLATED_DEV" || config.ownershipMode !== "ISOLATED_DEV")) {
         throw Object.assign(unavailable("This DEV entrypoint requires its own isolated ledger ownership mode."),
           { code: "ISOLATED_DEV_MODE_REQUIRED" });
       }
       if (checks.runtimeExpiresAtMs !== undefined &&
-          (!Number.isSafeInteger(checks.runtimeExpiresAtMs) || config.ownershipMode !== "ISOLATED_DEV" ||
-            Date.parse(config.isolatedDev?.expiresAt) !== checks.runtimeExpiresAtMs)) {
-        throw Object.assign(unavailable("The isolated timer and DEV runtime must share the reviewed expiry."),
-          { code: "ISOLATED_DEV_EXPIRY_MISMATCH" });
+          (!Number.isSafeInteger(checks.runtimeExpiresAtMs) ||
+            (production ? config.ownershipMode !== "PRODUCTION_HANDOFF" ||
+              Date.parse(config.production?.expiresAt) !== checks.runtimeExpiresAtMs :
+              config.ownershipMode !== "ISOLATED_DEV" ||
+              Date.parse(config.isolatedDev?.expiresAt) !== checks.runtimeExpiresAtMs))) {
+        throw Object.assign(unavailable("The timer and its explicit runtime must share the reviewed expiry."),
+          { code: production ? "PRODUCTION_TIMER_EXPIRY_MISMATCH" : "ISOLATED_DEV_EXPIRY_MISMATCH" });
       }
-      if (config.version !== 1 || config.environment !== "DEV" || config.erpSite !== erpSite ||
-          !validId(config.ledgerId) || !validId(config.writerId) ||
-          !Array.isArray(config.approvedDevProjectIds) || !config.approvedDevProjectIds.length ||
-          !config.approvedDevProjectIds.every(validId) ||
-          new Set(config.approvedDevProjectIds).size !== config.approvedDevProjectIds.length ||
+      const uniqueIds = values => Array.isArray(values) && values.length > 0 &&
+        values.every(validId) && new Set(values).size === values.length;
+      if (config.version !== 1 || config.environment !== environment || config.erpSite !== erpSite ||
+          !validId(config.ledgerId) || !validId(config.writerId) || !uniqueIds(projectIds) ||
+          production && (!uniqueIds(companyIds) || userIds !== undefined && !uniqueIds(userIds)) ||
           !isAbsolute(config.ledgerPath || "") ||
           !config.nativeTimeSchema || !validId(config.nativeTimeSchema.timeZone) ||
           !Number.isInteger(config.nativeTimeSchema.hoursPrecision) || !validId(config.nativeTimeSchema.revision) ||
-          ![undefined, "EXISTING_LEDGER_HANDOFF", "ISOLATED_DEV"].includes(config.ownershipMode)) {
-        throw unavailable("A reviewed site-bound DEV timer configuration is required.");
+          !(production ? ["PRODUCTION_HANDOFF"] : [undefined, "EXISTING_LEDGER_HANDOFF", "ISOLATED_DEV"]).includes(config.ownershipMode)) {
+        throw unavailable("A reviewed site-bound timer configuration for this exact environment is required.");
       }
       const assertConfig = () => {
         if (JSON.stringify(readJson(configFile)) !== JSON.stringify(config)) {
@@ -90,8 +105,10 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
         }
       };
       let ledgerPath, assertWriter;
-      if (config.ownershipMode === "ISOLATED_DEV") {
-        ownership = acquireIsolatedDevLedger({ config, runtimeIdentity: checks.runtimeIdentity, now, assertConfig });
+      if (production || config.ownershipMode === "ISOLATED_DEV") {
+        ownership = production
+          ? acquireProductionLedger({ config, runtimeIdentity: checks.runtimeIdentity, now, assertConfig, readJson, pidStopped, serviceStopped })
+          : acquireIsolatedDevLedger({ config, runtimeIdentity: checks.runtimeIdentity, now, assertConfig });
         ledgerPath = ownership.ledgerPath;
         assertWriter = async scope => { lifecycle?.assertOpen(); return ownership.assertWriter(scope); };
       } else {
@@ -132,24 +149,24 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       store = new TimeSessionStore(ledgerPath, { now });
       ownership?.attach(store);
       const assertDevActor = scope => {
-        if (ownership && (scope.erpSite !== erpSite || !config.approvedDevUserIds.includes(scope.erpUser))) {
+        if (ownership && (scope.erpSite !== erpSite || userIds && !userIds.includes(scope.erpUser))) {
           throw unavailable("This actor is outside the designated DEV timer scope.");
         }
       };
       const assertDevCompany = company => {
-        if (ownership && company && !config.approvedDevCompanyIds.includes(company)) {
+        if (ownership && company && !companyIds.includes(company)) {
           throw unavailable("This company is outside the designated DEV timer scope.");
         }
       };
       const scopedProviders = { ...providers, assertWriter,
         authorizeAssignmentFreeze: async (scope, boundary) => {
           assertDevActor(scope);
-          if (ownership && !config.approvedDevUserIds.includes(boundary.previousAssignee)) {
+          if (ownership && userIds && !userIds.includes(boundary.previousAssignee)) {
             throw unavailable("The previous assignee is outside the designated DEV timer scope.");
           }
           if (typeof providers.authorizeAssignmentFreeze !== "function") throw unavailable("The authorized assignment cutoff adapter is unavailable.");
           const proof = await providers.authorizeAssignmentFreeze(scope, boundary);
-          if (!proof?.projectId || !config.approvedDevProjectIds.includes(proof.projectId)) {
+          if (!proof?.projectId || !projectIds.includes(proof.projectId)) {
             throw unavailable("This cutoff is outside the designated DEV timer scope.");
           }
           assertDevCompany(proof.company);
@@ -172,7 +189,7 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
           assertDevActor(scope);
           const result = await providers.validate(scope, options);
           const projectId = result.projectId || options.binding?.project_id;
-          if (projectId && !config.approvedDevProjectIds.includes(projectId)) {
+          if (projectId && !projectIds.includes(projectId)) {
             throw unavailable("This project is outside the designated DEV timer scope.");
           }
           assertDevCompany(result.company || options.binding?.company);
@@ -186,9 +203,9 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       if (ownership && typeof providers.createTimesheet === "function") {
         scopedProviders.createTimesheet = async (scope, body, evidence) => {
           await assertWriter(scope);
-          if (!config.approvedDevCompanyIds.includes(body?.company) ||
+          if (!companyIds.includes(body?.company) ||
               !Array.isArray(body.time_logs) || !body.time_logs.length ||
-              body.time_logs.some(row => !config.approvedDevProjectIds.includes(row.project))) {
+              body.time_logs.some(row => !projectIds.includes(row.project))) {
             throw unavailable("This native time write is outside the reviewed DEV record scope.");
           }
           const assertDispatch = () => scopedProviders.assertLocalWriter(scope);
@@ -203,11 +220,17 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       const multiTime = createSupportMultiTime({ erpSite, store, timer, providers: scopedProviders });
       const reportLedger = typeof scopedProviders.authorizeReport === "function" ? createSupportTimeLedgerReports({
         erpSite, store, nativeWriter: timer.nativeWriter, authorize: scopedProviders.authorizeReport }) : null;
-      if (ownership) lifecycle = createSupportDevLifecycle({ store, ownership, config });
+      if (ownership) lifecycle = production
+        ? createSupportProductionLifecycle({ store, ownership, config })
+        : createSupportDevLifecycle({ store, ownership, config });
       return { ...timer, multiTime, reportLedger, close, configurationIdentity: ownership?.identity || null,
         ...(lifecycle ? { quiesce: lifecycle.quiesce } : {}) };
     } catch (error) {
       release();
+      if (checks.environment === "PRODUCTION") {
+        throw Object.assign(unavailable("The production timer writer failed its exact configuration/ownership checks."),
+          { code: /^PRODUCTION_[A-Z_]+$/.test(error.code || "") ? error.code : "PRODUCTION_TIMER_CONFIGURATION_INVALID" });
+      }
       const configurationFailureCode = typeof error.code === "string" && /^ISOLATED_DEV_[A-Z_]+$/.test(error.code) ?
         error.code : "DEV_TIMER_CONFIGURATION_INVALID";
       return { ...createSupportDevPulseTimer({ erpSite }), configurationFailureCode };

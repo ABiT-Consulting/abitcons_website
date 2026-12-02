@@ -1,3 +1,4 @@
+import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
@@ -1250,6 +1251,56 @@ if (supportPortal) {
     } finally { if (generation === platformGeneration) { platformBusy = false; button.disabled = false; } }
   });
 
+  const messagingView = document.createElement("section");
+  messagingView.className = "support-view"; messagingView.dataset.supportView = "messaging"; messagingView.hidden = true;
+  supportViews[0]?.parentElement?.append(messagingView); supportViews.push(messagingView);
+  const messagingNav = document.createElement("button");
+  messagingNav.type = "button"; messagingNav.className = "support-app-nav__item";
+  messagingNav.dataset.supportTab = "messaging"; messagingNav.textContent = "Messaging"; messagingNav.hidden = true;
+  applicationsNav.after(messagingNav); supportTabButtons.push(messagingNav);
+  const hasFreshMessagingAccess = () => Boolean(verifiedSupportAccess.isAdmin && verifiedSupportUser &&
+    verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  const messagingController = createSupportMessagingController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
+    onChange: state => {
+      if (!hasFreshMessagingAccess() || !state.authorized) {
+        messagingView.innerHTML = ""; messagingView.hidden = true; messagingNav.hidden = true; return;
+      }
+      messagingView.innerHTML = renderSupportMessaging(state);
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error?.status === 401 ? "Your session expired. Sign in again." :
+        "Messaging Admin access changed. Refreshing your workspace.", true);
+      if (error?.status === 401) persistSupportUser(null);
+      else loadSupportOverview({ silent: true });
+    },
+  });
+  const syncMessagingIdentity = () => {
+    const allowed = hasFreshMessagingAccess();
+    messagingNav.hidden = !allowed;
+    return messagingController.setIdentity(allowed ? verifiedSupportUser : null, allowed ? verifiedSessionToken : "");
+  };
+  const messagingFormValues = form => Object.fromEntries(
+    ["whatsappEnabled", "emailEnabled", "workerEnabled"].map(name => [name, form.elements.namedItem(name)?.checked === true]));
+  messagingView.addEventListener("click", event => {
+    if (!event.target.closest("[data-messaging-refresh]") || !syncMessagingIdentity()) return;
+    messagingController.load();
+  });
+  messagingView.addEventListener("change", event => {
+    const form = event.target.closest("[data-messaging-settings-form]");
+    if (!form || !syncMessagingIdentity() ||
+        !["whatsappEnabled", "emailEnabled", "workerEnabled"].includes(event.target.name)) return;
+    const name = event.target.name;
+    if (messagingController.change(messagingFormValues(form))) messagingView.querySelector('[name="' + name + '"]')?.focus();
+  });
+  messagingView.addEventListener("submit", event => {
+    const form = event.target.closest("[data-messaging-settings-form]");
+    if (!form) return;
+    event.preventDefault();
+    if (syncMessagingIdentity()) messagingController.save(messagingFormValues(form));
+  });
+
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
   const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
   const originalAccountEyebrow = accountEyebrow?.textContent || "Customer workspace";
@@ -1384,6 +1435,7 @@ if (supportPortal) {
     syncReportIdentity();
     syncCommandIdentity();
     syncPlatformIdentity();
+    syncMessagingIdentity();
     const permittedTab = tabName === "applications" && applicationAccess
       ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
@@ -1404,6 +1456,7 @@ if (supportPortal) {
     if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
     if (validTab === "assistant" && !commandController.getState().options) commandController.load();
     if (validTab === "install" && !platformState) loadPlatforms();
+    if (validTab === "messaging" && !messagingController.getState().settings) messagingController.load();
     if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
     if (validTab === "internal-task" && !internalController.getState().options) internalController.load();
     if (isDedicatedSupportHost) {
@@ -1898,6 +1951,7 @@ if (supportPortal) {
     reportsController.clear();
     commandController.clear(); commandSpeech.abort();
     clearPlatform();
+    messagingController.setIdentity(null, "");
     applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
@@ -1969,6 +2023,7 @@ if (supportPortal) {
     reportsController.clear();
     commandController.clear(); commandSpeech.abort();
     clearPlatform();
+    messagingController.setIdentity(null, "");
       setSupportVisibility(false);
       setFormDisabled(true);
     }
@@ -1992,6 +2047,7 @@ if (supportPortal) {
       roleRefreshRetries = 0;
       const currentUser = verifiedSupportUser;
       syncApplicationIdentity();
+      syncMessagingIdentity();
       syncInternalIdentity();
       syncOperationsIdentity();
     syncReportIdentity();
@@ -2319,6 +2375,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
     reportsController.clear();
     commandController.clear(); commandSpeech.abort();
     clearPlatform();
+    messagingController.setIdentity(null, "");
     }
     loadSupportOverview();
     startSupportRefresh();

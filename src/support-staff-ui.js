@@ -22,7 +22,7 @@ export function supportWorkspaceAccess(response) {
   const canRecordTime = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:time:record");
   const createTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
   const currentStaffTabs = canRecordTime ? [...createTabs, "time", "reports", "assistant"] : createTabs;
-  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "assignments", ...currentStaffTabs] :
+  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "assignments", "messaging", ...currentStaffTabs] :
     kind === "Assignee" ? currentStaffTabs : [];
   return Object.freeze({
     kind, isClient: kind === "Client", isStaff: kind === "Admin" || kind === "Assignee",

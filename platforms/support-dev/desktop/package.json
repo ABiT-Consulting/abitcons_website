@@ -25,7 +25,8 @@
       "runtime-policy.cjs",
       "configuration.json",
       "package.json",
-      "assets/**"
+      "assets/**",
+      "build-profile.cjs"
     ],
     "win": {
       "target": [
@@ -64,5 +65,10 @@
     },
     "publish": null,
     "forceCodeSigning": false
+  },
+  "supportPackageIdentity": {
+    "schemaVersion": 1,
+    "environment": "DEV",
+    "applicationId": "ai.abit.supportportal.dev"
   }
 }

@@ -17,9 +17,10 @@ const languages = ["en-US", "ur-PK"];
 const fail = (message, status) => Object.assign(new Error(message), { status });
 const vendorScript = resolve(dirname(fileURLToPath(import.meta.url)), "vendor/devpulse/scripts/transcribe-speech.py");
 const keys = new Set(["schemaVersion", "environment", "reviewed", "reviewId", "expiresAt", ...Object.keys(SUPPORT_SPEECH_REFERENCE)]);
-function validateConfiguration(input) {
+function validateConfiguration(input, expectedEnvironment = "DEV") {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !keys.has(key)) ||
-      input.schemaVersion !== 1 || input.environment !== "DEV" || input.reviewed !== true ||
+      input.schemaVersion !== 1 || !["DEV", "PRODUCTION"].includes(expectedEnvironment) ||
+      input.environment !== expectedEnvironment || input.reviewed !== true ||
       typeof input.reviewId !== "string" || !/^[A-Za-z0-9._:-]{3,140}$/.test(input.reviewId) ||
       typeof input.expiresAt !== "string" || !Number.isFinite(Date.parse(input.expiresAt)) ||
       Date.parse(input.expiresAt) <= Date.now() ||
@@ -27,19 +28,20 @@ function validateConfiguration(input) {
     throw fail("The reviewed offline Support speech reference is unavailable.", 503);
   return input;
 }
-export function readSupportSpeechConfiguration(path = process.env.SUPPORT_SPEECH_CONFIG_FILE || "") {
+export function readSupportSpeechConfiguration(path = process.env.SUPPORT_SPEECH_CONFIG_FILE || "",
+  { expectedEnvironment = "DEV" } = {}) {
   if (!path) return null;
   try {
     if (!isAbsolute(path)) return null;
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384 || (stat.mode & 0o077) !== 0 ||
         (typeof process.getuid === "function" && stat.uid !== process.getuid()) || realpathSync(path) !== path) return null;
-    const value = JSON.parse(readFileSync(path, "utf8")); validateConfiguration(value); return value;
+    const value = JSON.parse(readFileSync(path, "utf8")); validateConfiguration(value, expectedEnvironment); return value;
   } catch { return null; }
 }
-export async function verifyExistingSpeechReference(configuration) {
+export async function verifyExistingSpeechReference(configuration, { expectedEnvironment = "DEV" } = {}) {
   try {
-    validateConfiguration(configuration);
+    validateConfiguration(configuration, expectedEnvironment);
     accessSync(configuration.pythonPath, constants.X_OK);
     if (!statSync(configuration.pythonPath).isFile() || !lstatSync(configuration.scriptPath).isFile() ||
         lstatSync(configuration.scriptPath).isSymbolicLink() ||
@@ -57,12 +59,12 @@ const audioSignatureMatches = (audio, mime) => mime === "audio/webm" ? audio.sub
 
 /** Reuses the unmodified DevPulse bounds, burst/concurrency controls and transient worker protocol. */
 export function createSupportSpeechService({ erpSite: configuredSite, configuration = null, authorizeStaff,
-  executor = spawn, referenceVerifier = verifyExistingSpeechReference } = {}) {
+  executor = spawn, referenceVerifier = verifyExistingSpeechReference, expectedEnvironment = "DEV" } = {}) {
   const erpSite = normalizeErpSite(configuredSite);
   if (typeof authorizeStaff !== "function" || typeof executor !== "function" || typeof referenceVerifier !== "function")
     throw fail("Current Staff authorization and the existing speech executor are required.", 503);
   let configured = null;
-  try { configured = Object.freeze({ ...validateConfiguration(configuration) }); } catch {}
+  try { configured = Object.freeze({ ...validateConfiguration(configuration, expectedEnvironment) }); } catch {}
   async function actor(request) {
     const identity = await authorizeStaff(request); requireCapability(identity, "staff:tasks:read");
     if (identity?.erpSite !== erpSite || identity.accountKind !== "Staff" || !identity.erpUser ||
@@ -72,7 +74,7 @@ export function createSupportSpeechService({ erpSite: configuredSite, configurat
   }
   async function ready() {
     if (!configured) return false;
-    try { validateConfiguration(configured); return (await referenceVerifier(configured)) === true; }
+    try { validateConfiguration(configured, expectedEnvironment); return (await referenceVerifier(configured, { expectedEnvironment })) === true; }
     catch { return false; }
   }
   async function state(request) {

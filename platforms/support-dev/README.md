@@ -89,3 +89,27 @@ No package is marked Completed by these source or compile checkpoints.
 - Apple simulator/device execution: https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices
 - Azure hosted OS images: https://learn.microsoft.com/en-us/azure/devops/pipelines/agents/hosted
 - Gradle8.11.1 notes/checksums: https://docs.gradle.org/8.11.1/release-notes.html and https://gradle.org/release-checksums/
+
+
+## Explicit production package profile — source integration
+
+Production now has a separate code path. The default API, source configuration and Azure artifact-only jobs remain DEV. Editing configuration.json cannot turn a DEV native binary into production: Android embeds environment, application ID, origin and configuration SHA256 in BuildConfig; iOS compiles SupportBuildProfile.swift and checks the installed bundle ID; Electron packages build-profile.cjs inside its application and verifies both package identity and configuration bytes. Each profile retains separate application storage and cookies.
+
+The production configuration accepts the seven existing fields plus reviewId, reviewedBy and expiresAt. It requires environment PRODUCTION, reviewed true, the exact trusted HTTPS origin, and the separately reviewed non-DEV package identity (for example ai.abit.supportportal if selected by the release owner). The generator receives the expected origin and package ID independently from the trusted release inputs:
+
+```sh
+node platforms/support-dev/scripts/prepare-config.mjs \
+  --environment PRODUCTION \
+  --config /path/to/reviewed-support-production.json \
+  --expected-origin https://support.abit.ai \
+  --application-id ai.abit.supportportal \
+  --platform desktop
+```
+
+Repeat the explicit preparation for android, ios and pwa inside the approved build job. Existing prepareDevConfiguration({config,platform,targetRoot}) remains DEV-only. The new prepareProductionConfiguration({config,platform,targetRoot,expectedOrigin,applicationId}) writes source/package metadata; it does not compile, sign, deploy or distribute anything.
+
+Production manifests, worker, icon and bootstrap routes use /support-app/. DEV retains /support-dev/. Production PWA compilation emits a profile with its bootstrap digest. package-pwa.mjs accepts DESTINATION --environment PRODUCTION --expected-origin ORIGIN --application-id ID after preparation and compilation, checks that compiled output belongs to that profile, and emits asset digests. The server requires the corresponding profile and exact configuration hash before serving production install assets. API/private/navigation caching remains excluded, and another application's service worker is never replaced.
+
+Production desktop metadata enables forceCodeSigning and removes the DEV macOS identity:null override. Signing identities must come from approved build keychain/secret references. Android release builds require the prepared production profile, matching SUPPORT_PLATFORM_RELEASE_REVIEW_ID, and the approved SUPPORT_ANDROID_KEYSTORE_FILE, SUPPORT_ANDROID_KEYSTORE_PASSWORD, SUPPORT_ANDROID_KEY_ALIAS and SUPPORT_ANDROID_KEY_PASSWORD environment references. iOS keeps manual signing: the actual team, certificate/provisioning and export/distribution options belong to the approved Apple build job. These code paths do not claim an available signing identity, signed artifact or distribution.
+
+The existing Azure artifact-only job template and its disabled-DEV assertion were not converted into an automatic production release. Explicit reviewed production packaging must select the new preparation path before native/PWA compilation; deployment approval is still separate. No platform compilation, signing, installation or device acceptance has been performed for these source changes. The combined acceptance cycle must cover both unchanged DEV rejection of production configuration and all explicit production package/runtime identity checks.

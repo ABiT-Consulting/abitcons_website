@@ -1,12 +1,17 @@
 "use strict";
-// Adapted from the existing DevPulse shell; separate DEV origin, identity and profile.
+// Adapted from the existing DevPulse shell; package-bound environment and isolated profile.
 const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, shell, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { validateDevConfig, navigationDecision, microphoneRequestAllowed } = require("./runtime-policy.cjs");
+const { validatePackagedConfig, navigationDecision, microphoneRequestAllowed } = require("./runtime-policy.cjs");
+const { createHash } = require("node:crypto");
+const profile = require("./build-profile.cjs");
+const metadata = require("./package.json");
+const production = profile.environment === "PRODUCTION";
+const productName = production ? "ABiT Support Portal" : "ABiT Support Portal DEV";
 let config, window, tray, quitting = false, lastUserInput = 0;
-app.setName("ABiT Support Portal DEV");
-app.setPath("userData", path.join(app.getPath("appData"), "ABiT-Support-Portal-DEV"));
+app.setName(productName);
+app.setPath("userData", path.join(app.getPath("appData"), production ? "ABiT-Support-Portal-" + createHash("sha256").update(String(profile.applicationId)).digest("hex").slice(0, 12) : "ABiT-Support-Portal-DEV"));
 if (!app.requestSingleInstanceLock()) app.quit();
 else app.on("second-instance", () => { if (window) { window.show(); window.focus(); } });
 async function external(url) {
@@ -18,9 +23,9 @@ async function external(url) {
 function show() { if (window) { window.show(); window.focus(); } }
 function createWindow() {
   window = new BrowserWindow({ width: 980, height: 760, minWidth: 360, minHeight: 480, show: false,
-    title: "ABiT Support Portal DEV", autoHideMenuBar: true, icon: path.join(__dirname, "assets/icon.png"),
+    title: productName, autoHideMenuBar: true, icon: path.join(__dirname, "assets/icon.png"),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
-      partition: "persist:abit-support-portal-dev", backgroundThrottling: false } });
+      partition: production ? "persist:abit-support-portal-production-" + profile.applicationId : "persist:abit-support-portal-dev", backgroundThrottling: false } });
   const contents = window.webContents, session = contents.session;
   contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") lastUserInput = Date.now(); });
   contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") lastUserInput = Date.now(); });
@@ -51,11 +56,11 @@ function createWindow() {
   window.on("close", event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   window.once("ready-to-show", show);
   window.loadURL(config.startUrl).catch(() => {
-    void dialog.showMessageBox(window, { type: "error", message: "The configured Support DEV service is unavailable." });
+    void dialog.showMessageBox(window, { type: "error", message: "The configured Support service is unavailable." });
   });
   const icon = nativeImage.createFromPath(path.join(__dirname, "assets/icon.png"));
   tray = new Tray(icon.resize({ width: 20, height: 20 }));
-  tray.setToolTip("ABiT Support Portal DEV");
+  tray.setToolTip(productName);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open Support", click: show },
     { label: "Compact view", click: () => { window.setSize(465, 600); show(); } },
@@ -67,8 +72,15 @@ function createWindow() {
   globalShortcut.register("CommandOrControl+Shift+S", () => { window.isVisible() ? window.hide() : show(); });
 }
 app.whenReady().then(() => {
-  try { config = validateDevConfig(JSON.parse(fs.readFileSync(path.join(__dirname, "configuration.json"), "utf8"))); }
-  catch { dialog.showErrorBox("Support DEV configuration", "A reviewed Support DEV connection is required."); app.quit(); return; }
+  try {
+    const bytes = fs.readFileSync(path.join(__dirname, "configuration.json"));
+    if (bytes.length > 32768 || metadata.supportPackageIdentity?.schemaVersion !== 1 ||
+        metadata.supportPackageIdentity?.applicationId !== profile.applicationId ||
+        metadata.supportPackageIdentity?.environment !== profile.environment ||
+        createHash("sha256").update(bytes).digest("hex") !== profile.configurationSha256)
+      throw new Error("Configuration differs from this package.");
+    config = validatePackagedConfig(JSON.parse(bytes.toString("utf8")), profile);
+  } catch { dialog.showErrorBox("Support configuration", "Install a package configured for its reviewed Support environment."); app.quit(); return; }
   createWindow();
 });
 app.on("before-quit", () => { quitting = true; });

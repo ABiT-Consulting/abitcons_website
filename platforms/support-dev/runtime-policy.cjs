@@ -29,6 +29,58 @@ function validateDevConfig(input) {
     applicationId: input.applicationId, origin: approvedOrigin, startPath: start.pathname + start.search + start.hash,
     startUrl: start.href, externalOrigins: Object.freeze(externalOrigins) });
 }
+
+function canonicalProductionOrigin(value) {
+  if (typeof value !== "string" || value !== value.trim() || value.length > 2048 ||
+      /[\\\\\u0000-\u0020\u007f]/.test(value)) fail("A canonical reviewed HTTPS origin is required.");
+  let url; try { url = new URL(value); } catch { fail("Production origin is invalid."); }
+  if (url.protocol !== "https:" || !url.hostname || url.origin !== value || url.username || url.password ||
+      url.pathname !== "/" || url.search || url.hash || url.hostname.endsWith("."))
+    fail("A canonical reviewed HTTPS origin is required.");
+  return url.origin;
+}
+function validateProductionConfig(input, { expectedOrigin, applicationId, now = Date.now() } = {}) {
+  const allowed = new Set(["schemaVersion", "environment", "reviewed", "applicationId", "origin",
+    "startPath", "externalOrigins", "reviewId", "reviewedBy", "expiresAt"]);
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !allowed.has(key)) ||
+      input.schemaVersion !== 1 || input.environment !== "PRODUCTION" || input.reviewed !== true ||
+      typeof applicationId !== "string" || !/^[a-z][a-z0-9]*(?:[.][a-z][a-z0-9]*)+$/.test(applicationId) ||
+      applicationId === "ai.abit.supportportal.dev" || input.applicationId !== applicationId ||
+      ![input.reviewId, input.reviewedBy].every(value => typeof value === "string" && value === value.trim() &&
+        value.length > 0 && value.length <= 180 && !/[\u0000-\u001f\u007f]/.test(value)) ||
+      typeof input.expiresAt !== "string" || !Number.isFinite(Date.parse(input.expiresAt)) ||
+      Date.parse(input.expiresAt) <= now) fail("A separate current reviewed production package identity is required.");
+  const approvedOrigin = canonicalProductionOrigin(expectedOrigin);
+  if (canonicalProductionOrigin(input.origin) !== approvedOrigin)
+    fail("Production configuration does not match the reviewed runtime origin.");
+  if (typeof input.startPath !== "string" || !input.startPath.startsWith("/") || input.startPath.startsWith("//") ||
+      /[\\\\\u0000-\u001f\u007f]/.test(input.startPath) || input.startPath.length > 2048)
+    fail("A same-origin start path is required.");
+  const start = new URL(input.startPath, approvedOrigin);
+  if (start.origin !== approvedOrigin || start.username || start.password) fail("Start path is outside the reviewed origin.");
+  if (!Array.isArray(input.externalOrigins) || input.externalOrigins.length > 20)
+    fail("An explicit external origin allowlist is required.");
+  const externalOrigins = input.externalOrigins.map(canonicalProductionOrigin);
+  if (new Set(externalOrigins).size !== externalOrigins.length || externalOrigins.includes(approvedOrigin))
+    fail("External origins must be unique and separate from the primary origin.");
+  return Object.freeze({ schemaVersion: 1, environment: "PRODUCTION", reviewed: true, applicationId,
+    origin: approvedOrigin, startPath: start.pathname + start.search + start.hash, startUrl: start.href,
+    externalOrigins: Object.freeze(externalOrigins), reviewId: input.reviewId,
+    reviewedBy: input.reviewedBy, expiresAt: new Date(Date.parse(input.expiresAt)).toISOString() });
+}
+/** Profile is embedded at packaging time; it must never be taken from configuration.json or HTTP input. */
+function validatePackagedConfig(input, profile) {
+  if (!profile || profile.schemaVersion !== 1 || !["DEV", "PRODUCTION"].includes(profile.environment) ||
+      profile.environment !== input?.environment || profile.applicationId !== input?.applicationId ||
+      typeof profile.origin !== "string" || !profile.origin ||
+      !/^[a-f0-9]{64}$/.test(profile.configurationSha256 || ""))
+    fail("Configuration does not match this compiled Support package.");
+  const configuration = profile.environment === "DEV" ? validateDevConfig(input) :
+    validateProductionConfig(input, { expectedOrigin: profile.origin, applicationId: profile.applicationId });
+  if (configuration.origin !== profile.origin) fail("Configuration origin does not match this compiled package.");
+  return configuration;
+}
+
 function navigationDecision(config, target, userInitiated = false) {
   let url; try { url = new URL(target); } catch { return "DENY"; }
   if (url.protocol !== "https:" || url.username || url.password || /[\\\u0000-\u0020\u007f]/.test(target)) return "DENY";
@@ -41,4 +93,4 @@ function microphoneRequestAllowed(config, { requestingOrigin, currentUrl, mediaT
       mediaTypes.length !== 1 || mediaTypes[0] !== "audio") return false;
   return true;
 }
-module.exports = { validateDevConfig, navigationDecision, microphoneRequestAllowed };
+module.exports = { validateDevConfig, validateProductionConfig, validatePackagedConfig, navigationDecision, microphoneRequestAllowed };

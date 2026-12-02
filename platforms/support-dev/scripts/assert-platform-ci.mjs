@@ -12,4 +12,12 @@ for (const relative of ["configuration.example.json", "desktop/configuration.jso
       !Array.isArray(configuration.externalOrigins) || configuration.externalOrigins.length)
     throw new Error("Artifact-only builds must retain disabled DEV configuration with no destination.");
 }
+// Compiled profile defaults must remain DEV as well as the editable runtime JSON.
+for (const relative of ["android/support-build-profile.json", "pwa/build-profile.json"]) {
+  const profile = JSON.parse(await readFile(new URL("../" + relative, import.meta.url), "utf8"));
+  if (profile.schemaVersion !== 1 || profile.environment !== "DEV" ||
+      profile.applicationId !== "ai.abit.supportportal.dev" || profile.origin !== "" ||
+      profile.configurationSha256 !== "" || profile.basePath !== "/support-dev/")
+    throw new Error("Artifact-only builds must retain disabled DEV package profiles.");
+}
 process.stdout.write("Verified isolated artifact-only Azure build; runtime remains disabled.\n");

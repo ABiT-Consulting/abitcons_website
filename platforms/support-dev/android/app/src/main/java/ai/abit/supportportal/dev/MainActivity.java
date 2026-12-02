@@ -38,7 +38,7 @@ public final class MainActivity extends Activity {
         try { configuration=DevConfiguration.load(this); }
         catch (Exception ignored) {
             TextView error=new TextView(this);
-            error.setText("Support DEV connection required. Install a build configured for your reviewed DEV environment.");
+            error.setText("Support connection required. Install a build configured for its reviewed Support environment.");
             error.setPadding(36,72,36,36); setContentView(error); return;
         }
         browser=new WebView(this);

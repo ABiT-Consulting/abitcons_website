@@ -139,6 +139,11 @@ export function createSupportEmailInboxConsumer({
       body_hash TEXT NOT NULL,reply_id TEXT,outcome TEXT NOT NULL,created_ms INTEGER NOT NULL,
       PRIMARY KEY(erp_site,scope_key,uid_validity,uid));
   `);
+  const receiptFields = new Set(db.prepare("PRAGMA table_info(support_email_ingest_receipts)").all().map(row => row.name));
+  for (const [name, declaration] of [
+    ["receipt_kind", "TEXT NOT NULL DEFAULT 'FULL_MIME'"], ["native_size", "INTEGER"],
+    ["metadata_json", "TEXT"], ["metadata_hash", "TEXT"],
+  ]) if (!receiptFields.has(name)) db.exec("ALTER TABLE support_email_ingest_receipts ADD COLUMN " + name + " " + declaration);
   db.prepare("INSERT OR IGNORE INTO support_email_consumer_ownership VALUES(?,?,?,?,?)")
     .run(erpSite, scope.accountId, scope.inboxId, scope.folder, scope.consumerId);
   const owner = db.prepare("SELECT consumer_id FROM support_email_consumer_ownership WHERE erp_site=? AND account_id=? AND inbox_id=? AND folder=?")
@@ -175,20 +180,45 @@ export function createSupportEmailInboxConsumer({
           throw fail("Mailbox page is incomplete or changed UIDVALIDITY.", 503);
         if (!owned(token)) throw fail("Inbox lease expired during page read.", 409);
         let previousUid = afterUid;
+        const rejectionMetadata = item => {
+          const proof = item.rejection;
+          if (item.rawMessage != null || !scopeMatches(proof, scope, erpSite) ||
+              proof.uidValidity !== inspected.uidValidity || proof.uid !== item.uid || proof.bodyRead !== false ||
+              !Number.isSafeInteger(proof.nativeSize) || proof.nativeSize < 0 ||
+              !Number.isInteger(proof.maximumBytes) || proof.maximumBytes < 1024 || proof.maximumBytes > 10 * 1024 * 1024 ||
+              !(proof.reason === "EMPTY" && proof.nativeSize === 0 ||
+                proof.reason === "OVERSIZE" && proof.nativeSize > proof.maximumBytes))
+            throw fail("The body-not-read quarantine metadata is unverified.", 503);
+          return { erpSite, ...scope, uidValidity: inspected.uidValidity, uid: item.uid,
+            nativeSize: proof.nativeSize, maximumBytes: proof.maximumBytes, reason: proof.reason, bodyRead: false };
+        };
         for (const item of page.messages) {
-          if (!Number.isSafeInteger(item.uid) || item.uid <= previousUid || !Buffer.isBuffer(item.rawMessage) ||
-              item.rawMessage.length === 0 || item.rawMessage.length > 10 * 1024 * 1024)
+          if (!Number.isSafeInteger(item.uid) || item.uid <= previousUid)
             throw fail("Mailbox page is not a complete ascending UID range.", 503);
+          if (item.rejection) rejectionMetadata(item);
+          else if (!Buffer.isBuffer(item.rawMessage) || item.rawMessage.length === 0 || item.rawMessage.length > 10 * 1024 * 1024)
+            throw fail("Mailbox page has neither complete MIME nor reviewed quarantine metadata.", 503);
           previousUid = item.uid;
         }
         for (const item of page.messages) {
           if (!owned(token)) throw fail("Inbox lease expired before ingest.", 409);
-          const bodyHash = digest(item.rawMessage);
+          const metadata = item.rejection ? rejectionMetadata(item) : null;
+          const receiptKind = metadata ? "NATIVE_SIZE_ONLY" : "FULL_MIME";
+          const bodyHash = metadata ? "" : digest(item.rawMessage);
+          const metadataJson = metadata ? JSON.stringify(metadata) : null;
+          const metadataHash = metadataJson ? digest(metadataJson) : null;
+          const nativeSize = metadata ? metadata.nativeSize : item.rawMessage.length;
           const existing = db.prepare("SELECT * FROM support_email_ingest_receipts WHERE erp_site=? AND scope_key=? AND uid_validity=? AND uid=?")
             .get(erpSite, scopeKey, inspected.uidValidity, item.uid);
-          if (existing && existing.body_hash !== bodyHash) throw fail("Mailbox UID content changed.", 409);
+          if (existing && (existing.body_hash !== bodyHash || existing.receipt_kind !== receiptKind ||
+              metadata && (existing.metadata_hash !== metadataHash || existing.native_size !== nativeSize)))
+            throw fail("Mailbox UID content or retained quarantine provenance changed.", 409);
           let replyId = existing?.reply_id || null, outcome = existing?.outcome || null;
-          if (!existing) {
+          if (!existing && metadata) {
+            // No body was downloaded or parsed. This receipt is native size/UID
+            // evidence only and must never masquerade as a full MIME hash.
+            outcome = "QUARANTINED_BODY_NOT_READ_" + metadata.reason;
+          } else if (!existing) {
             try {
               const result = await handler.receive({ rawMessage: item.rawMessage, transportContext: item.transportContext });
               if (!result || typeof result.replyId !== "string" ||
@@ -203,8 +233,9 @@ export function createSupportEmailInboxConsumer({
           if (!owned(token)) throw fail("Inbox lease expired after durable reply ingest.", 409);
           db.exec("SAVEPOINT support_email_cursor");
           try {
-            db.prepare("INSERT OR IGNORE INTO support_email_ingest_receipts VALUES(?,?,?,?,?,?,?,?)")
-              .run(erpSite, scopeKey, inspected.uidValidity, item.uid, bodyHash, replyId, outcome, now());
+            db.prepare("INSERT OR IGNORE INTO support_email_ingest_receipts(erp_site,scope_key,uid_validity,uid,body_hash,reply_id,outcome,created_ms,receipt_kind,native_size,metadata_json,metadata_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+              .run(erpSite, scopeKey, inspected.uidValidity, item.uid, bodyHash, replyId, outcome, now(),
+                receiptKind, nativeSize, metadataJson, metadataHash);
             const updated = db.prepare("UPDATE support_email_cursors SET last_uid=?,lease_until=?,updated_ms=? WHERE erp_site=? AND scope_key=? AND uid_validity=? AND lease_token=? AND last_uid<?")
               .run(item.uid, now() + leaseMs, now(), erpSite, scopeKey, inspected.uidValidity, token, item.uid);
             if (updated.changes !== 1) throw fail("Inbox cursor changed concurrently.", 409);
