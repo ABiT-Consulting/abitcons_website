@@ -90,7 +90,7 @@ The snapshot stores the ERP site, entry/task identity, WorkItem origin and Compa
 
 New time snapshots require an eligible current primary: ACTIVE real application and matching current Project mapping, or Unclassified for non-Internal work. Archive/removal of the mapping blocks new snapshots and leaves historical entries untouched. The time integration must not silently substitute Unclassified to force a failed entry through.
 
-Historical reporting must group ledger durations by each immutable snapshot, not today's category/name. The synthetic tests demonstrate stable historical category totals after catalog reclassification. Actual time amounts, native Timesheet behavior, rounding, corrections and report workflows remain W10–W14 acceptance responsibilities.
+Historical reporting must group ledger durations by each immutable snapshot, not today's category/name. The synthetic tests demonstrate stable historical category totals after catalog reclassification. Actual time amounts and native Timesheet behavior remain W10/W11 responsibilities, reports belong to W12, and migration reconciliation/rollback belongs to W14.
 
 ## Rollback and audit
 
@@ -104,4 +104,4 @@ Candidate schema version 1 uses `support_application_schema`, `support_applicati
 
 No local test or build was run for this module. Test execution and results must come from the existing isolated Azure DEV validation pipeline. These registry tests are separate from service/HTTP authorization and native ERP identity/mapping evidence.
 
-Remaining acceptance includes the integrated Admin catalog/permission journey; real ERP owner/Company/Project checks in the intended DEV environment; deployed-source/database reconciliation; reviewed legacy attribution; W05/W06 automatic binding; W10 writer integration and W14 historical report totals; device/platform delivery tests. The registry does not itself produce EXE/APK/macOS/iOS/PWA deliverables or activate production changes.
+Remaining acceptance includes the integrated Admin catalog/permission journey; real ERP owner/Company/Project checks in the intended DEV environment; deployed-source/database reconciliation; reviewed legacy attribution; W05/W06 automatic binding; W10 writer integration and W12 historical report totals; device/platform delivery tests. The registry does not itself produce EXE/APK/macOS/iOS/PWA deliverables or activate production changes.
