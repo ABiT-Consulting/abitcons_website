@@ -79,7 +79,7 @@ All following task status/comment readbacks succeeded, preserving Ruman, existin
 | W03 | [TASK-2026-06501](https://erp.abit.ai/desk/task/TASK-2026-06501) | Pending Review | `7m2e6tee28` | Verified |
 | W04 | [TASK-2026-06502](https://erp.abit.ai/desk/task/TASK-2026-06502) | Pending Review | `7nt40vne8e` | Verified |
 | W05 | [TASK-2026-06503](https://erp.abit.ai/desk/task/TASK-2026-06503) | Pending Review | `7pedrqeuib` | Verified |
-| W06 | [TASK-2026-04668](https://erp.abit.ai/desk/task/TASK-2026-04668) | Pending Review | `7qbp9nap9s` | Verified |
+| W06 | [TASK-2026-04668](https://erp.abit.ai/desk/task/TASK-2026-04668) | Overdue (current) | `odfa266dmr` | Verified |
 | W07 | [TASK-2026-06504](https://erp.abit.ai/desk/task/TASK-2026-06504) | Pending Review | `b2p5ng7pvv` | Verified |
 | W08 | [TASK-2026-06505](https://erp.abit.ai/desk/task/TASK-2026-06505) | Pending Review | `7qintbh96d` | Verified |
 | W09 | [TASK-2026-06506](https://erp.abit.ai/desk/task/TASK-2026-06506) | Pending Review | `7rf7f9q3eq` | Verified |
@@ -92,3 +92,5 @@ All following task status/comment readbacks succeeded, preserving Ruman, existin
 | W16 | [TASK-2026-06513](https://erp.abit.ai/desk/task/TASK-2026-06513) | Pending Review | `m2f59c3qg2` | Verified |
 
 Review remains in [draft PR19](https://github.com/ABiT-Consulting/abitcons_website/pull/19), based on the original Support feature branch. No merge or release approval is implied.
+
+Final ERP refresh:15 tasks read Pending Review and W06 reads Overdue. Its original expected end date30October2026 was preserved; the earlier Pending Review receipt remains historical evidence. DEV checkpoint counts are unchanged and no task is reported fully Completed.

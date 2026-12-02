@@ -2872,7 +2872,7 @@
   "interpretation": "Source, synthetic CI, native compiler output, deployment, delivered messages, physical-device evidence and full acceptance are separate stages. No native/device/messaging/source acceptance pass is claimed.",
   "structureDigest": "97c8ddf5df7a28200a4bfdccc2b2f34b437997144c2934266da2387ce4bd9799",
   "executionCheckpoint": {
-    "asOf": "2026-12-02T10:14:49.170158+00:00",
+    "asOf": "2026-12-02T10:19:16.192657+00:00",
     "verification": "Coordinator current native CI/TestRun, published artifacts and keyed ERP status/comment readbacks; full acceptance not inferred",
     "totalPackages": 16,
     "fullAcceptanceCompleted": 0,
@@ -2951,11 +2951,15 @@
       {
         "package": "W06",
         "task": "TASK-2026-04668",
-        "status": "Pending Review",
+        "status": "Overdue",
         "status_readback_verified": true,
-        "progress_note": "7qbp9nap9s",
+        "progress_note": "odfa266dmr",
         "note_readback_verified": true,
-        "description_dates_assignments_preserved": true
+        "description_dates_assignments_preserved": true,
+        "previousVerifiedCheckpoint": {
+          "status": "Pending Review",
+          "progress_note": "7qbp9nap9s"
+        }
       },
       {
         "package": "W07",
@@ -3054,7 +3058,11 @@
       "reportedVulnerabilities": 0
     },
     "latestBuildId": 10756,
-    "latestValidatedCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f"
+    "latestValidatedCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
+    "currentErpStatusCounts": {
+      "Pending Review": 15,
+      "Overdue": 1
+    }
   },
   "executionCheckpointHistory": [
     {
