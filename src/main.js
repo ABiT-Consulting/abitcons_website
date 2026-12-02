@@ -1,3 +1,4 @@
+import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
@@ -130,6 +131,7 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
     if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
       error.result = data.result;
     }
+    if (data.assignment && typeof data.assignment === "object") error.assignment = data.assignment;
     if (withResponseMeta && (path === "/api/support/tickets" || path.startsWith("/api/support/ticket-intake/"))) {
       if (data.intake && typeof data.intake === "object") error.intake = data.intake;
       if (data.intakeRecorded === false) error.intakeRecorded = false;
@@ -976,6 +978,62 @@ if (supportPortal) {
     if (!syncInternalIdentity()) return;
     await internalController.submit(internalFormValues(form), event.submitter?.value === "start");
   });
+  const operationViews = {};
+  const operationNavs = {};
+  for (const [tab, label] of [["assignments", "Approve and Assign"], ["time", "My Time"]]) {
+    const view = document.createElement("section");
+    view.className = "support-view"; view.dataset.supportView = tab; view.hidden = true;
+    supportViews[0]?.parentElement?.append(view); supportViews.push(view); operationViews[tab] = view;
+    const nav = document.createElement("button");
+    nav.className = "support-app-nav__item"; nav.type = "button"; nav.dataset.supportTab = tab;
+    nav.textContent = label; nav.hidden = true; internalNav.after(nav);
+    supportTabButtons.push(nav); operationNavs[tab] = nav;
+  }
+  const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
+    verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  const operationsController = createSupportOperationsController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
+    onChange: state => {
+      const allowed = freshOperations() && state.authorized;
+      operationViews.assignments.innerHTML = allowed && state.admin ? renderSupportAssignments(state) : "";
+      operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
+      operationNavs.assignments.hidden = !allowed || !state.admin;
+      operationNavs.time.hidden = !allowed || !verifiedSupportAccess.canRecordTime;
+      if (!allowed) { operationViews.assignments.hidden = true; operationViews.time.hidden = true; }
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Your staff permissions changed. Refreshing your workspace.", true);
+      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+    },
+    onVerified: () => loadSupportOverview({ silent: true }),
+  });
+  const syncOperationsIdentity = () => operationsController.setIdentity(
+    freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
+  operationViews.assignments.addEventListener("submit", event => {
+    event.preventDefault(); if (!syncOperationsIdentity() || !verifiedSupportAccess.isAdmin) return;
+    const values = Object.fromEntries(new FormData(event.target));
+    if (event.target.matches("[data-assignment-select]")) operationsController.selectTask(values.taskId);
+    if (event.target.matches("[data-assignment-command]")) operationsController.assign(values);
+  });
+  operationViews.assignments.addEventListener("click", event => {
+    if (!syncOperationsIdentity() || !verifiedSupportAccess.isAdmin) return;
+    if (event.target.closest("[data-assignment-refresh]")) operationsController.loadAssignments();
+    if (event.target.closest("[data-assignment-reconcile]")) operationsController.reconcileAssignment();
+    if (event.target.closest("[data-assignment-resume]")) operationsController.resumeAssignment();
+  });
+  operationViews.time.addEventListener("submit", event => {
+    if (!event.target.matches("[data-time-start]")) return;
+    event.preventDefault(); if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
+    operationsController.startTime(Object.fromEntries(new FormData(event.target)));
+  });
+  operationViews.time.addEventListener("click", event => {
+    if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
+    if (event.target.closest("[data-time-refresh]")) operationsController.loadTime();
+    const button = event.target.closest("[data-time-action]");
+    if (button && !button.disabled) operationsController.timerAction(button.dataset.timeId, button.dataset.timeAction);
+  });
+
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
   const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
   const originalAccountEyebrow = accountEyebrow?.textContent || "Customer workspace";
@@ -1106,6 +1164,7 @@ if (supportPortal) {
   const activateSupportTab = (tabName = "dashboard") => {
     const applicationAccess = syncApplicationIdentity();
     syncInternalIdentity();
+    syncOperationsIdentity();
     const permittedTab = tabName === "applications" && applicationAccess
       ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
@@ -1121,6 +1180,8 @@ if (supportPortal) {
       view.hidden = !active;
       view.classList.toggle("is-active", active);
     });
+    if (validTab === "assignments" && !operationsController.getState().options) operationsController.loadAssignments();
+    if (validTab === "time" && !operationsController.getState().time) operationsController.loadTime();
     if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
     if (validTab === "internal-task" && !internalController.getState().options) internalController.load();
     if (isDedicatedSupportHost) {
@@ -1611,6 +1672,7 @@ if (supportPortal) {
     personalTaskFilters = {};
     personalTaskError = "";
     internalController.setIdentity(null, "");
+    operationsController.setIdentity(null, "");
     applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
@@ -1678,6 +1740,7 @@ if (supportPortal) {
       verifiedSupportUser = null;
       applicationsController.setIdentity(null, "");
       internalController.setIdentity(null, "");
+    operationsController.setIdentity(null, "");
       setSupportVisibility(false);
       setFormDisabled(true);
     }
@@ -1702,6 +1765,7 @@ if (supportPortal) {
       const currentUser = verifiedSupportUser;
       syncApplicationIdentity();
       syncInternalIdentity();
+      syncOperationsIdentity();
       syncSupportWorkspaceRoute(currentUser);
       setSupportVisibility(true);
       topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
@@ -2021,6 +2085,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
     if (verifiedSessionToken !== getStoredAuthToken()) {
       applicationsController.setIdentity(null, "");
       internalController.setIdentity(null, "");
+    operationsController.setIdentity(null, "");
     }
     loadSupportOverview();
     startSupportRefresh();

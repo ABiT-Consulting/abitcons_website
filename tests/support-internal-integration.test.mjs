@@ -8,6 +8,8 @@ import { Readable } from "node:stream";
 import { createErpSupportService } from "../server/erp-support.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
+import { createSupportDevPulseTimer } from "../server/support-devpulse-timer.js";
+import { TimeSessionStore } from "../server/vendor/devpulse/time-session-store.mjs";
 import { createApplicationRegistry } from "../server/support-applications.js";
 
 const SITE = "https://internal-erp.test";
@@ -76,9 +78,12 @@ async function withFixture(run, config = {}) {
     { name: "TODO-PROJECT-STAFF", reference_type: "Project", reference_name: PROJECT, allocated_to: STAFF, status: "Open" },
     { name: "TODO-TASK-STAFF", reference_type: "Task", reference_name: OWN_TASK, allocated_to: STAFF, status: "Open" },
   ];
-  const files = [];
+  const files = [], timesheets = [];
+  const employees = [STAFF, OTHER, ADMIN].map((user_id, index) => ({ name: "EMP-FIXTURE-" + index, user_id, company: COMPANY, status: "Active" }));
+  const activities = [{ name: "Development" }, { name: "Support" }];
+  let timerStore, timeMs = Date.UTC(2026, 11, 2, 7, 0, 0);
   const events = [], timerEvents = [], pendingAssignments = [];
-  const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null };
+  const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null, timesheetMode: "success" };
   let service, inspectDb, workItems, applications, app, otherApp, createdCount = 0;
   const matches = (row, filters) => filters.every(([field, operator, value]) =>
     operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) :
@@ -129,6 +134,21 @@ async function withFixture(run, config = {}) {
       if (controls.assignmentPost === "lost_confirmed") throw new Error("Synthetic lost assignment response");
       return json(200, { message: [row] });
     }
+    if (method === "POST" && url.pathname === "/api/resource/Timesheet") {
+      assert.equal(body.docstatus, 0); assert.equal(body.company, COMPANY);
+      assert.ok(body.time_logs.every(row => row.is_billable === 0 && row.billable_hours === 0));
+      const doc = { ...body, name: "TIMESHEET-FIXTURE-" + (timesheets.length + 1), total_billable_hours: 0 };
+      timesheets.push(doc);
+      if (controls.timesheetMode === "lost") throw new Error("Synthetic lost native time response");
+      return json(200, { data: doc });
+    }
+    if (method === "POST" && url.pathname === "/api/method/frappe.desk.form.assign_to.remove") {
+      assert.equal(body.doctype, "Task");
+      const matching = todos.filter(row => row.reference_type === "Task" && row.reference_name === body.name &&
+        row.allocated_to === body.assign_to && row.status === "Open");
+      matching.forEach(row => { row.status = "Cancelled"; });
+      return json(200, { message: [] });
+    }
     const resource = url.pathname.match(/^\/api\/resource\/([^/]+)(?:\/(.+))?$/);
     if (resource && method === "GET") {
       const type = decodeURIComponent(resource[1]), id = resource[2] ? decodeURIComponent(resource[2]) : null;
@@ -139,7 +159,10 @@ async function withFixture(run, config = {}) {
         if (event.serviceTokenDenied) return json(403, { message: "Synthetic built-in User token restriction" });
       }
       const rows = type === "User" ? Object.values(users) : type === "Company" ? companies :
-        type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files : null;
+        type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files :
+        type === "Employee" ? employees : type === "Activity Type" ? activities : type === "Timesheet" ? timesheets :
+        type === "Timesheet Detail" ? timesheets.flatMap(doc => doc.time_logs.map((row, index) => ({ ...row,
+          name: doc.name + "-" + index, parent: doc.name, parenttype: "Timesheet" }))) : null;
       if (rows) {
         if (id) {
           const row = rows.find(value => value.name === id);
@@ -156,8 +179,15 @@ async function withFixture(run, config = {}) {
         timerEvents.push(structuredClone(input));
         return config.timer(input, { users, tasks, todos, timerEvents });
       }, ...config.timerFlags } : null;
-    const serviceOptions = { rootDir: directory, internalTaskTimer: timer };
+    const serviceOptions = { rootDir: directory, internalTaskTimer: timer, assignmentWritesEnabled: config.assignment === true };
     if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
+    if (config.nativeTimer) {
+      timerStore = new TimeSessionStore(join(directory, "authoritative-timer-fixture.sqlite"), { now: () => timeMs });
+      serviceOptions.timerFactory = ({ erpSite, providers }) => createSupportDevPulseTimer({ erpSite,
+        store: timerStore, ledgerId: "isolated-synthetic-ledger", writerId: "synthetic-only", writerConfigured: true,
+        providers: { ...providers, assertWriter: async () => ({ verified: true, erpSite, ledgerId: "isolated-synthetic-ledger",
+          writerId: "synthetic-only", exclusive: true, previousWriterFenced: true }) } });
+    }
     service = createErpSupportService(serviceOptions);
     inspectDb = new DatabaseSync(dbPath);
     workItems = createWorkItemRegistry({ db: inspectDb, erpSite: SITE });
@@ -207,10 +237,11 @@ async function withFixture(run, config = {}) {
       event.path === "/api/method/frappe.desk.form.assign_to.add");
     await run({ service, login, route, payload, taskWrites, assignmentWrites, events, timerEvents,
       controls, users, projects, tasks, todos, files, app, otherApp, applications, workItems,
-      inspectDb, manifest, enrollmentPath, pendingAssignments });
+      inspectDb, manifest, enrollmentPath, pendingAssignments, timesheets, employees, timerStore, advance: seconds => { timeMs += seconds * 1000; } });
   } finally {
     service?.close();
     inspectDb?.close();
+    timerStore?.db.close();
     globalThis.fetch = oldFetch;
     for (const [key, value] of Object.entries(oldEnv)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -740,3 +771,174 @@ test("built-in Administrator self-selection reuses only its own verified ERP ses
   }, { builtin: true });
 });
 
+
+
+test("W07 unified route denies Client/ordinary Assignee before reading assignment body", async () => {
+  await withFixture(async f => {
+    for (const principal of [CLIENT, STAFF]) {
+      const { request } = await f.login(principal);
+      for (const method of ["GET", "POST"]) {
+        const response = await f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request,
+          { method, body: { assignee: OTHER } });
+        assert.equal(response.status, 403);
+      }
+    }
+    assert.equal(f.assignmentWrites().length, 0);
+  }, { assignment: true });
+});
+
+test("W07 Admin assigns existing Task once; exact native readback precedes verified result and one event", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    const body = { requestId: "assignment-integration-first", action: "ASSIGN", assignee: STAFF, expectedVersion: state.version };
+    const first = await f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request, { method: "POST", body });
+    assert.equal(first.status, 200);
+    assert.equal(first.value.verified, true);
+    assert.equal(first.value.state, "VERIFIED");
+    assert.ok(f.todos.some(row => row.name === first.value.nativeToDoId && row.reference_name === CLIENT_TASK &&
+      row.allocated_to === STAFF && row.status === "Open"));
+    const repeated = await f.service.assignTask(request, CLIENT_TASK, { ...body, requestId: "assignment-integration-repeat" });
+    assert.equal(repeated.eventId, first.value.eventId);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 1);
+    assert.ok((await f.service.myTasks((await f.login(STAFF)).request)).tasks.some(row => row.id === CLIENT_TASK));
+  }, { assignment: true });
+});
+
+test("W07 explicit reassign closes only prior native assignee, keeps Task and requires fresh version/reason", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const initial = await f.service.getAssignmentState(request, OWN_TASK);
+    await assert.rejects(f.service.assignTask(request, OWN_TASK, { requestId: "assignment-different-without-reassign",
+      action: "ASSIGN", assignee: OTHER, expectedVersion: initial.version }), error => error.status === 409);
+    await assert.rejects(f.service.assignTask(request, OWN_TASK, { requestId: "assignment-reassign-without-reason",
+      action: "REASSIGN", assignee: OTHER, expectedVersion: initial.version }), error => error.status === 422);
+    const result = await f.service.assignTask(request, OWN_TASK, { requestId: "assignment-explicit-reassign-001",
+      action: "REASSIGN", assignee: OTHER, expectedVersion: initial.version, reason: "Approved DEV ownership handoff" });
+    assert.equal(result.verified, true);
+    assert.equal(f.todos.find(row => row.name === "TODO-TASK-STAFF").status, "Cancelled");
+    assert.equal(f.todos.filter(row => row.reference_name === OWN_TASK && row.status === "Open").length, 1);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.events.filter(event => event.method === "POST" && event.path.includes("Timesheet")).length, 0);
+    assert.equal(f.inspectDb.prepare("SELECT previous_assignee FROM support_assignment_events").get().previous_assignee, STAFF);
+  }, { assignment: true });
+});
+
+test("W07 lost assignment reply stays pending until exact readback; receipt reconciliation never posts twice", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    f.controls.assignmentPost = "lost_late";
+    const body = { requestId: "assignment-lost-native-response", action: "ASSIGN", assignee: STAFF, expectedVersion: state.version };
+    const pending = await f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request, { method: "POST", body });
+    assert.equal(pending.status, 503); assert.equal(pending.value.assignment.state, "PENDING");
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 0);
+    f.todos.push(...f.pendingAssignments.splice(0));
+    const verified = await f.service.getAssignmentRequest(request, body.requestId);
+    assert.equal(verified.verified, true); assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 1);
+  }, { assignment: true });
+});
+
+test("W07 concurrent different-target commands have one winner and no duplicate native assignment", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    const outcomes = await Promise.allSettled([STAFF, OTHER].map((assignee, index) =>
+      f.service.assignTask(request, CLIENT_TASK, { requestId: "assignment-concurrent-request-" + index,
+        action: "ASSIGN", assignee, expectedVersion: state.version })));
+    assert.equal(outcomes.filter(row => row.status === "fulfilled").length, 1);
+    assert.equal(outcomes.filter(row => row.status === "rejected").length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.taskWrites().length, 0);
+  }, { assignment: true });
+});
+
+test("W07 unconfigured native writes fail closed before storing a command", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    await assert.rejects(f.service.assignTask(request, CLIENT_TASK, { requestId: "assignment-unconfigured-writer",
+      action: "ASSIGN", assignee: STAFF, expectedVersion: state.version }), error => error.status === 503);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_commands").get().n, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+  });
+});
+
+
+test("W10 service assigned Task to Start/Pause/Resume/Stop verifies exact Draft non-billable native time", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const before = await f.service.getTimeState(request);
+    assert.equal(before.available, true); assert.equal(before.erpUser, STAFF);
+    assert.ok(before.catalog.tasks.find(task => task.id === OWN_TASK).canStart);
+    const started = await f.route("/api/support/time", request, { method: "POST", body: {
+      requestId: "native-time-integration-start", taskId: OWN_TASK, applicationId: f.app.id,
+      activity: "Development", description: "Verify isolated time adapter" } });
+    assert.equal(started.status, 200); assert.equal(started.value.status, "running");
+    f.advance(61);
+    await f.service.timeAction(request, started.value.id, "pause", {});
+    f.advance(300);
+    await f.service.timeAction(request, started.value.id, "resume", {});
+    f.advance(59);
+    const stopped = await f.service.timeAction(request, started.value.id, "stop", {});
+    assert.equal(stopped.status, "completed"); assert.equal(stopped.saveState, "VERIFIED");
+    assert.equal(stopped.elapsedSeconds, 120); assert.equal(stopped.verified, true);
+    assert.equal(f.timesheets.length, 1); assert.equal(f.timesheets[0].docstatus, 0);
+    assert.equal(f.timesheets[0].employee, f.employees.find(row => row.user_id === STAFF).name);
+    assert.ok(f.timesheets[0].time_logs.every(row => row.is_billable === 0 && row.task === OWN_TASK));
+    assert.ok(Math.abs(f.timesheets[0].time_logs.reduce((total, row) => total + row.hours * 3600, 0) - 120) < 0.001);
+    assert.equal((await f.service.timeAction(request, started.value.id, "stop", {})).timesheet, stopped.timesheet);
+    assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true });
+});
+
+test("W10 native lost response reconciles by exact marker without another POST", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const started = await f.service.startTime(request, { requestId: "native-time-lost-response-start", taskId: OWN_TASK,
+      applicationId: f.app.id, activity: "Development", description: "Lost native reply fixture" });
+    f.advance(60); f.controls.timesheetMode = "lost";
+    const pending = await f.service.timeAction(request, started.id, "stop", {});
+    assert.equal(pending.status, "needs_review"); assert.equal(pending.verified, false);
+    assert.equal(pending.elapsedSeconds, 60); assert.equal(f.timesheets.length, 1);
+    const done = await f.service.timeAction(request, started.id, "reconcile", {});
+    assert.equal(done.saveState, "VERIFIED"); assert.equal(done.verified, true);
+    assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true });
+});
+
+test("W10 rejects Client, unassigned user, missing Employee and native Pending Review", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT), staff = await f.login(STAFF), other = await f.login(OTHER);
+    assert.equal((await f.route("/api/support/time", client.request)).status, 403);
+    const input = { requestId: "timer-denial-integration-fixture", taskId: OWN_TASK, applicationId: f.app.id,
+      activity: "Development", description: "Denied timer fixture" };
+    await assert.rejects(f.service.startTime(other.request, input), error => [403,404].includes(error.status));
+    f.employees.find(row => row.user_id === STAFF).status = "Inactive";
+    await assert.rejects(f.service.startTime(staff.request, input), error => error.status === 422);
+    f.employees.find(row => row.user_id === STAFF).status = "Active";
+    f.tasks.find(row => row.name === OWN_TASK).status = "Pending Review";
+    await assert.rejects(f.service.startTime(staff.request, input), error => error.status === 409);
+    assert.equal(f.timesheets.length, 0);
+    assert.equal(f.timerStore.actives(STAFF).length, 0);
+  }, { nativeTimer: true });
+});
+
+test("W07 reassign retains old elapsed timer and W10 saves it without reassigning old user", async () => {
+  await withFixture(async f => {
+    const admin = await f.login(ADMIN), staff = await f.login(STAFF);
+    const started = await f.service.startTime(staff.request, { requestId: "timer-reassign-history-preserved", taskId: OWN_TASK,
+      applicationId: f.app.id, activity: "Development", description: "Elapsed before reassignment" });
+    f.advance(60);
+    const state = await f.service.getAssignmentState(admin.request, OWN_TASK);
+    await f.service.assignTask(admin.request, OWN_TASK, { requestId: "assignment-with-running-time", action: "REASSIGN",
+      assignee: OTHER, expectedVersion: state.version, reason: "Recorded handoff preserves previous elapsed time" });
+    const done = await f.service.timeAction(staff.request, started.id, "stop", {});
+    assert.equal(done.saveState, "VERIFIED"); assert.equal(done.elapsedSeconds, 60);
+    assert.equal(f.todos.filter(row => row.reference_name === OWN_TASK && row.allocated_to === STAFF && row.status === "Open").length, 0);
+    assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true, assignment: true });
+});

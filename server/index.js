@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
+import { configuredDevPulseFactory } from "./support-devpulse-config.js";
 import { createSupportV2Routes } from "./support-v2-routes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -46,7 +47,7 @@ const loadEnvironment = () => {
 
 loadEnvironment();
 
-const erpSupport = createErpSupportService({ rootDir });
+const erpSupport = createErpSupportService({ rootDir, timerFactory: configuredDevPulseFactory() });
 const port = Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");

@@ -19,14 +19,16 @@ export function supportWorkspaceAccess(response) {
   const inconsistentAdmin = isStaff && (roles.has("Admin") !== capabilities.has("admin:manage"));
   const kind = isClient ? "Client" : isStaff && !inconsistentAdmin ? (isAdmin ? "Admin" : "Assignee") : "Denied";
   const canCreateInternalTask = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:task:create");
-  const currentStaffTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
-  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", ...currentStaffTabs] :
+  const canRecordTime = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:time:record");
+  const createTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
+  const currentStaffTabs = canRecordTime ? [...createTabs, "time"] : createTabs;
+  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "assignments", ...currentStaffTabs] :
     kind === "Assignee" ? currentStaffTabs : [];
   return Object.freeze({
     kind, isClient: kind === "Client", isStaff: kind === "Admin" || kind === "Assignee",
     isAdmin: kind === "Admin",
     canCreateClientTask: kind === "Client" && capabilities.has("client:task:create"),
-    canCreateInternalTask,
+    canCreateInternalTask, canRecordTime,
     defaultTab: kind === "Assignee" ? "my-tasks" : "dashboard",
     tabs: Object.freeze([...tabs]),
   });

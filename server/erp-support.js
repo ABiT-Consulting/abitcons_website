@@ -10,6 +10,7 @@ import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-app
 import { createSupportAssignmentCatalog } from "./support-assignment-catalog.js";
 import { createInternalTaskWorkflow } from "./support-internal-create.js";
 import { createClientIntakeWorkflow } from "./support-client-intake.js";
+import { createAssignmentWorkflow } from "./support-assignment-workflow.js";
 import { createTicketNotificationOutbox } from "./support-ticket-outbox.js";
 
 const trim = (value) => String(value ?? "").trim();
@@ -36,7 +37,8 @@ const readJson = async (response) => {
 
 export function createErpSupportService({ rootDir, internalTaskTimer = null,
   internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1",
-  clientIntakeAdapter = null, ticketNotifications = null }) {
+  clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
+  assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1" }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -175,6 +177,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     return response.data;
   };
+  let assignmentWorkflow = null;
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
     getWorkItem: id => workItems.get(id), getPrimary: id => applications.getPrimary(id),
     getApplication: id => applications.getApplication(id), maxPages: 40,
@@ -193,7 +196,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       ).get(erpSite, localTicket, task.id)?.approval_state : null;
       // A native Open Task / auto-assignment does not approve a new Client
       // intake. W07 owns the reviewed approval transition; unknown is blocked.
-      const approvalBlocked = Boolean(localTicket && approval !== "APPROVED");
+      const approvalBlocked = Boolean((localTicket && approval !== "APPROVED") || assignmentWorkflow?.isTaskPending(task.id));
       return { ...task, approvalState: approval || null,
         canStart: available && task.canStart && !approvalBlocked,
         unavailableReason: approvalBlocked ? "Client ticket approval is pending or unverified."
@@ -731,7 +734,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     return { success: failures.length === 0, notified: notifications.length, failed: failures.length, recipients: notifications };
   };
-  // Assignment source of truth is the ERPNext Task _assign user list.
+  // Legacy display labels only; native Open ToDo readback grants assignment.
   const parseTaskAssignees = (raw) => {
     try {
       const list = typeof raw === "string" ? JSON.parse(raw || "[]") : raw;
@@ -1310,6 +1313,134 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return rows.some(row => row.reference_type === "Task" && row.reference_name === taskId &&
       row.allocated_to === assignee && row.status === "Open");
   };
+
+  const authorizeTime = async request => {
+    const current = await requireSession(request);
+    requireCapability(current, "staff:time:record");
+    return current;
+  };
+  const timeIdentity = async scope => {
+    if (scope.erpSite !== erpSite || !scope.request) throw applicationError("Timer identity is unavailable.", 403);
+    const current = await authorizeTime(scope.request);
+    if (current.erpUser !== scope.erpUser) throw applicationError("Timer identity changed.", 403);
+    return current;
+  };
+  const validateTime = async (scope, options) => {
+    const current = await timeIdentity(scope);
+    const base = { verified: true, erpSite, erpUser: current.erpUser };
+    if (!["start", "resume", "save"].includes(options.stage)) return base;
+    const taskId = options.taskId || options.binding?.task_id;
+    const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(exactIdentifier(taskId, "ERP Task ID")))).data;
+    if (!task || task.name !== taskId) throw applicationError("The timed Task could not be verified.", 503);
+    const project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(task.project))).data;
+    if (!project || project.name !== task.project || !project.company) throw applicationError("The timed Project and Company could not be verified.", 503);
+    const employees = await strictOptionRows("Employee", ["name", "user_id", "company", "status"],
+      [["user_id", "=", current.erpUser], ["company", "=", project.company], ["status", "=", "Active"]]);
+    const mapped = employees.filter(row => row.user_id === current.erpUser && row.company === project.company && row.status === "Active");
+    if (mapped.length !== 1) throw applicationError("Exactly one active Employee linked to this ERP user and Company is required.", 422);
+    if (options.stage === "save") {
+      const b = options.binding;
+      if (!b || b.erp_user !== current.erpUser || b.erp_site !== erpSite || b.task_id !== task.name ||
+          b.project_id !== task.project || b.company !== project.company || b.employee !== mapped[0].name) {
+        throw applicationError("Frozen timer attribution requires reconciliation; elapsed time was retained.", 409);
+      }
+      await timeIdentity(scope);
+      return { ...base, projectId: task.project, company: project.company, employee: mapped[0] };
+    }
+    if (project.is_active !== "Yes" || /^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || "") ||
+        /^(completed|closed|cancelled|canceled|hold|on hold|on-hold|pending review)$/i.test(task.status || "")) {
+      throw applicationError("This Task or Project is not eligible to start time.", 409);
+    }
+    const workItem = workItems.get(taskId);
+    const ticketId = workItem?.origin === "CLIENT_TICKET" && workItem.originatingSupportTicket;
+    const ticket = ticketId ? db.prepare("SELECT approval_state FROM support_client_tickets WHERE erp_site=? AND ticket_id=? AND erp_task_id=?")
+      .get(erpSite, ticketId, taskId) : null;
+    if ((ticketId && ticket?.approval_state !== "APPROVED") || assignmentWorkflow?.isTaskPending(taskId)) {
+      throw applicationError("Approval or reassignment is pending; this Task cannot start time.", 409);
+    }
+    const rows = await strictOptionRows("ToDo", ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", taskId], ["allocated_to", "=", current.erpUser], ["status", "=", "Open"]]);
+    const own = rows.filter(row => row.reference_type === "Task" && row.reference_name === taskId && row.allocated_to === current.erpUser && row.status === "Open");
+    if (own.length !== 1) throw applicationError("Exactly one current native assignment is required to start this Task.", 403);
+    const primary = applications.getPrimary(taskId);
+    const app = primary ? applications.getApplication(primary.applicationId) : null;
+    if (!app || app.isSystem || app.state !== "ACTIVE" || app.company !== project.company ||
+        !app.projectIds.includes(task.project) || app.id !== options.applicationId || task.project !== options.projectId) {
+      throw applicationError("An active primary application matching this Task's Company and Project is required.", 409);
+    }
+    await timeIdentity(scope);
+    return { ...base, taskId, projectId: task.project, company: project.company, approved: true,
+      taskStatus: task.status, assignment: own[0], employee: mapped[0],
+      application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision } };
+  };
+  if (typeof timerFactory === "function" && !internalTaskTimer) {
+    internalTaskTimer = timerFactory({ erpSite, providers: {
+      validate: validateTime,
+      listActivities: async scope => {
+        await timeIdentity(scope);
+        const activities = await strictOptionRows("Activity Type", ["name"], []);
+        await timeIdentity(scope);
+        return { complete: true, activities: activities.map(row => ({ name: row.name })) };
+      },
+      createTimesheet: async (scope, body) => {
+        await timeIdentity(scope);
+        if (body.docstatus !== 0 || body.doctype !== "Timesheet" || !Array.isArray(body.time_logs) ||
+            body.time_logs.some(row => row.is_billable !== 0 || row.billable_hours !== 0)) {
+          throw applicationError("Only Draft non-billable time may be written.", 422);
+        }
+        return (await erpRequest("POST", "/api/resource/Timesheet", body)).data;
+      },
+      readTimesheet: async (scope, id) => {
+        await timeIdentity(scope);
+        const doc = (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(exactIdentifier(id, "Timesheet ID")))).data;
+        await timeIdentity(scope);
+        return doc;
+      },
+      resolveSaveIntent: async (scope, intent) => {
+        await timeIdentity(scope);
+        // Exact deterministic marker, complete pages, then strict full document
+        // readback in the existing writer. No create retry on an empty result.
+        const rows = await strictOptionRows("Timesheet Detail", ["name", "parent", "parenttype", "description"],
+          [["description", "like", "%" + intent.correlation + "%"], ["parenttype", "=", "Timesheet"]]);
+        const ids = [...new Set(rows.filter(row => row.parenttype === "Timesheet" &&
+          typeof row.description === "string" && row.description.split("\n").includes(intent.correlation)).map(row => row.parent))];
+        await timeIdentity(scope);
+        return { complete: true, matches: ids.map(name => ({ name })) };
+      },
+    } });
+  }
+  const timeContext = async request => {
+    const current = await authorizeTime(request);
+    return { erpSite, erpUser: current.erpUser, request };
+  };
+  const getTimeState = async request => {
+    const ctx = await timeContext(request);
+    const current = await authorizeTime(request);
+    const catalog = await personalCatalog(current);
+    if (!timerAvailable()) return { ...identityPayload(current), available: false, complete: false,
+      active: [], history: [], activities: [], catalog, unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" };
+    const state = await internalTaskTimer.status(ctx);
+    const activities = await internalTaskTimer.listActivities(ctx);
+    const fresh = await authorizeTime(request);
+    if (fresh.erpUser !== current.erpUser) throw applicationError("Timer identity changed.", 403);
+    return { ...identityPayload(fresh), ...state, activities: activities.activities, catalog };
+  };
+  const startTime = async (request, rawBody) => {
+    const ctx = await timeContext(request);
+    const body = applicationBody(rawBody, ["requestId", "taskId", "applicationId", "activity", "description"]);
+    if (!timerAvailable()) throw applicationError("The authoritative timer writer is not configured.", 503);
+    const task = await getAccessibleTask(await authorizeTime(request), exactIdentifier(body.taskId, "ERP Task ID"));
+    return internalTaskTimer.start({ ...ctx, ...body, projectId: task.project, idempotencyKey: body.requestId });
+  };
+  const timeAction = async (request, id, action, rawBody = {}) => {
+    const ctx = await timeContext(request);
+    applicationBody(rawBody, []);
+    if (!timerAvailable() || !["pause", "resume", "stop", "reconcile"].includes(action)) {
+      throw applicationError("This timer action is unavailable.", 503);
+    }
+    return internalTaskTimer[action](ctx, exactIdentifier(id, "timer ID"));
+  };
+
   const ensureInternalAssignment = async (ctx, { taskId, payload, requestId, company, verifyOnly = false }) => {
     const current = await internalIdentity(ctx);
     if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
@@ -1392,7 +1523,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       return internalTaskTimer.start({ erpSite, erpUser: current.erpUser,
         requestId: value.requestId, idempotencyKey: value.idempotencyKey, taskId: value.taskId,
         projectId: value.payload.projectId, applicationId: value.payload.applicationId,
-        company: value.company, description: value.payload.details || value.payload.subject });
+        company: value.company, description: value.payload.subject, request: ctx.request });
     } } : {}),
     // W01 found no native correlation field. Lost create stays UNCERTAIN.
   } });
@@ -1579,6 +1710,98 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const processTicketNotifications = options => ticketOutbox.processPending(options);
   const recordTicketNotificationReceipt = (deliveryId, proof) => ticketOutbox.recordReceipt(deliveryId, proof);
 
+
+  // All channels enter the same durable command; the browser never supplies an
+  // actor, authority flag, native ToDo proof, or notification success.
+  const authorizeAssignment = currentApplicationAdmin;
+  const assignmentContext = async request => {
+    const actor = await authorizeAssignment(request);
+    return { erpUser: actor.erpUser, erpSite, request };
+  };
+  const assignmentActor = async ctx => {
+    if (ctx.erpSite !== erpSite || !ctx.request) throw applicationError("Assignment identity is unavailable.", 403);
+    const actor = await authorizeAssignment(ctx.request);
+    if (actor.erpUser !== ctx.erpUser) throw applicationError("Assignment identity changed.", 403);
+    return actor;
+  };
+  const authorizeAssignmentScope = async (ctx, scope) => {
+    const actor = await assignmentActor(ctx);
+    const taskId = exactIdentifier(scope.taskId, "ERP Task ID");
+    const task = await getAccessibleTask(actor, taskId);
+    if (/^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(task.status || "")) {
+      throw applicationError("This Task cannot be assigned in its current state.", 409);
+    }
+    const project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(task.project))).data;
+    if (!project || project.name !== task.project || !project.company || project.is_active !== "Yes" ||
+        /^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || "")) {
+      throw applicationError("The Task's active ERP Project and Company could not be verified.", 409);
+    }
+    if (scope.assignee) await verifiedApplicationOwner(scope.assignee, ctx.request);
+    const fresh = await assignmentActor(ctx);
+    return { verified: true, erpUser: fresh.erpUser, isAdmin: true,
+      assignee: scope.assignee || null, eligible: true };
+  };
+  const readNativeAssignments = async (ctx, scope) => {
+    await authorizeAssignmentScope(ctx, scope);
+    const assignments = await strictOptionRows("ToDo",
+      ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", scope.taskId], ["status", "=", "Open"]]);
+    return { verified: true, complete: true, erpSite, taskId: scope.taskId, assignments };
+  };
+  const unchangedNativeAssignments = async (ctx, scope) => {
+    const fresh = await readNativeAssignments(ctx, scope);
+    const signature = rows => JSON.stringify(rows.map(row => [row.name, row.reference_type,
+      row.reference_name, row.allocated_to, row.status]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    if (!Array.isArray(scope.expectedNativeAssignments) ||
+        signature(fresh.assignments) !== signature(scope.expectedNativeAssignments)) {
+      throw applicationError("Native assignment changed before dispatch; reconcile this command.", 409);
+    }
+  };
+  assignmentWorkflow = createAssignmentWorkflow({ db, erpSite, providers: {
+    authorize: authorizeAssignmentScope, readAssignments: readNativeAssignments,
+    addAssignment: async (ctx, scope) => {
+      if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+      await unchangedNativeAssignments(ctx, scope);
+      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", { args: {
+        doctype: "Task", name: scope.taskId, assign_to: [scope.assignee], notify: 0,
+        description: "Support verified assignment" } });
+    },
+    removeAssignment: async (ctx, scope) => {
+      if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+      await unchangedNativeAssignments(ctx, scope);
+      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.remove", {
+        doctype: "Task", name: scope.taskId, assign_to: scope.previousAssignee });
+    },
+  } });
+  const getAssignmentState = async (request, taskId) =>
+    assignmentWorkflow.status(await assignmentContext(request), exactIdentifier(taskId, "ERP Task ID"));
+  const getAssignmentRequest = async (request, requestId) =>
+    assignmentWorkflow.commandStatus(await assignmentContext(request), requestId);
+  const assignTask = async (request, taskId, rawBody) => {
+    const ctx = await assignmentContext(request);
+    if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+    const body = applicationBody(rawBody, ["requestId", "assignee", "action", "expectedVersion", "reason"]);
+    const result = await assignmentWorkflow.execute(ctx, { ...body,
+      taskId: exactIdentifier(taskId, "ERP Task ID"), channel: "PORTAL" });
+    if (result?.verified === true && result.state === "VERIFIED") assignmentCatalog.invalidate();
+    return result;
+  };
+  const getAssignmentOptions = async request => {
+    const actor = await authorizeAssignment(request);
+    const assignees = await applicationOwners(request);
+    const rows = db.prepare("SELECT ticket_id,erp_task_id,approval_state FROM support_client_tickets WHERE erp_site=? ORDER BY created_ms,ticket_id").all(erpSite);
+    const tasks = [];
+    for (const row of rows) {
+      const task = await getAccessibleTask(actor, row.erp_task_id);
+      tasks.push({ id: task.name, title: task.subject || task.name, projectId: task.project,
+        status: task.status, ticketId: row.ticket_id, approvalState: row.approval_state });
+    }
+    const current = await authorizeAssignment(request);
+    if (current.erpUser !== actor.erpUser) throw applicationError("Support identity changed.", 403);
+    return { ...identityPayload(current), tasks, assignees, complete: true,
+      writesAvailable: assignmentWritesEnabled === true };
+  };
+
   return {
     enabled: true,
     login,
@@ -1591,7 +1814,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     myTasks, getTask, taskList, exportTasks, getTaskAttachments, downloadAttachment,
     listApplications, createApplication, updateApplication, getTaskApplication, updateTaskApplication,
     getInternalTaskOptions, createInternalTask, getInternalTaskRequest, retryInternalTask,
-    close: () => db.close(),
+    authorizeAssignment, getAssignmentOptions, getAssignmentState, getAssignmentRequest, assignTask,
+    authorizeTime, getTimeState, startTime, timeAction,
+    close: () => { internalTaskTimer?.close?.(); db.close(); },
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",
     recoveryMessage: "Reset your ERPNext password on the official ERPNext page. Use the email address on your ERPNext User record, then return here to sign in.",

@@ -1,0 +1,373 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createSupportOperationsController, renderSupportAssignments, renderSupportTime,
+} from "../src/support-operations-ui.js";
+
+const SITE = "https://erp.fixture.test";
+const USER = "admin@example.test";
+const TASK = "TASK-OPERATIONS-1";
+const TARGET = "worker@example.test";
+const VERSION = "a".repeat(64);
+const staff = { accountKind: "Staff", roles: ["Assignee"], erpUser: TARGET, erpSite: SITE,
+  capabilities: ["staff:tasks:read", "staff:task:create", "staff:time:record"] };
+const admin = { ...staff, erpUser: USER, roles: ["Assignee", "Admin"],
+  capabilities: [...staff.capabilities, "admin:manage"] };
+const client = { accountKind: "Client", roles: ["Client"], erpUser: "client@example.test", erpSite: SITE,
+  capabilities: ["client:portal", "client:task:create"] };
+const identityFor = identity => ({ erpUser: identity.erpUser, erpSite: identity.erpSite });
+const options = (identity = admin) => ({
+  ...identityFor(identity), complete: true, writesAvailable: true,
+  tasks: [{ id: TASK, title: "Existing Support ticket", approvalState: "PENDING_REVIEW" }],
+  assignees: [{ erpUser: TARGET, fullName: "Eligible Worker" }, { erpUser: USER, fullName: "Admin personal work" }],
+});
+const assignment = () => ({
+  taskId: TASK, version: VERSION, state: "READY", approved: false, assignee: null, nativeAssignments: [],
+});
+const time = (identity = admin) => ({
+  ...identityFor(identity), available: true, active: [], history: [],
+  activities: [{ name: "Development" }],
+  catalog: { ...identityFor(identity), status: "complete", freshness: "fresh", readOnly: false, tasks: [
+    { id: TASK, title: "Approved assigned task", canStart: true, application: { id: "APP-1" } },
+    { id: "TASK-PENDING", title: "Pending approval task", canStart: false, application: { id: "APP-1" } },
+  ] },
+});
+const started = (identity = admin) => ({
+  ...identityFor(identity), id: "SESSION-1", taskId: TASK, status: "running", elapsedSeconds: 0, saveState: "NOT_REQUESTED",
+});
+const verifiedAssignment = (requestId, patch = {}) => ({
+  requestId, taskId: TASK, assignee: TARGET, state: "VERIFIED", verified: true,
+  nativeToDoId: "TODO-1", eventId: "assignment:event-1", version: "b".repeat(64), ...patch,
+});
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+function fixture({ identity = admin, handle, onAccessLost } = {}) {
+  const calls = [], changes = [], verified = [];
+  let counter = 0;
+  const state = { options: options(identity), assignment: assignment(), time: time(identity) };
+  const controller = createSupportOperationsController({
+    randomId: () => "operations-request-" + (++counter),
+    onChange: value => changes.push(value), onVerified: value => verified.push(value), onAccessLost,
+    request: async (path, args = {}) => {
+      calls.push({ path, ...args });
+      if (handle) {
+        const result = await handle(path, args, state);
+        if (result !== undefined) return result;
+      }
+      if (path === "/api/support/admin/assignment-options") return structuredClone(state.options);
+      if (path === "/api/support/tasks/" + TASK + "/assignment" && !args.method) return structuredClone(state.assignment);
+      if (path === "/api/support/time" && !args.method) return structuredClone(state.time);
+      if (path.endsWith("/assignment") && args.method === "POST") return verifiedAssignment(args.payload.requestId);
+      if (path === "/api/support/time" && args.method === "POST") return started(identity);
+      throw new Error("Unexpected fixture request " + path);
+    },
+  });
+  controller.setIdentity(identity, "session-one");
+  return { controller, state, calls, changes, verified };
+}
+async function assignmentReady(extra = {}) {
+  const f = fixture(extra);
+  await f.controller.loadAssignments();
+  await f.controller.selectTask(TASK);
+  return f;
+}
+async function timeReady(extra = {}) {
+  const f = fixture(extra);
+  await f.controller.loadTime();
+  return f;
+}
+const startInput = () => ({ taskId: TASK, activity: "Development", description: "Authorized work" });
+
+test("Client and inconsistent identities cannot render or call staff operations", async () => {
+  const f = fixture();
+  for (const identity of [client, { ...client, isSupportAdmin: true }, null,
+    { ...admin, roles: ["Admin"] }, { ...staff, capabilities: ["staff:tasks:read", "admin:manage"] }]) {
+    assert.equal(f.controller.setIdentity(identity, "session-one"), false);
+    assert.equal(renderSupportAssignments(f.controller.getState()), "");
+    assert.equal(renderSupportTime(f.controller.getState()), "");
+    await assert.rejects(f.controller.loadTime(), /Sign in/);
+    await assert.rejects(f.controller.loadAssignments(), /Sign in/);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.controller.setIdentity(admin, ""), false);
+});
+
+test("Admin inherits the staff timer while ordinary Assignee has no approval controls", async () => {
+  const ordinary = fixture({ identity: staff });
+  assert.equal(ordinary.controller.getState().authorized, true);
+  assert.equal(ordinary.controller.getState().admin, false);
+  assert.equal(renderSupportAssignments(ordinary.controller.getState()), "");
+  await assert.rejects(ordinary.controller.loadAssignments(), /Admin permission/);
+  await ordinary.controller.loadTime();
+  assert.match(renderSupportTime(ordinary.controller.getState()), /My Time/);
+  const f = await assignmentReady();
+  await f.controller.loadTime();
+  assert.match(renderSupportAssignments(f.controller.getState()), /Approve and Assign/);
+  assert.match(renderSupportTime(f.controller.getState()), /My Time/);
+});
+
+test("assignment workspace rejects another canonical account, site or incomplete native catalog", async () => {
+  for (const patch of [{ erpUser: "other@example.test" }, { erpSite: "https://other.fixture.test" },
+    { complete: false }, { assignees: null }]) {
+    const f = fixture();
+    Object.assign(f.state.options, patch);
+    assert.equal(await f.controller.loadAssignments(), null);
+    assert.equal(f.controller.getState().options, null);
+    assert.match(f.controller.getState().error, /could not be verified/);
+  }
+});
+
+test("an in-flight assignment workspace cannot cross account or session changes", async () => {
+  const pending = deferred();
+  const f = fixture({ handle: path => path.endsWith("assignment-options") ? pending.promise : undefined });
+  const first = f.controller.loadAssignments();
+  f.controller.setIdentity({ ...admin, erpUser: "other@example.test" }, "session-two");
+  pending.resolve(options(admin));
+  assert.equal(await first, null);
+  assert.equal(f.controller.getState().options, null);
+  assert.equal(f.controller.getState().error, "");
+  assert.equal(f.controller.getState().busy, false);
+});
+
+test("assignment success requires exact task, recipient, ToDo, event and command proof", async () => {
+  for (const patch of [
+    { verified: false }, { state: "PENDING" }, { taskId: "TASK-OTHER" }, { assignee: "other@example.test" },
+    { nativeToDoId: "" }, { eventId: "" }, { requestId: "unrelated-request" }, { version: "" },
+  ]) {
+    const f = await assignmentReady({ handle: (path, args) => path.endsWith("/assignment") && args.method
+      ? verifiedAssignment(args.payload.requestId, patch) : undefined });
+    assert.equal(await f.controller.assign({ assignee: TARGET }), null);
+    assert.equal(f.verified.length, 0);
+    assert.equal(f.controller.getState().assignmentCommand.state, "PENDING");
+    assert.doesNotMatch(f.controller.getState().notice, /Assignment verified/);
+  }
+});
+
+test("native writes remain unavailable until the environment exposes an authorized adapter", async () => {
+  const f = await assignmentReady();
+  f.state.options.writesAvailable = false;
+  await f.controller.loadAssignments();
+  const before = f.calls.length;
+  assert.equal(await f.controller.assign({ assignee: TARGET }), null);
+  assert.equal(f.calls.length, before);
+  assert.match(renderSupportAssignments(f.controller.getState()), /Native assignment is not enabled/);
+});
+
+test("pending native assignment preserves its request and reconciliation cannot resend the command", async () => {
+  let requestId, ready = false;
+  const f = await assignmentReady({ handle: (path, args) => {
+    if (path.endsWith("/assignment") && args.method === "POST") {
+      requestId = args.payload.requestId;
+      throw Object.assign(new Error("Pending exact native readback"), { status: 503,
+        assignment: { requestId, state: "PENDING", verified: false, taskId: TASK } });
+    }
+    if (path.includes("/assignment-requests/")) {
+      if (!ready) throw Object.assign(new Error("Still pending"), { status: 503 });
+      return verifiedAssignment(requestId);
+    }
+  } });
+  await f.controller.assign({ assignee: TARGET });
+  assert.equal(f.controller.getState().assignmentCommand.payload.requestId, requestId);
+  assert.match(renderSupportAssignments(f.controller.getState()), /Assignment pending verification/);
+  await f.controller.reconcileAssignment();
+  assert.equal(f.verified.length, 0);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  await f.controller.selectTask("TASK-DIFFERENT");
+  assert.match(f.controller.getState().error, /Reconcile the existing assignment/);
+  ready = true;
+  assert.equal((await f.controller.reconcileAssignment()).verified, true);
+  assert.equal(f.verified.length, 1);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  assert.equal(f.controller.getState().assignmentCommand.state, "VERIFIED");
+});
+
+test("stale version rejection clears only the unaccepted command and requires a fresh native read", async () => {
+  const f = await assignmentReady({ handle: (path, args) => {
+    if (path.endsWith("/assignment") && args.method) throw Object.assign(new Error("Refresh native version"), { status: 409 });
+  } });
+  await f.controller.assign({ assignee: TARGET });
+  assert.equal(f.controller.getState().assignmentCommand, null);
+  assert.equal(f.controller.getState().assignment, null);
+  assert.equal(f.verified.length, 0);
+  const before = f.calls.length;
+  await f.controller.assign({ assignee: TARGET });
+  assert.equal(f.calls.length, before);
+});
+
+test("unknown assignee and missing reassignment reason are rejected before a native command", async () => {
+  const f = await assignmentReady(), before = f.calls.length;
+  await f.controller.assign({ assignee: "unknown@example.test" });
+  assert.match(f.controller.getState().error, /eligible current Assignee/);
+  await f.controller.assign({ assignee: TARGET, action: "REASSIGN", reason: "" });
+  assert.match(f.controller.getState().error, /reason/);
+  assert.equal(f.calls.length, before);
+});
+
+test("a verified assignment arriving after a role change cannot produce a notice or callback", async () => {
+  const response = deferred();
+  let originalRequest;
+  const f = await assignmentReady({ handle: (path, args) => {
+    if (path.endsWith("/assignment") && args.method) {
+      originalRequest = args.payload.requestId;
+      return response.promise;
+    }
+  } });
+  const running = f.controller.assign({ assignee: TARGET });
+  f.controller.setIdentity(staff, "session-two");
+  response.resolve(verifiedAssignment(originalRequest));
+  assert.equal(await running, null);
+  assert.equal(f.verified.length, 0);
+  assert.equal(f.controller.getState().assignmentCommand, null);
+  assert.equal(f.controller.getState().notice, "");
+});
+
+test("only an approved task from the complete current catalog can start", async () => {
+  for (const patch of [
+    { available: false }, { catalog: { ...time().catalog, status: "incomplete" } },
+    { catalog: { ...time().catalog, readOnly: true } },
+  ]) {
+    const f = await timeReady();
+    Object.assign(f.state.time, patch);
+    await f.controller.loadTime();
+    const before = f.calls.length;
+    await f.controller.startTime(startInput());
+    assert.equal(f.calls.length, before);
+  }
+  const f = await timeReady(), before = f.calls.length;
+  await f.controller.startTime({ ...startInput(), taskId: "TASK-PENDING" });
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /approved, currently assigned/);
+  assert.doesNotMatch(renderSupportTime(f.controller.getState()), /value="TASK-PENDING"/);
+});
+
+test("uncertain Start retries keep one request ID and reject changed task or description", async () => {
+  let attempts = 0;
+  const f = await timeReady({ handle: (path, args) => {
+    if (path === "/api/support/time" && args.method === "POST" && ++attempts === 1) {
+      throw Object.assign(new Error("Native timer acknowledgement uncertain"), { status: 503 });
+    }
+  } });
+  assert.equal(await f.controller.startTime(startInput()), null);
+  const saved = f.controller.getState().startCommand;
+  assert.ok(saved.requestId);
+  const before = f.calls.length;
+  await f.controller.startTime({ ...startInput(), description: "Changed details" });
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /Reconcile the existing timer Start/);
+  const result = await f.controller.startTime(startInput());
+  assert.equal(result.status, "running");
+  const posts = f.calls.filter(row => row.path === "/api/support/time" && row.method === "POST");
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].payload.requestId, posts[1].payload.requestId);
+  assert.equal(f.controller.getState().startCommand, null);
+});
+
+test("Start rejects mismatched native identity, task or session state without discarding the request", async () => {
+  for (const patch of [
+    { erpUser: "other@example.test" }, { erpSite: "https://other.fixture.test" },
+    { taskId: "TASK-OTHER" }, { id: "" }, { status: "completed" },
+  ]) {
+    const f = await timeReady({ handle: (path, args) => path === "/api/support/time" && args.method
+      ? { ...started(), ...patch } : undefined });
+    assert.equal(await f.controller.startTime(startInput()), null);
+    assert.ok(f.controller.getState().startCommand);
+    assert.equal(f.controller.getState().time.active.length, 0);
+    assert.equal(f.verified.length, 0);
+  }
+});
+
+test("timer responses for an old session cannot populate another user's time", async () => {
+  const response = deferred();
+  const f = await timeReady({ handle: (path, args) => path === "/api/support/time" && args.method ? response.promise : undefined });
+  const running = f.controller.startTime(startInput());
+  f.controller.setIdentity(staff, "session-worker");
+  response.resolve(started(admin));
+  assert.equal(await running, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.controller.getState().notice, "");
+});
+
+test("Stop never claims ERP success without exact completed and verified save evidence", async () => {
+  for (const patch of [{ verified: false }, { saveState: "PENDING" }, { timesheet: "" }]) {
+    const f = await timeReady({ handle: path => path.endsWith("/stop")
+      ? { ...started(), status: "completed", verified: true, saveState: "VERIFIED", timesheet: "TS-1", ...patch } : undefined });
+    await f.controller.startTime(startInput());
+    assert.equal(await f.controller.timerAction("SESSION-1", "stop"), null);
+    assert.match(f.controller.getState().error, /ERP time has not been verified/);
+    assert.equal(f.verified.length, 0);
+    assert.equal(f.controller.getState().time.active[0].id, "SESSION-1");
+    assert.equal(f.controller.getState().time.history.length, 0);
+  }
+});
+
+test("verified Draft non-billable Stop moves the exact session into history once", async () => {
+  const result = { ...started(), status: "completed", elapsedSeconds: 123,
+    verified: true, saveState: "VERIFIED", timesheet: "TS-EXACT-1" };
+  const f = await timeReady({ handle: path => path.endsWith("/stop") ? result : undefined });
+  await f.controller.startTime(startInput());
+  assert.deepEqual(await f.controller.timerAction("SESSION-1", "stop"), result);
+  assert.equal(f.controller.getState().time.active.length, 0);
+  assert.equal(f.controller.getState().time.history.length, 1);
+  assert.equal(f.verified.length, 1);
+  assert.match(f.controller.getState().notice, /Draft non-billable ERP time verified: TS-EXACT-1/);
+});
+
+test("Needs Review retains elapsed evidence and presents pending ERP confirmation", async () => {
+  const f = await timeReady({ handle: path => path.endsWith("/stop")
+    ? { ...started(), status: "needs_review", elapsedSeconds: 321, saveState: "UNCERTAIN", verified: false } : undefined });
+  await f.controller.startTime(startInput());
+  await f.controller.timerAction("SESSION-1", "stop");
+  assert.equal(f.controller.getState().time.active[0].elapsedSeconds, 321);
+  assert.match(f.controller.getState().notice, /Native ERP confirmation is pending/);
+  assert.equal(f.verified.length, 0);
+  assert.match(renderSupportTime(f.controller.getState()), /Verify ERP result/);
+});
+
+test("wrong timer ID and unsupported actions cannot call or overwrite a known session", async () => {
+  const f = await timeReady();
+  await f.controller.startTime(startInput());
+  const before = f.calls.length;
+  await f.controller.timerAction("UNRELATED-SESSION", "stop");
+  await f.controller.timerAction("SESSION-1", "submit-and-bill");
+  assert.equal(f.calls.length, before);
+  assert.equal(f.controller.getState().time.active[0].id, "SESSION-1");
+});
+
+test("401 and 403 request failures invoke access-loss handling without verified success", async () => {
+  const failures = [];
+  for (const status of [401, 403]) {
+    const f = await assignmentReady({ onAccessLost: error => failures.push(error.status),
+      handle: (path, args) => {
+        if (path.endsWith("/assignment") && args.method) throw Object.assign(new Error("Current permission revoked"), { status });
+      } });
+    await f.controller.assign({ assignee: TARGET });
+    assert.equal(f.verified.length, 0);
+  }
+  assert.deepEqual(failures, [401, 403]);
+});
+
+test("assignment and timer renderers escape user-controlled text and attributes", async () => {
+  const f = await assignmentReady();
+  const malicious = '<img src=x onerror="alert(1)">';
+  const data = f.controller.getState();
+  data.error = malicious;
+  data.notice = "<script>alert(1)</script>";
+  data.taskId = malicious;
+  data.options.tasks[0] = { id: malicious, title: malicious, approvalState: malicious };
+  data.options.assignees[0] = { erpUser: malicious, fullName: malicious };
+  data.assignment.nativeAssignments = [{ id: malicious, assignee: malicious }];
+  const html = renderSupportAssignments(data);
+  assert.doesNotMatch(html, /<img|<script>/);
+  assert.match(html, /&lt;img/);
+  assert.match(html, /&quot;/);
+  const state = { ...data, time: time() };
+  state.time.active = [{ ...started(), id: malicious, taskId: malicious, timesheet: malicious, saveState: malicious }];
+  state.time.activities = [{ name: malicious }];
+  state.time.catalog.tasks[0].title = malicious;
+  const timerHtml = renderSupportTime(state);
+  assert.doesNotMatch(timerHtml, /<img|<script>/);
+  assert.match(timerHtml, /&lt;img/);
+});

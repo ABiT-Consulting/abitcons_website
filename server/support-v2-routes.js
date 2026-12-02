@@ -1,9 +1,13 @@
+import { createSupportTimeRoutes } from "./support-time-routes.js";
+import { createSupportAssignmentRoutes } from "./support-assignment-routes.js";
 import { createSupportClientIntakeRoutes } from "./support-client-intake-routes.js";
 import { createSupportInternalRoutes } from "./support-internal-routes.js";
 import { createSupportApplicationRoutes } from "./support-application-routes.js";
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
 export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
+  const timeRoutes = createSupportTimeRoutes({ service, sendJson, readJsonBody });
+  const assignmentRoutes = createSupportAssignmentRoutes({ service, sendJson, readJsonBody });
   const clientIntakeRoutes = createSupportClientIntakeRoutes({ service, sendJson, readJsonBody });
   const applicationRoutes = createSupportApplicationRoutes({ service, sendJson, readJsonBody });
   const internalRoutes = createSupportInternalRoutes({ service, sendJson, readJsonBody });
@@ -11,6 +15,8 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
     path === "/api/support/tasks/export" || /^\/api\/support\/tasks\/[^/]+(?:\/attachments(?:\/[^/]+\/content)?)?$/.test(path);
   return async (request, response, url) => {
     if (await clientIntakeRoutes(request, response, url)) return true;
+    if (await assignmentRoutes(request, response, url)) return true;
+    if (await timeRoutes(request, response, url)) return true;
     if (await internalRoutes(request, response, url)) return true;
     if (await applicationRoutes(request, response, url)) return true;
     if (!isReadRoute(url.pathname)) return false;
