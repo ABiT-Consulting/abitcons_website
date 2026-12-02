@@ -1250,26 +1250,6 @@ const handleSupportOverview = async (request, response) => {
   sendJson(response, 200, overview);
 };
 
-const handleSupportTicketCreate = async (request, response) => {
-  const body = await readJsonBody(request);
-
-  if (erpSupport.enabled) {
-    try {
-      sendJson(response, 201, await erpSupport.createTask(request, body));
-    } catch (error) {
-      sendJson(response, error.status || 500, {
-        error: error instanceof Error ? error.message : "ERP support task could not be created.",
-      });
-    }
-    return;
-  }
-
-  const user = requireAuthenticatedUser(request, response);
-  if (!user) return;
-  const ticket = await createSupportTicket(user, body);
-  sendJson(response, 201, { ticket });
-};
-
 const handleSupportTaskActivity = async (request, response, taskId) => {
   try {
     sendJson(response, 200, await erpSupport.getTaskActivity(request, taskId));
@@ -1421,11 +1401,6 @@ const server = createServer(async (request, response) => {
 
     if (requestUrl.pathname === "/api/support/forgot-password" && request.method === "POST") {
       await handleSupportForgotPassword(request, response);
-      return;
-    }
-
-    if (requestUrl.pathname === "/api/support/tickets" && request.method === "POST") {
-      await handleSupportTicketCreate(request, response);
       return;
     }
 

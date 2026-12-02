@@ -13,6 +13,7 @@ const CLIENT = "client@fixture.test";
 const STAFF = "assignee@fixture.test";
 const ADMIN = "admin@fixture.test";
 const COMPANY = "Fixture Customer A";
+const ERP_COMPANY = "Fixture ERP Company";
 const IDS = {
   visible: "TASK-VISIBLE-1", completed: "TASK-VISIBLE-2", internal: "TASK-INTERNAL",
   unknown: "TASK-UNKNOWN", other: "TASK-OTHER-CUSTOMER",
@@ -59,11 +60,11 @@ async function withFixture(run, { enrollStaff = true } = {}) {
   };
   const projects = [
     { name: "PROJECT-A", project_name: "Client A Support", custom_support_customer: COMPANY,
-      is_active: "Yes", status: "Open", percent_complete: 99 },
+      company: ERP_COMPANY, is_active: "Yes", status: "Open", percent_complete: 99 },
     { name: "PROJECT-B", project_name: "Other Client Project", custom_support_customer: "Fixture Customer B",
-      is_active: "Yes", status: "Open", percent_complete: 75 },
+      company: ERP_COMPANY, is_active: "Yes", status: "Open", percent_complete: 75 },
     { name: "PROJECT-STAFF", project_name: "Internal Engineering", custom_support_customer: "",
-      is_active: "Yes", status: "Open", percent_complete: 83 },
+      company: ERP_COMPANY, is_active: "Yes", status: "Open", percent_complete: 83 },
   ];
   const makeTask = (name, project, status, subject, assigned = []) => ({
     name, project, status, subject, description: subject + " details", priority: "Medium",
@@ -138,6 +139,14 @@ async function withFixture(run, { enrollStaff = true } = {}) {
     if (url.pathname === "/api/resource/Project") {
       return jsonResponse(200, { data: page(projects.filter(row => matches(row, filters)), url) });
     }
+    if (url.pathname.startsWith("/api/resource/Project/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/resource/Project/".length));
+      const project = projects.find(row => row.name === id);
+      return project ? jsonResponse(200, { data: project }) : jsonResponse(404, {});
+    }
+    if (url.pathname === "/api/resource/Company/" + encodeURIComponent(ERP_COMPANY)) {
+      return jsonResponse(200, { data: { name: ERP_COMPANY } });
+    }
     if (url.pathname === "/api/resource/ToDo") {
       // Include irrelevant/misleading rows to require exact server-side post-validation.
       return jsonResponse(200, { data: page(todos, url) });
@@ -179,10 +188,17 @@ async function withFixture(run, { enrollStaff = true } = {}) {
     if (url.pathname === "/private/files/approved.txt") {
       return new Response(bytes, { status: 200, headers: { "content-type": "text/plain", "content-length": String(bytes.length) } });
     }
+    if (url.pathname === "/private/files/intake-fixture.txt" && files["FILE-NEW"]) {
+      return new Response(files["FILE-NEW"].syntheticBytes, { status: 200 });
+    }
     if (url.pathname === "/api/method/upload_file") {
       const taskId = options.body.get("docname");
       assert.equal(options.body.get("is_private"), "1");
       assert.equal(registry.get(taskId)?.origin, "CLIENT_TICKET", "Origin must be recorded before upload.");
+      const file = options.body.get("file");
+      files["FILE-NEW"] = { name: "FILE-NEW", file_name: file.name, is_private: 1,
+        attached_to_doctype: "Task", attached_to_name: taskId, file_url: "/private/files/intake-fixture.txt",
+        syntheticBytes: Buffer.from(await file.arrayBuffer()) };
       return jsonResponse(200, { message: { name: "FILE-NEW", attached_to_name: taskId } });
     }
     throw new Error("Unmocked fixture request: " + method + " " + url.pathname);
@@ -388,6 +404,7 @@ test("Client intake ignores role/origin claims, records visible Client origin, a
   await withFixture(async ({ service, registry, login, events }) => {
     const { request } = await login(CLIENT);
     const created = await service.createTask(request, {
+      requestId: "5f43e192-b242-4331-b3fe-b6ef0dd6a3f5",
       subject: "New Client request", message: "Authorized fixture details", projectId: "PROJECT-A",
       origin: "INTERNAL", customerVisible: false, accountKind: "Staff", roles: ["Admin"],
       attachments: [{ fileName: "fixture.txt", contentType: "text/plain",
@@ -399,7 +416,7 @@ test("Client intake ignores role/origin claims, records visible Client origin, a
     const record = registry.get(created.task.id);
     assert.equal(record.origin, "CLIENT_TICKET");
     assert.equal(record.customerVisible, true);
-    assert.equal(record.originatingSupportTicket, null);
+    assert.ok(record.originatingSupportTicket, "Accepted W06 intake now has an actual durable local SupportTicket.");
     const write = events.find(event => event.path === "/api/resource/Task" && event.method === "POST");
     assert.equal(Object.hasOwn(write.body, "origin"), false);
     assert.equal(Object.hasOwn(write.body, "roles"), false);
@@ -407,6 +424,7 @@ test("Client intake ignores role/origin claims, records visible Client origin, a
     assert.equal((await service.overview(request)).tasks.some(task => task.id === created.task.id && task.isClientIntake), true);
     const before = events.length;
     await assert.rejects(() => service.createTask(request, {
+      requestId: "b6bf1c1f-f9e4-46d5-a553-e5d745a25f8c",
       subject: "Wrong customer", message: "Denied", projectId: "PROJECT-B",
     }), statusIs(403));
     assert.equal(events.slice(before).some(event => event.method === "POST"), false);

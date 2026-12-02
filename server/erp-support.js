@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, chmodSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { resolveSupportIdentity, requireCapability } from "./support-identity.js";
@@ -9,6 +9,8 @@ import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./
 import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-applications.js";
 import { createSupportAssignmentCatalog } from "./support-assignment-catalog.js";
 import { createInternalTaskWorkflow } from "./support-internal-create.js";
+import { createClientIntakeWorkflow } from "./support-client-intake.js";
+import { createTicketNotificationOutbox } from "./support-ticket-outbox.js";
 
 const trim = (value) => String(value ?? "").trim();
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
@@ -33,7 +35,8 @@ const readJson = async (response) => {
 };
 
 export function createErpSupportService({ rootDir, internalTaskTimer = null,
-  internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1" }) {
+  internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1",
+  clientIntakeAdapter = null, ticketNotifications = null }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -45,6 +48,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const dbPath = resolve(rootDir, process.env.SUPPORT_SESSION_DB || "data/support-erp.sqlite");
   mkdirSync(dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
+  // Durable intake may temporarily hold Client file payloads. Keep the existing
+  // private candidate database owner-readable only; do not change its parent.
+  chmodSync(dbPath, 0o600);
   db.exec(`
     CREATE TABLE IF NOT EXISTS erp_support_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -73,7 +79,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (visibilityReview) workItems.importReviewedLegacy(visibilityReview.records,
     { reviewId: visibilityReview.reviewId, reviewedBy: visibilityReview.reviewedBy });
   const identityPayload = session => ({
-    erpUser: session.erpUser, accountKind: session.accountKind,
+    erpUser: session.erpUser, erpSite, customer: session.customer, accountKind: session.accountKind,
     roles: session.roles, capabilities: session.capabilities, isSupportAdmin: session.isSupportAdmin,
   });
   const missingTask = () => Object.assign(new Error("Task not found."), { status: 404 });
@@ -178,10 +184,25 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
   const personalCatalog = async session => {
     const catalog = await assignmentCatalog.read(session, { fresh: true, allowStale: false });
-    // A catalog's assignment eligibility cannot activate an unconfigured timer.
-    return { ...catalog, tasks: catalog.tasks.map(task => ({ ...task,
-      canStart: timerAvailable() && task.canStart,
-      unavailableReason: task.unavailableReason || (timerAvailable() ? "" : "Time tracking is not available yet.") })) };
+    const available = timerAvailable();
+    const tasks = catalog.tasks.map(task => {
+      const mapping = workItems.get(task.id);
+      const localTicket = mapping?.origin === "CLIENT_TICKET" && mapping.originatingSupportTicket;
+      const approval = localTicket ? db.prepare(
+        "SELECT approval_state FROM support_client_tickets WHERE erp_site=? AND ticket_id=? AND erp_task_id=?"
+      ).get(erpSite, localTicket, task.id)?.approval_state : null;
+      // A native Open Task / auto-assignment does not approve a new Client
+      // intake. W07 owns the reviewed approval transition; unknown is blocked.
+      const approvalBlocked = Boolean(localTicket && approval !== "APPROVED");
+      return { ...task, approvalState: approval || null,
+        canStart: available && task.canStart && !approvalBlocked,
+        unavailableReason: approvalBlocked ? "Client ticket approval is pending or unverified."
+          : task.unavailableReason || (available ? "" : "Time tracking is not available yet.") };
+    });
+    const revision = catalog.revision ? createHash("sha256").update(JSON.stringify([
+      catalog.revision, tasks.map(task => [task.id, task.approvalState, task.canStart]),
+    ])).digest("hex") : null;
+    return { ...catalog, revision, tasks };
   };
 
   // Frappe denies service-token access to its built-in Administrator User (403).
@@ -853,71 +874,22 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const response = await fetch(baseUrl + "/api/method/upload_file", {
       method: "POST",
       headers: { ...adminHeaders },
-      body: form,
+      body: form, signal: AbortSignal.timeout(30000),
     });
-    await readJson(response);
+    const uploaded = await readJson(response);
+    return uploaded.message;
   };
 
   const createTask = async (request, body) => {
-    const session = await requireSession(request);
-    requireCapability(session, "client:task:create");
-    const subject = trim(body?.subject).slice(0, 180);
-    const details = trim(body?.message ?? body?.details).slice(0, 10000);
-    if (!subject || !details) {
-      const error = new Error("Task subject and details are required.");
-      error.status = 422;
-      throw error;
+    const ctx = await clientIntakeContext(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw applicationError("A support request is required.");
     }
-
-    const projects = await getAccessibleProjects(session);
-    const requestedProject = trim(body?.projectId || body?.project || "");
-    const project = requestedProject
-      ? projects.find((item) => item.name === requestedProject)
-      : projects[0];
-
-    if (!project) {
-      const error = new Error("No ERP project is assigned to this support customer.");
-      error.status = 403;
-      throw error;
-    }
-
-    const priority = priorityMap[String(body?.priority ?? "1")] || "Medium";
-    const created = (await erpRequest("POST", "/api/resource/Task", {
-      subject,
-      description: details,
-      project: project.name,
-      status: "Open",
-      priority,
-    })).data;
-
-    // The origin is determined by this authenticated intake path, never by browser claims.
-    workItems.record({ erpTaskId: created.name, origin: "CLIENT_TICKET", customerVisible: true },
-      { actor: session.erpUser, reason: "Authenticated Client intake created the ERP Task" });
-    const attachments = Array.isArray(body?.attachments) ? body.attachments.slice(0, 5) : [];
-    const attachmentErrors = [];
-    let attachmentCount = 0;
-    for (const attachment of attachments) {
-      try {
-        await uploadAttachment(created.name, attachment);
-        attachmentCount += 1;
-      } catch (error) {
-        attachmentErrors.push((attachment?.fileName || "attachment") + ": " + error.message);
-      }
-    }
-
-    return {
-      success: true,
-      task: {
-        id: created.name,
-        erpTaskId: created.name,
-        title: created.subject || subject,
-        stage: created.status || "Open",
-        project: project.project_name || project.name,
-        updatedAt: created.modified || new Date().toISOString(),
-      },
-      attachmentCount,
-      attachmentErrors,
-    };
+    // Existing clients cannot choose origin, role, visibility or tenant. Only
+    // the unchanged form fields and its hidden durable request ID enter intake.
+    const allowed = ["requestId", "subject", "message", "details", "priority", "projectId", "project", "attachments"];
+    const input = Object.fromEntries(allowed.filter(key => Object.hasOwn(body, key)).map(key => [key, body[key]]));
+    return clientIntake.execute(ctx, input);
   };
 
   const buildMyTasksOverview = async (session, request) => {
@@ -1441,11 +1413,177 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return internalTasks.retry(await internalContext(request), requestId, { action: body.action });
   };
 
+
+  // W06 uses this candidate's existing session database. This is not evidence
+  // of the installed backend engine and does not perform a native migration.
+  const authorizeClientIntake = async request => {
+    const current = await requireSession(request);
+    requireCapability(current, "client:task:create");
+    if (current.accountKind !== "Client") throw applicationError("Client intake is not available for this account.", 403);
+    return current;
+  };
+  const clientIntakeContext = async request => {
+    const current = await authorizeClientIntake(request);
+    return { erpUser: current.erpUser, erpSite, customer: current.customer, request };
+  };
+  const validateClientIntake = async (ctx, value) => {
+    const current = await authorizeClientIntake(ctx.request);
+    if (current.erpUser !== ctx.erpUser || current.customer !== ctx.customer ||
+        (value.customer && current.customer !== value.customer)) {
+      throw applicationError("Support identity changed. Sign in with the original Client account.", 403);
+    }
+    if (value.stage === "status" && value.company && value.projectId) {
+      return { customer: current.customer, company: value.company,
+        projectId: value.projectId, projectTitle: value.projectTitle || value.projectId };
+    }
+    const projects = await getAccessibleProjects(current);
+    const requested = value.projectId || value.payload?.projectId || "";
+    const selected = requested ? projects.find(project => project.name === requested &&
+      project.custom_support_customer === current.customer && project.is_active !== "No") :
+      projects.find(project => project.custom_support_customer === current.customer && project.is_active !== "No");
+    if (!selected) throw applicationError("No ERP project is assigned to this support customer.", 403);
+    const project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(selected.name))).data;
+    if (!project || project.name !== selected.name || project.is_active !== "Yes" ||
+        project.custom_support_customer !== current.customer ||
+        (value.company && project.company !== value.company)) {
+      throw applicationError("The support project scope could not be verified.", 403);
+    }
+    exactIdentifier(project.company, "ERP Company");
+    const company = (await erpRequest("GET", "/api/resource/Company/" + encodeURIComponent(project.company))).data;
+    if (!company || company.name !== project.company) throw applicationError("ERP Company could not be verified.", 503);
+    const fresh = await authorizeClientIntake(ctx.request);
+    if (fresh.erpUser !== current.erpUser || fresh.customer !== current.customer) {
+      throw applicationError("Support identity changed.", 403);
+    }
+    return { customer: fresh.customer, company: project.company,
+      projectId: project.name, projectTitle: project.project_name || project.name };
+  };
+
+  const notificationAdminFields = ["name", "enabled", "username", "full_name", "email",
+    "custom_support_portal_enabled", "custom_support_admin", "custom_support_customer"];
+  const activeNotificationAdmins = async () => {
+    // Read the entire authoritative enabled-Admin roster. A transport cannot
+    // replace it with a configured static recipient list or another account's
+    // authenticated session. Native list permission is independently required.
+    const rows = await strictOptionRows("User", notificationAdminFields,
+      [["enabled", "=", 1], ["custom_support_admin", "=", 1]]);
+    const admins = [];
+    for (const row of rows) {
+      try {
+        // Read the same complete current identity used by request authorization;
+        // a partial list projection must not hide a conflicting account kind.
+        const identity = await validateMappedUser(row.name);
+        if (identity.isSupportAdmin) admins.push({ erpUser: identity.erpUser, active: true, isAdmin: true });
+      } catch (error) {
+        if (error.code !== "SUPPORT_ACCESS_DENIED") throw error;
+      }
+    }
+    return { complete: true, admins };
+  };
+  const ticketOutbox = createTicketNotificationOutbox({ db, erpSite, providers: {
+    dispatchEnabled: ticketNotifications?.dispatchEnabled === true,
+    listAdmins: activeNotificationAdmins,
+    verifyAdmin: async ({ erpUser }) => {
+      try {
+        const identity = await validateMappedUser(erpUser);
+        return { verified: true, erpUser, active: identity.isSupportAdmin, isAdmin: identity.isSupportAdmin };
+      } catch (error) {
+        if (error.code !== "SUPPORT_ACCESS_DENIED" && error.status !== 404) throw error;
+        return { verified: true, erpUser, active: false, isAdmin: false };
+      }
+    },
+    ...(typeof ticketNotifications?.templates === "function" ? { templates: value => ticketNotifications.templates(value) } : {}),
+    ...(typeof ticketNotifications?.prepare === "function" ? { prepare: value => ticketNotifications.prepare(value) } : {}),
+    ...(typeof ticketNotifications?.send === "function" ? { send: value => ticketNotifications.send(value) } : {}),
+    ...(typeof ticketNotifications?.reconcile === "function" ? { reconcile: value => ticketNotifications.reconcile(value) } : {}),
+    ...(typeof ticketNotifications?.supportsIdempotency === "function"
+      ? { supportsIdempotency: channel => ticketNotifications.supportsIdempotency(channel) } : {}),
+  } });
+  const nativeIntakeCorrelation = clientIntakeAdapter?.supportsNativeCorrelation === true &&
+    typeof clientIntakeAdapter.createTask === "function" && typeof clientIntakeAdapter.resolveCreatedTask === "function";
+  const clientIntake = createClientIntakeWorkflow({ db, erpSite, providers: {
+    validate: validateClientIntake,
+    createTask: async (ctx, value) => {
+      await validateClientIntake(ctx, { ...value, stage: "create" });
+      const task = { subject: value.payload.subject, description: value.payload.message,
+        project: value.projectId, status: "Open", priority: value.payload.priority };
+      if (nativeIntakeCorrelation) {
+        // Only a reviewed server adapter may supply an installed correlation
+        // field/transaction. Browser payloads cannot choose that mechanism.
+        return clientIntakeAdapter.createTask({ erpSite, creator: ctx.erpUser,
+          customer: value.customer, company: value.company, requestId: value.requestId, task });
+      }
+      const created = (await erpRequest("POST", "/api/resource/Task", task)).data;
+      return { taskId: exactIdentifier(created?.name, "created ERP Task ID") };
+    },
+    verifyTask: async (ctx, value) => {
+      await validateClientIntake(ctx, { ...value, stage: "verify" });
+      const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(value.taskId))).data;
+      if (!task || task.name !== value.taskId || task.project !== value.projectId ||
+          task.subject !== value.payload.subject || task.description !== value.payload.message ||
+          task.priority !== value.payload.priority || !task.status) {
+        throw applicationError("The created ERP Task could not be verified against its intake.", 503);
+      }
+      return { verified: true, taskId: task.name, subject: task.subject, status: task.status,
+        projectId: task.project, modified: task.modified || "" };
+    },
+    commitTicket: (ctx, value) => {
+      // The intake factory surrounds this callback and accepted SupportTicket
+      // with one synchronous savepoint. Every registry and event shares db.
+      workItems.record({ erpTaskId: value.taskId, origin: "CLIENT_TICKET", customerVisible: true,
+        originatingSupportTicket: value.ticketId },
+        { actor: ctx.erpUser, reason: "Verified durable Client intake accepted" });
+      const primary = applications.getPrimary(value.taskId);
+      applications.assignPrimary({ erpTaskId: value.taskId, origin: "CLIENT_TICKET",
+        company: value.company, projectId: value.projectId,
+        ...(primary ? { applicationId: primary.applicationId } : {}) },
+        { actor: ctx.erpUser, reason: "Bind Client intake application without changing its form",
+          expectedRevision: primary?.revision ?? 0 });
+      const event = ticketOutbox.enqueueTicketCreated({ ticketId: value.ticketId,
+        requestId: value.requestId, taskId: value.taskId, origin: "CLIENT_TICKET",
+        customer: value.customer, company: value.company, projectId: value.projectId,
+        subject: value.payload.subject, priority: value.payload.priority, actor: ctx.erpUser });
+      return { verified: true, eventId: event.eventId };
+    },
+    uploadAttachment: async (ctx, value) => {
+      await validateClientIntake(ctx, { ...value, stage: "attachment" });
+      const file = await uploadAttachment(value.taskId, value.file);
+      exactIdentifier(file?.name, "uploaded File ID");
+      const saved = (await erpRequest("GET", "/api/resource/File/" + encodeURIComponent(file.name))).data;
+      if (!saved || saved.name !== file.name || saved.attached_to_doctype !== "Task" ||
+          saved.attached_to_name !== value.taskId || Number(saved.is_private) !== 1 ||
+          !/^\/private\/files\//.test(String(saved.file_url || ""))) {
+        throw applicationError("The uploaded private File could not be verified.", 503);
+      }
+      const content = await downloadAttachment(ctx.request, value.taskId, file.name);
+      if (createHash("sha256").update(content.bytes).digest("hex") !== value.hash) {
+        throw applicationError("The uploaded File content could not be verified.", 503);
+      }
+      return { verified: true, fileId: file.name, taskId: value.taskId, hash: value.hash };
+    },
+    ...(nativeIntakeCorrelation ? { resolveCreatedTask: async (ctx, value) => {
+      await validateClientIntake(ctx, { ...value, stage: "reconcile" });
+      return clientIntakeAdapter.resolveCreatedTask({ erpSite, creator: ctx.erpUser,
+        customer: value.customer, company: value.company, projectId: value.projectId,
+        requestId: value.requestId });
+    } } : {}),
+  } });
+  const getClientIntake = async (request, requestId) =>
+    clientIntake.status(await clientIntakeContext(request), requestId);
+  const getClientIntakeExceptions = async (request, options = {}) => {
+    const current = await currentApplicationAdmin(request);
+    return { ...identityPayload(current), ...clientIntake.listExceptions(options) };
+  };
+  // No process/timer is started here. A single reviewed worker may use this
+  // trusted server method after native transport/producer cutover acceptance.
+  const processTicketNotifications = options => ticketOutbox.processPending(options);
+  const recordTicketNotificationReceipt = (deliveryId, proof) => ticketOutbox.recordReceipt(deliveryId, proof);
+
   return {
     enabled: true,
     login,
     overview,
-    createTask,
+    createTask, authorizeClientIntake, getClientIntake, getClientIntakeExceptions, processTicketNotifications, recordTicketNotificationReceipt,
     getTaskActivity,
     addTaskReply,
     notifyTaskAssignees,

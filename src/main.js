@@ -2,6 +2,7 @@ import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSuppor
 import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
+import { createClientIntakeController } from "./support-client-intake.js";
 const supportPortalHosts = new Set(["support.abitcons.com", "support.abit.ai"]);
 const isDedicatedSupportHost = supportPortalHosts.has(window.location.hostname.toLowerCase());
 if (isDedicatedSupportHost) {
@@ -68,7 +69,7 @@ const shouldTryPhpApiFallback = (path, response, rawBody) => {
   return !rawBody.trim().startsWith("{");
 };
 
-const apiJsonRequest = async (path, { method = "GET", payload = null, auth = false } = {}) => {
+const apiJsonRequest = async (path, { method = "GET", payload = null, auth = false, withResponseMeta = false, allowPhpFallback = true } = {}) => {
   const headers = { "Content-Type": "application/json" };
   if (auth) {
     const token = getStoredAuthToken();
@@ -103,7 +104,7 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
       throw new Error("Support services are temporarily unreachable. Please retry.");
     }
   }
-  if (shouldTryPhpApiFallback(path, response, rawBody)) {
+  if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody)) {
     const fallbackPath = phpApiFallbackRoutes.get(path);
     response = await fetch(`${apiBaseUrl}${fallbackPath}`, requestOptions);
     ({ data, rawBody } = await parseApiResponse(response));
@@ -129,10 +130,14 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
     if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
       error.result = data.result;
     }
+    if (withResponseMeta && (path === "/api/support/tickets" || path.startsWith("/api/support/ticket-intake/"))) {
+      if (data.intake && typeof data.intake === "object") error.intake = data.intake;
+      if (data.intakeRecorded === false) error.intakeRecorded = false;
+    }
     throw error;
   }
 
-  return data;
+  return withResponseMeta ? { status: response.status, data } : data;
 };
 
 const loadScript = (src) =>
@@ -1687,7 +1692,8 @@ if (supportPortal) {
       const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
       verifiedSupportAccess = access;
       verifiedSessionToken = requestedToken;
-      verifiedSupportUser = { ...user, erpUser: overview.erpUser, login: overview.login || user.login,
+      verifiedSupportUser = { ...user, erpUser: overview.erpUser, erpSite: overview.erpSite, customer: overview.customer,
+        login: overview.login || user.login,
         accountKind: overview.accountKind, roles: overview.roles, capabilities: overview.capabilities,
         isSupportAdmin: access.isAdmin, clientCode: overview.clientCode || user.clientCode,
         company: { ...user.company, name: overview.companyName || user.company?.name,
@@ -1903,15 +1909,29 @@ forgotPasswordButton?.addEventListener("click", async () => {
       reader.readAsDataURL(file);
     });
 
+  let clientIntakeStorage = null;
+  try { clientIntakeStorage = window.sessionStorage; } catch { /* Intake fails closed if recovery cannot be saved. */ }
+  const clientIntake = createClientIntakeController({
+    storage: clientIntakeStorage,
+    getContext: () => verifiedSupportAccess.canCreateClientTask && verifiedSupportUser &&
+      verifiedSessionToken && verifiedSessionToken === getStoredAuthToken()
+      ? { identity: {
+        erpUser: verifiedSupportUser.erpUser, erpSite: verifiedSupportUser.erpSite, customer: verifiedSupportUser.customer,
+        accountKind: verifiedSupportUser.accountKind, roles: verifiedSupportUser.roles, capabilities: verifiedSupportUser.capabilities,
+      }, sessionKey: verifiedSessionToken } : null,
+    request: (path, options) => apiJsonRequest(path, { ...options, auth: true, withResponseMeta: true, allowPhpFallback: false }),
+  });
+  let clientTicketSubmitting = false;
   ticketForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (clientTicketSubmitting) return;
     const user = readStoredAuthUser();
     if (!user?.sessionToken) {
       setAlert("Please sign in before creating a support ticket.", true);
       return;
     }
 
-    if (!verifiedSupportAccess.canCreateClientTask) {
+    if (!verifiedSupportAccess.canCreateClientTask || !verifiedSupportUser || verifiedSessionToken !== user.sessionToken) {
       setAlert("Client task creation is not available for this account.", true);
       return;
     }
@@ -1926,33 +1946,48 @@ forgotPasswordButton?.addEventListener("click", async () => {
       return;
     }
 
-    const payload = {
-      subject: ticketForm.elements.subject?.value?.trim() || "",
-      priority: ticketForm.elements.priority?.value || "1",
-      projectId: ticketForm.elements.projectId?.value || "",
-      message: ticketForm.elements.message?.value?.trim() || "",
-      attachments: await Promise.all(
-        files.map(async (file) => ({
-          fileName: file.name,
-          contentType: file.type || "application/octet-stream",
-          contentBase64: await fileToBase64(file),
-        }))
-      ),
-    };
-
-    if (!payload.subject || !payload.message) {
-      setAlert("Ticket subject and details are required.", true);
-      return;
-    }
-
+    const submittingClient = { erpUser: verifiedSupportUser.erpUser, erpSite: verifiedSupportUser.erpSite,
+      customer: verifiedSupportUser.customer, sessionKey: verifiedSessionToken };
+    const isSubmittingClientCurrent = () => verifiedSupportAccess.canCreateClientTask &&
+      verifiedSessionToken === submittingClient.sessionKey && getStoredAuthToken() === submittingClient.sessionKey &&
+      verifiedSupportUser?.erpUser === submittingClient.erpUser && verifiedSupportUser?.erpSite === submittingClient.erpSite &&
+      verifiedSupportUser?.customer === submittingClient.customer;
+    clientTicketSubmitting = true;
     try {
       if (submitButton) submitButton.disabled = true;
+      const payload = {
+        subject: ticketForm.elements.subject?.value?.trim() || "",
+        priority: ticketForm.elements.priority?.value || "1",
+        projectId: ticketForm.elements.projectId?.value || "",
+        message: ticketForm.elements.message?.value?.trim() || "",
+        attachments: await Promise.all(
+          files.map(async (file) => ({
+            fileName: file.name,
+            contentType: file.type || "application/octet-stream",
+            contentBase64: await fileToBase64(file),
+          }))
+        ),
+      };
+      if (!payload.subject || !payload.message) {
+        setAlert("Ticket subject and details are required.", true);
+        return;
+      }
+      if (!isSubmittingClientCurrent()) throw new Error("Your Client workspace changed while attachments were being prepared. Review the current account and form before submitting again.");
       setAlert("Creating support ticket...");
-      const createResult = await apiJsonRequest("/api/support/tickets", {
-        method: "POST",
-        payload,
-        auth: true,
-      });
+      const createResult = await clientIntake.submit(payload);
+      // Completion and the unchanged form reset occur together only after a
+      // matching receipt and the same current Client session are verified.
+      const currentFiles = Array.from(ticketForm.elements.attachments?.files || []);
+      const unchangedForm = (ticketForm.elements.subject?.value?.trim() || "") === payload.subject &&
+        (ticketForm.elements.priority?.value || "1") === payload.priority &&
+        (ticketForm.elements.projectId?.value || "") === payload.projectId &&
+        (ticketForm.elements.message?.value?.trim() || "") === payload.message &&
+        currentFiles.length === files.length && currentFiles.every((file, index) => file === files[index]);
+      clientIntake.acknowledge(createResult);
+      if (!unchangedForm) {
+        setAlert("Support ticket created. The edited form has been kept and has not been submitted.", true);
+        return;
+      }
       ticketForm.reset();
       if (selectedFilesBox) {
         selectedFilesBox.hidden = true;
@@ -1960,6 +1995,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
       }
       setAlert("Support ticket created. Refreshing your workspace...");
       await loadSupportOverview();
+      if (!isSubmittingClientCurrent()) return;
       activateSupportTab("tasks");
       if (Array.isArray(createResult?.attachmentErrors) && createResult.attachmentErrors.length) {
         setAlert("Task created, but " + createResult.attachmentErrors.length + " attachment(s) could not be uploaded to ERPNext.", true);
@@ -1969,7 +2005,8 @@ forgotPasswordButton?.addEventListener("click", async () => {
     } catch (error) {
       setAlert(error instanceof Error ? error.message : "Support ticket could not be created.", true);
     } finally {
-      if (submitButton) submitButton.disabled = false;
+      clientTicketSubmitting = false;
+      if (submitButton) submitButton.disabled = !verifiedSupportAccess.canCreateClientTask || verifiedSessionToken !== getStoredAuthToken();
     }
   });
 
