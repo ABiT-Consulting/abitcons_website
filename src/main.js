@@ -1,3 +1,4 @@
+import { isSupportPortalHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
@@ -8,8 +9,7 @@ import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, re
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
-const supportPortalHosts = new Set(["support.abitcons.com", "support.abit.ai"]);
-const isDedicatedSupportHost = supportPortalHosts.has(window.location.hostname.toLowerCase());
+const isDedicatedSupportHost = isSupportPortalHost(window.location.hostname, document);
 if (isDedicatedSupportHost) {
   document.documentElement.classList.add("support-host");
 }

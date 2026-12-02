@@ -61,6 +61,12 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
     mode: config.mode, loopbackOnly: true, nativeIntegrationAccepted: false, productionDeployed: false });
   return Object.freeze({ bindHost: config.bindHost, port: config.port, runtimeIdentity, publicIdentity,
     applicationDbPath: join(stateRoot, marker.applicationDb), sessionDbPath: join(stateRoot, marker.sessionDb),
+    expiresAtMs: Date.parse(config.expiresAt),
+    renderIndex(html) {
+      if (typeof html !== "string" || !html.includes("</head>") || html.includes('name="abit-support-dev-runtime"'))
+        fail("The sealed DEV HTML entry is invalid or already marked.");
+      return html.replace("</head>", '<meta name="abit-support-dev-runtime" content="verified-loopback">\n</head>');
+    },
     checkRequest(request, pathname) {
       if (Date.parse(config.expiresAt) <= now()) return { status: 503, code: "SUPPORT_DEV_RUNTIME_EXPIRED",
         error: "The reviewed DEV runtime has expired." };

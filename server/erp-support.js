@@ -1734,6 +1734,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         // ERPNext v16.16.0 Timesheet.validate does not rewrite user; installed
         // hooks may still differ. The sole writer must verify exact native User,
         // Company, Employee and every row after POST before acknowledging success.
+        // Isolated DEV expiry/shutdown may occur during the awaited native
+        // validation above. Recheck its real owner/admission immediately before
+        // dispatch; this trusted callback never comes from the HTTP request body.
+        if (immutableIntent?.assertDispatch !== undefined) {
+          if (typeof immutableIntent.assertDispatch !== "function") throw applicationError("Native dispatch admission proof is invalid.", 503);
+          immutableIntent.assertDispatch();
+        }
         return (await erpRequest("POST", "/api/resource/Timesheet", body)).data;
       },
       readTimesheet: async (scope, id) => {

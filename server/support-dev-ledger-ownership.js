@@ -6,6 +6,7 @@ import { closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, openS
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 const proofs = new WeakMap();
+const cleanupProofs = new WeakMap();
 const fail = (code, message) => { throw Object.assign(new Error(message), { status: 503, code }); };
 const id = value => typeof value === "string" && value.length > 0 && value.length <= 180 &&
   value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -85,6 +86,24 @@ export function verifiedSupportWriterOwnership(proof) {
   }
   return (proof.ownershipMode == null || proof.ownershipMode === "EXISTING_LEDGER_HANDOFF") &&
     proof.previousWriterFenced === true;
+}
+
+/** A cleanup-only capability is never accepted as normal native write authority. */
+export function verifiedSupportCleanupOwnership(proof, store) {
+  const value = proof && cleanupProofs.get(proof);
+  if (!value || proof.purpose !== "PAUSE_ONLY" || proof.ownershipMode !== "ISOLATED_DEV" ||
+      proof.verified !== true || proof.exclusive !== true || value.db !== store?.db) return false;
+  try { value.verify(); return true; } catch { return false; }
+}
+
+/** Optional final synchronous guard, configured only for the isolated DEV writer. */
+export function assertSupportLocalTimeMutation(providers, scope, expected) {
+  if (typeof providers?.assertLocalWriter !== "function") return;
+  const proof = providers.assertLocalWriter(scope);
+  if (proof?.then || !verifiedSupportWriterOwnership(proof) || proof.erpSite !== expected.erpSite ||
+      expected.ledgerId && proof.ledgerId !== expected.ledgerId || expected.writerId && proof.writerId !== expected.writerId) {
+    fail("ISOLATED_DEV_LOCAL_WRITER_UNVERIFIED", "Current local writer admission is not verified.");
+  }
 }
 
 /**
@@ -236,18 +255,23 @@ export function acquireIsolatedDevLedger({ config, runtimeIdentity, now = Date.n
     }
     checkMarkerFile(ledgerPath);
     ledgerStat = fileStat(ledgerPath);
-    const assertCurrent = () => {
+    const assertLease = () => {
       if (closed || !lock?.isTransaction || !lock.isOpen ||
           lock.prepare("PRAGMA locking_mode").get().locking_mode !== "exclusive") {
         fail("ISOLATED_DEV_LOCK_LOST", "The isolated DEV writer no longer owns its exclusive operating-system lock.");
       }
-      assertConfig();
       assertDirectory();
-      if (Date.parse(review.expiresAt) <= now() || identity(fileStat(ownerPath)) !== identity(ownerStat) ||
-          identity(fileStat(ledgerPath)) !== identity(ledgerStat) ||
+      if (identity(fileStat(ownerPath)) !== identity(ownerStat) || identity(fileStat(ledgerPath)) !== identity(ledgerStat) ||
           !sameMarker(readMarker(lock, "support_isolated_dev_owner"), marker) ||
           attachedDb && !sameMarker(readMarker(attachedDb, "support_isolated_dev_ledger"), marker)) {
         fail("ISOLATED_DEV_IDENTITY_CHANGED", "The reviewed DEV ownership, source or ledger identity has changed.");
+      }
+    };
+    const assertCurrent = () => {
+      assertLease();
+      assertConfig();
+      if (Date.parse(review.expiresAt) <= now()) {
+        fail("ISOLATED_DEV_IDENTITY_CHANGED", "The reviewed DEV write authority has expired.");
       }
     };
     const attach = store => {
@@ -277,8 +301,21 @@ export function acquireIsolatedDevLedger({ config, runtimeIdentity, now = Date.n
       proofs.set(proof, assertCurrent);
       return proof;
     };
+    const assertCleanup = () => {
+      // Expiry or config revocation removes ordinary write authority. It does
+      // not prevent the still-exclusive process from pausing its own clocks.
+      // This separate capability never grants native dispatch or new time work.
+      assertLease();
+      if (!attachedDb?.isOpen) fail("ISOLATED_DEV_STORE_MISSING", "The owned isolated store is not attached.");
+      const proof = Object.freeze({ verified: true, exclusive: true, previousWriterFenced: false,
+        ownershipMode: "ISOLATED_DEV", purpose: "PAUSE_ONLY", erpSite: config.erpSite,
+        ledgerId: config.ledgerId, writerId: config.writerId, runtimeId: runtime.runtimeId,
+        sourceRevision: runtime.sourceRevision });
+      cleanupProofs.set(proof, { verify: assertLease, db: attachedDb });
+      return proof;
+    };
     assertCurrent();
-    return Object.freeze({ ledgerPath, attach, assertWriter, close,
+    return Object.freeze({ ledgerPath, attach, assertWriter, assertCleanup, close,
       identity: Object.freeze({ ownershipMode: "ISOLATED_DEV", ledgerId: config.ledgerId,
         writerId: config.writerId, erpSite: config.erpSite, runtimeId: runtime.runtimeId,
         sourceRevision: runtime.sourceRevision, createdSourceRevision: marker.created_source_revision,

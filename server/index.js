@@ -1,3 +1,4 @@
+import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycle.js";
 import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportSpeechConfiguration } from "./support-speech.js";
 import { readSupportPlatformConfiguration } from "./support-platform-config.js";
@@ -1350,8 +1351,11 @@ const serveStatic = (request, response, requestUrl) => {
   }
 
   const extension = extname(filePath);
+  const devIndex = devRuntime && filePath === join(publicDir, "index.html")
+    ? devRuntime.renderIndex(readFileSync(filePath, "utf8")) : null;
   response.writeHead(200, {
     "Content-Type": mimeTypes[extension] || "application/octet-stream",
+    ...(devIndex !== null ? { "Cache-Control": "no-store", "Content-Length": Buffer.byteLength(devIndex) } : {}),
   });
 
   if (request.method === "HEAD") {
@@ -1359,15 +1363,20 @@ const serveStatic = (request, response, requestUrl) => {
     return;
   }
 
-  createReadStream(filePath).pipe(response);
+  if (devIndex !== null) response.end(devIndex);
+  else createReadStream(filePath).pipe(response);
 };
 
 const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
 
+let devLifecycle = null;
 const server = createServer(async (request, response) => {
-  const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
-
+  if (devLifecycle && !devLifecycle.beginRequest()) {
+    sendJson(response, 503, { error: "The DEV runtime is stopping or expired.", code: "SUPPORT_DEV_RUNTIME_STOPPING" });
+    return;
+  }
   try {
+    const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
     const devRestriction = devRuntime?.checkRequest(request, requestUrl.pathname);
     if (devRestriction) {
       sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });
@@ -1442,6 +1451,8 @@ const server = createServer(async (request, response) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected server error.";
     sendJson(response, error.status || 500, { error: message });
+  } finally {
+    devLifecycle?.endRequest();
   }
 });
 
@@ -1451,14 +1462,11 @@ server.listen(port, devRuntime?.bindHost, () => {
   else console.log(`SQLite database: ${dbPath}`);
 });
 if (devRuntime) {
-  let stopping = false;
-  const stopDevRuntime = () => {
-    if (stopping) return;
-    stopping = true;
-    server.close(() => { erpSupport.close?.(); db.close(); process.exit(0); });
-    server.closeIdleConnections();
-    setTimeout(() => { server.closeAllConnections(); }, 5000).unref();
-  };
-  process.once("SIGTERM", stopDevRuntime);
-  process.once("SIGINT", stopDevRuntime);
+  devLifecycle = createSupportDevRuntimeLifecycle({ runtime: devRuntime, service: erpSupport, server,
+    closeStores: () => { erpSupport.close?.(); db.close(); },
+    onClosed: receipt => { console.log("SUPPORT_DEV_SHUTDOWN " + JSON.stringify(receipt)); process.exit(0); },
+    onBlocked: receipt => console.error("SUPPORT_DEV_SHUTDOWN_BLOCKED " + JSON.stringify(receipt)) });
+  process.once("SIGTERM", () => devLifecycle.stop("SHUTDOWN"));
+  process.once("SIGINT", () => devLifecycle.stop("SHUTDOWN"));
+  devLifecycle.start();
 }

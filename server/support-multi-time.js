@@ -1,3 +1,4 @@
+import { assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
 import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./support-time-identity.js";
 import { createHash } from "node:crypto";
 import { SharedTimeService, allocateSharedTime } from "./vendor/devpulse/shared-time.mjs";
@@ -36,6 +37,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     startIndependent: unavailable, status: async () => ({ available: false, active: [], history: [], complete: false }),
   });
   const db = store.db;
+  const assertLocalMutation = scope => assertSupportLocalTimeMutation(providers, scope, { erpSite });
   const now = () => {
     const value = store.now();
     if (!Number.isSafeInteger(value) || value < 0) fail(503, "A valid authoritative server clock is required.");
@@ -364,6 +366,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       activity: input.activity, company: details.company, employee: details.employee,
     });
     target.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       existing = findRequest(scope, input.requestId);
       if (existing) {
         if (existing.mode !== "SHARED" || existing.payload_hash !== sha(input)) fail(409, "This time request has different frozen details.");
@@ -385,7 +388,9 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     await authorize(scope, "pause");
     await writer.assertOwnership(scope);
     if (shared.row(id, scope.erpUser).status === "paused") return dto(scope, b);
-    shared.pause({ user: scope.erpUser }, id);
+    const target = facade();
+    target.transaction = callback => store.transaction(() => { assertLocalMutation(scope); return callback(); });
+    engine(target).pause({ user: scope.erpUser }, id);
     return dto(scope, b);
   };
   const resumeShared = async (raw, id) => {
@@ -398,6 +403,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     if (last && now() < last.to_ms) fail(409, "Server clock moved behind the last segment; review retained evidence.");
     const target = facade();
     target.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       timer.assertAssignmentResumeAllowed(scope, id);
       for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
       const result = callback();
@@ -416,6 +422,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     }
     const current = engine(target);
     target.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       if (save(scope, b.session_id)) return current.row(b.session_id, scope.erpUser);
       const row = callback(), segments = current.segments(b.session_id);
       const seconds = segments.reduce((total, segment) => total + (segment.to_ms - segment.from_ms) / 1000, 0);
@@ -507,6 +514,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       return dto(scope, existing);
     }
     store.transaction(() => {
+      assertLocalMutation(scope);
       const queued = manualIntake(scope, input.requestId);
       if (queued && queued.payload_hash !== sha(input)) fail(409, "This manual request has different frozen details.");
       if (!queued) db.prepare("INSERT INTO support_manual_intakes VALUES(?,?,?,?,?,'PENDING_VALIDATION',NULL,?,?)")
@@ -520,6 +528,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     await authorize(scope, "identity");
     const sessionId = "manual:" + sha([erpSite, scope.erpUser, input.requestId]);
     store.transaction(() => {
+      assertLocalMutation(scope);
       existing = findRequest(scope, input.requestId);
       if (existing) {
         if (existing.mode !== "MANUAL" || existing.payload_hash !== sha(input)) fail(409, "This manual request has different frozen details.");

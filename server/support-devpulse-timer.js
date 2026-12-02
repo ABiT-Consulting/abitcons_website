@@ -1,5 +1,5 @@
 import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./support-time-identity.js";
-import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
+import { verifiedSupportWriterOwnership, assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 import { TimeSessionService } from "./vendor/devpulse/time-session-service.mjs";
 import { createSupportTimeIntentWriter } from "./support-time-writer.js";
@@ -31,6 +31,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   });
   exact(ledgerId, "ledger identity"); exact(writerId, "writer identity");
   const db = store.db;
+  const assertLocalMutation = scope => assertSupportLocalTimeMutation(providers, scope, { erpSite, ledgerId, writerId });
   db.exec(`
     CREATE TABLE IF NOT EXISTS support_devpulse_ledger_identity(
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), erp_site TEXT NOT NULL, ledger_id TEXT NOT NULL,
@@ -220,6 +221,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     }
     await assertWriter(scope);
     return store.transaction(() => {
+      assertLocalMutation(scope);
       existing = prior();
       if (existing) {
         if (existing.payload_hash !== payloadHash) fail(409, "Concurrent assignment boundary conflict.");
@@ -397,6 +399,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       code: proof.application.code || null, category: proof.application.category, revision: proof.application.revision ?? null };
     const currentStore = facade();
     currentStore.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       const existing = db.prepare("SELECT * FROM support_timer_requests WHERE erp_site=? AND erp_user=? AND request_id=?")
         .get(erpSite, scope.erpUser, input.requestId);
       if (existing) {
@@ -434,7 +437,9 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     await assertWriter(scope); await validate(scope, "pause", { binding: b });
     const row = store.get(id, scope.erpUser);
     if (row.status === "paused") return dto(scope, row);
-    engine(facade()).pause({ user: scope.erpUser }, id);
+    const target = facade();
+    target.transaction = callback => store.transaction(() => { assertLocalMutation(scope); return callback(); });
+    engine(target).pause({ user: scope.erpUser }, id);
     audit(scope, id, "PAUSED");
     return dto(scope, store.get(id, scope.erpUser));
   };
@@ -457,6 +462,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     if (lastSegment && now() < lastSegment.to_ms) fail(409, "Server clock moved behind the saved timer segment; reconciliation is required.");
     const target = facade();
     target.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       assertAssignmentResumeAllowed(scope, id);
       assertAssignmentEligibility(scope, b.task_id, proof.assignment);
       const result = callback();
@@ -494,6 +500,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       currentStore.now = () => row.ended_ms;
     }
     currentStore.transaction = callback => store.transaction(() => {
+      assertLocalMutation(scope);
       const previous = saved(b.session_id);
       if (previous) return { existing: true };
       const result = callback();

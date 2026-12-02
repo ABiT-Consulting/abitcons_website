@@ -27,3 +27,9 @@ A separate ABIT-DEV-LINUX activation receipt must record exact artifact/full man
 ## Cleanup
 
 Stop only the recorded Support DEV process and close its new preview tab after owner review; preserve the existing Chrome/profile/relay/live DevPulse and other applications. Keep candidate evidence, native SaveIntents and any native-record reconciliation data. Never delete ledger or private session/state data as a substitute for reconciliation. The pre-existing W01 viewer cleanup remains separately scoped to its recorded arrangement.
+
+## Verified loopback presentation and lifecycle
+
+The sealed website normally displays the Support workspace only on its dedicated Support hostnames. A verified opt-in DEV runtime marks only its served index HTML with an explicit loopback meta entry; the frontend accepts that marker only on localhost/127.0.0.1. Production Support hosts and other website hosts retain their prior presentation. No CSS, Client screen, or live routing change enables the preview. Azure additionally renders the installed sealed candidate in its own synthetic headless Chrome and checks the actual visible Support login, so a health-only success cannot pass this entry check.
+
+DEV expiry and SIGTERM/SIGINT close admission, synchronously quiesce owned isolated clocks, drain already-dispatched async handlers, then close the stores and real OS ownership handle. Closing a browser connection does not close the ledger underneath an outstanding native reply. Cleanup failure keeps admission closed and retains the actual process/ownership handle for review. Preview mode has no timer and explicitly records a preview-only shutdown; it creates no writer fencing proof.

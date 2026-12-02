@@ -1,5 +1,6 @@
 // Azure-only installed-candidate preview checks. No credentials or ERP writes.
 import assert from "node:assert/strict";
+import { inspectSupportPreviewBrowser } from "./inspect-support-preview-browser.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -47,6 +48,9 @@ try {
   assert.equal(createHash("sha256").update(bytes).digest("hex"),
     createHash("sha256").update(readFileSync(join(release,"dist"+asset))).digest("hex"));
   checks.push("served-frontend-matches-sealed-artifact");
+  assert.match(html, /<meta name="abit-support-dev-runtime" content="verified-loopback">/);
+  const browserEntry=await inspectSupportPreviewBrowser({baseUrl,directory:base});
+  checks.push("installed-browser-support-login-visible");
   response=await fetch(baseUrl+"/api/support/admin/tasks/SYNTHETIC/notify",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
   assert.equal(response.status,503);assert.equal((await response.json()).code,"SUPPORT_DEV_PREVIEW_READ_ONLY");
   checks.push("preview-native-and-message-writes-denied");
@@ -66,7 +70,7 @@ try {
   checks.push("listener-unreachable-on-nonloopback-interfaces");
   child.kill("SIGTERM");await Promise.race([finished,delay(10000).then(()=>{throw Error("Graceful preview shutdown timed out");})]);
   assert.equal(exit.code,0);checks.push("graceful-private-store-shutdown");
-  const result={sourceCommit:proof.sourceCommit,buildId:process.env.BUILD_BUILDID,checks,passed:checks.length,
+  const result={sourceCommit:proof.sourceCommit,buildId:process.env.BUILD_BUILDID,checks,passed:checks.length,browserEntry,
     synthetic:true,installedAzurePreview:true,installedAbitDevLinux:false,nativeErpAcceptance:false,productionDeployed:false};
   writeFileSync(output,JSON.stringify(result,null,2)+"\n");console.log(JSON.stringify(result));
 } catch(error) {

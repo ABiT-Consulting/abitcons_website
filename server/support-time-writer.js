@@ -1,5 +1,5 @@
 import { normalizeSupportTimeIdentityPolicy, matchesSupportTimesheetOwner } from "./support-time-identity.js";
-import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
+import { verifiedSupportWriterOwnership, assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -198,6 +198,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     }
     const bodyJson = JSON.stringify(body), bodyHash = hash(bodyJson);
     return atomic(db, () => {
+      assertSupportLocalTimeMutation(providers, scope, { erpSite });
       const old = db.prepare("SELECT * FROM support_timer_saves WHERE session_id=?").get(input.sessionId);
       if (old) {
         if (old.erp_site !== erpSite || old.erp_user !== scope.erpUser || old.body_hash !== bodyHash ||
@@ -286,6 +287,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     })) fail(409, "Frozen time crosses a native daylight-saving transition; exact native interval mapping needs review.");
     await checkIdentity(scope, "save", hooks, intent);
     const claimed = atomic(db, () => {
+      assertSupportLocalTimeMutation(providers, scope, { erpSite });
       const changed = db.prepare("UPDATE support_timer_saves SET state='DISPATCHED',updated_ms=? WHERE session_id=? AND state='PENDING'")
         .run(now(), id);
       if (Number(changed.changes) === 1) callback(hooks.onDispatch, { sessionId: id, bodyHash: intent.body_hash });

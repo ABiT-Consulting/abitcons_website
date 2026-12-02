@@ -1,3 +1,4 @@
+import { createSupportDevLifecycle } from "./support-dev-lifecycle.js";
 import { normalizeSupportTimeIdentityPolicy } from "./support-time-identity.js";
 import { DatabaseSync } from "node:sqlite";
 import { createSupportTimeLedgerReports } from "./support-time-ledger-reports.js";
@@ -42,11 +43,22 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
     return load === "loaded" && ["inactive", "failed"].includes(active);
   });
   return ({ erpSite, providers }) => {
-    let store = null, ownership = null, closed = false;
+    let store = null, ownership = null, lifecycle = null, closed = false;
+    const release = () => {
+      if (closed) return;
+      // Retain the OS owner if the ledger cannot close cleanly.
+      if (store?.db?.isOpen) store.db.close();
+      ownership?.close();
+      closed = true;
+    };
     const close = () => {
       if (closed) return;
-      closed = true;
-      try { store?.db?.close(); } finally { ownership?.close(); }
+      if (lifecycle) {
+        const result = lifecycle.quiesce({ reason: "SHUTDOWN" });
+        if (!result.verified) throw Object.assign(unavailable("Isolated DEV cleanup failed; running evidence and ownership are preserved."),
+          { code: result.errorCode, cleanup: result });
+      }
+      release();
     };
     try {
       const config = readJson(configFile);
@@ -75,7 +87,7 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       if (config.ownershipMode === "ISOLATED_DEV") {
         ownership = acquireIsolatedDevLedger({ config, runtimeIdentity: checks.runtimeIdentity, now, assertConfig });
         ledgerPath = ownership.ledgerPath;
-        assertWriter = async scope => ownership.assertWriter(scope);
+        assertWriter = async scope => { lifecycle?.assertOpen(); return ownership.assertWriter(scope); };
       } else {
         ledgerPath = realpathSync(config.ledgerPath);
         if (!lstatSync(ledgerPath).isFile()) throw unavailable("The existing authoritative ledger is unavailable.");
@@ -111,7 +123,7 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
             ownershipMode: "EXISTING_LEDGER_HANDOFF", erpSite, ledgerId: config.ledgerId, writerId: config.writerId };
         };
       }
-      store = new TimeSessionStore(ledgerPath);
+      store = new TimeSessionStore(ledgerPath, { now });
       ownership?.attach(store);
       const assertDevActor = scope => {
         if (ownership && (scope.erpSite !== erpSite || !config.approvedDevUserIds.includes(scope.erpUser))) {
@@ -161,6 +173,10 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
           return result;
         },
       };
+      if (ownership) scopedProviders.assertLocalWriter = scope => {
+        lifecycle?.assertOpen();
+        return ownership.assertWriter(scope);
+      };
       if (ownership && typeof providers.createTimesheet === "function") {
         scopedProviders.createTimesheet = async (scope, body, evidence) => {
           await assertWriter(scope);
@@ -169,7 +185,11 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
               body.time_logs.some(row => !config.approvedDevProjectIds.includes(row.project))) {
             throw unavailable("This native time write is outside the reviewed DEV record scope.");
           }
-          return providers.createTimesheet(scope, body, evidence);
+          const assertDispatch = () => scopedProviders.assertLocalWriter(scope);
+          assertDispatch();
+          // Server-only callback is rechecked after the native adapter's awaited
+          // validations and immediately before its actual HTTP POST.
+          return providers.createTimesheet(scope, body, Object.freeze({ ...evidence, assertDispatch }));
         };
       }
       const timer = createSupportDevPulseTimer({ erpSite, store, ledgerId: config.ledgerId, writerId: config.writerId,
@@ -177,9 +197,11 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       const multiTime = createSupportMultiTime({ erpSite, store, timer, providers: scopedProviders });
       const reportLedger = typeof scopedProviders.authorizeReport === "function" ? createSupportTimeLedgerReports({
         erpSite, store, nativeWriter: timer.nativeWriter, authorize: scopedProviders.authorizeReport }) : null;
-      return { ...timer, multiTime, reportLedger, close, configurationIdentity: ownership?.identity || null };
+      if (ownership) lifecycle = createSupportDevLifecycle({ store, ownership, config });
+      return { ...timer, multiTime, reportLedger, close, configurationIdentity: ownership?.identity || null,
+        ...(lifecycle ? { quiesce: lifecycle.quiesce } : {}) };
     } catch (error) {
-      close();
+      release();
       const configurationFailureCode = typeof error.code === "string" && /^ISOLATED_DEV_[A-Z_]+$/.test(error.code) ?
         error.code : "DEV_TIMER_CONFIGURATION_INVALID";
       return { ...createSupportDevPulseTimer({ erpSite }), configurationFailureCode };

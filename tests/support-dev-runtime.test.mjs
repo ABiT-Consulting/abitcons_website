@@ -70,3 +70,13 @@ test("W16 native DEV mode still enforces loopback and expiry without granting ap
   current=Date.parse("2026-12-04T00:00:00Z");
   assert.equal(r.checkRequest(request,"/api/signin").code,"SUPPORT_DEV_RUNTIME_EXPIRED");
 });
+
+test("W16 only a verified runtime marks sealed HTML for the visible loopback entry",t=>{
+  const r=fixture(t).open(),source='<!doctype html><html><head><title>Existing</title></head><body>Unchanged</body></html>';
+  const rendered=r.renderIndex(source);
+  assert.equal(rendered.replace('<meta name="abit-support-dev-runtime" content="verified-loopback">\n',''),source);
+  assert.equal((rendered.match(/abit-support-dev-runtime/g)||[]).length,1);
+  assert.throws(()=>r.renderIndex(rendered),/already marked/);
+  assert.throws(()=>r.renderIndex('<body>invalid entry</body>'),/entry is invalid/);
+  assert.equal(r.expiresAtMs,Date.parse('2026-12-03T00:00:00Z'));
+});
