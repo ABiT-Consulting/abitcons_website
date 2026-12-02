@@ -33,7 +33,7 @@ const time = (identity = admin) => ({
   ] },
 });
 const started = (identity = admin) => ({
-  ...identityFor(identity), id: "SESSION-1", taskId: TASK, status: "running", elapsedSeconds: 0, saveState: "NOT_REQUESTED",
+  ...identityFor(identity), verified: true, id: "SESSION-1", taskId: TASK, status: "running", elapsedSeconds: 0, saveState: "NOT_REQUESTED",
 });
 const verifiedAssignment = (requestId, patch = {}) => ({
   requestId, taskId: TASK, assignee: TARGET, state: "VERIFIED", verified: true,
@@ -268,7 +268,7 @@ test("uncertain Start retries keep one request ID and reject changed task or des
 test("Start rejects mismatched native identity, task or session state without discarding the request", async () => {
   for (const patch of [
     { erpUser: "other@example.test" }, { erpSite: "https://other.fixture.test" },
-    { taskId: "TASK-OTHER" }, { id: "" }, { status: "completed" },
+    { taskId: "TASK-OTHER" }, { id: "" }, { status: "completed" }, { verified: false },
   ]) {
     const f = await timeReady({ handle: (path, args) => path === "/api/support/time" && args.method
       ? { ...started(), ...patch } : undefined });
