@@ -287,7 +287,7 @@ test('W14 adds current W10 columns without reclassifying old binding or altering
         timesheet TEXT,created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL);`);
       store.db.prepare('INSERT INTO support_timer_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run('single-old', SITE, 'staff@fixture.test',
         'ERP Company', 'TASK-1', 'PROJECT-1', 'APP-OLD', '{"applicationId":"APP-OLD"}', 'EMPLOYEE-OLD', 'Support', 'Retain old description', '{}', AT - 60000);
-      store.db.prepare('INSERT INTO support_timer_saves VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run('single-old', SITE, 'staff@fixture.test',
+      store.db.prepare('INSERT INTO support_timer_saves VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('single-old', SITE, 'staff@fixture.test',
         '{"doctype":"Timesheet","docstatus":0}', 'frozen-old-body', '[old-save-correlation]', 60, 'UNCERTAIN', null, AT - 60000, AT);
       const before = snapshot(store.db);
       const result = await rehearseCandidateMigration({ sourcePath: source, outputDirectory: join(directory, 'rehearsal'),
