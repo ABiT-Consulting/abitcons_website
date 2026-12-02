@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks } from "../src/support-staff-ui.js";
+import { renderSupportAdminDashboard } from "../src/support-dashboard-ui.js";
+
+const client = { accountKind: "Client", roles: ["Client"], capabilities: ["client:portal", "client:task:create"], erpUser: "client@example.test" };
+const staff = { accountKind: "Staff", roles: ["Assignee"], capabilities: ["staff:tasks:read"], erpUser: "worker@example.test" };
+const admin = { ...staff, roles: ["Assignee", "Admin"], capabilities: ["staff:tasks:read", "admin:manage"] };
+
+test("Client navigation stays on existing views and rejects staff routes", () => {
+  const access = supportWorkspaceAccess(client);
+  assert.equal(access.defaultTab, "dashboard");
+  for (const tab of ["dashboard", "tasks", "new-task", "projects", "account"]) assert.equal(supportTabFor(access, tab), tab);
+  assert.equal(supportTabFor(access, "my-tasks"), "dashboard");
+  assert.equal(access.canCreateClientTask, true);
+});
+
+test("Assignee lands on My Tasks without Admin or Client create access", () => {
+  const access = supportWorkspaceAccess(staff);
+  assert.equal(access.defaultTab, "my-tasks");
+  assert.equal(supportTabFor(access, "dashboard"), "my-tasks");
+  assert.equal(supportTabFor(access, "new-task"), "my-tasks");
+  assert.equal(access.isAdmin, false);
+  assert.equal(access.canCreateClientTask, false);
+  assert.equal(supportWorkspaceAccess(admin).isStaff, true);
+  assert.equal(supportTabFor(supportWorkspaceAccess(admin), "my-tasks"), "my-tasks");
+});
+
+test("Stored Admin flags and conflicting server claims cannot produce privileged navigation", () => {
+  for (const response of [
+    { isSupportAdmin: true, clientCode: "ADMIN" },
+    { ...client, isSupportAdmin: true, roles: ["Client", "Admin"] },
+    { ...staff, roles: ["Admin"] },
+    { ...staff, capabilities: ["staff:tasks:read", "admin:manage"] },
+    { ...admin, accountKind: "Client" },
+  ]) assert.equal(supportWorkspaceAccess(response).kind, "Denied");
+  assert.equal(supportWorkspaceAccess({ ...client, isSupportAdmin: true }).isAdmin, false);
+});
+
+test("Client workspace never requests a staff endpoint", async () => {
+  const paths = [];
+  const result = await loadVerifiedSupportWorkspace(async path => { paths.push(path); return client; });
+  assert.deepEqual(paths, ["/api/support/overview"]);
+  assert.equal(result.access.kind, "Client");
+  assert.equal(result.myTasks, null);
+});
+
+test("Admin personal tasks come from the canonical backend endpoint without truncation", async () => {
+  const tasks = Array.from({ length: 85 }, (_, index) => ({ id: "TASK-" + index, title: "Assigned " + index, stage: "Open" }));
+  const paths = [];
+  const result = await loadVerifiedSupportWorkspace(async path => {
+    paths.push(path);
+    return path.endsWith("my-tasks") ? { ...admin, tasks } : { ...admin, tasks: [{ id: "UNRELATED" }] };
+  });
+  assert.deepEqual(paths, ["/api/support/overview", "/api/support/my-tasks"]);
+  const html = renderSupportMyTasks(result.myTasks, { login: "worker" });
+  assert.match(html, /85 assigned task/);
+  assert.match(html, /TASK-84/);
+  assert.doesNotMatch(html, /UNRELATED|data-admin-notify-task|Create Support Task/);
+});
+
+test("Permission or principal change between requests rejects stale Admin presentation", async () => {
+  for (const changed of [staff, { ...admin, erpUser: "other@example.test" }]) {
+    await assert.rejects(loadVerifiedSupportWorkspace(async path => path.endsWith("my-tasks") ? changed : admin),
+      { status: 409, code: "SUPPORT_ROLE_CHANGED" });
+  }
+});
+
+test("Temporary assignment failure is distinguished from an empty assigned list", async () => {
+  const result = await loadVerifiedSupportWorkspace(async path => {
+    if (path.endsWith("my-tasks")) throw Object.assign(new Error("ERP temporarily unavailable"), { status: 503 });
+    return admin;
+  });
+  assert.equal(result.myTasks, null);
+  assert.match(renderSupportMyTasks(result.myTasks, {}, result.myTasksError), /ERP temporarily unavailable/);
+  assert.doesNotMatch(renderSupportMyTasks(result.myTasks, {}, result.myTasksError), /No tasks are currently/);
+});
+
+test("Personal task titles are escaped and Admin summary never infers assignment from username", () => {
+  const dangerous = { id: 'TASK-"', title: "<script>alert(1)</script>", assignedUsers: ["worker@other.test"] };
+  assert.doesNotMatch(renderSupportMyTasks({ tasks: [dangerous] }, {}), /<script>/);
+  const html = renderSupportAdminDashboard({ tasks: [dangerous], companies: [], projects: [] },
+    { login: "worker", email: "worker@example.test" }, { tasks: [] });
+  const personal = html.split("My assigned tasks")[1];
+  assert.ok(personal);
+  assert.doesNotMatch(personal, /data-admin-open-task/);
+});

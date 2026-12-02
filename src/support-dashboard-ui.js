@@ -61,7 +61,7 @@ const taskRow = (task, admin=false) => {
    (admin?'<td><button class="sp-row-action" type="button" data-admin-notify-task="'+esc(id)+'">Notify</button></td>':"")+'</tr>';
 };
 
-export function renderSupportAdminDashboard(overview, user) {
+export function renderSupportAdminDashboard(overview, user, personal = null) {
   const companies=overview.companies||[], projects=overview.projects||[], tasks=overview.tasks||[];
   const n={open:0,working:0,completed:0,blocked:0,cancelled:0};
   tasks.forEach(t=>{n[taskState(t.stage)]++;});
@@ -95,14 +95,13 @@ export function renderSupportAdminDashboard(overview, user) {
   const companySection=panel("Companies overview","Project and task health across all support-enabled companies.",
     companyTable,'<button class="sp-plain-btn" type="button" data-admin-scroll-tasks>View tasks '+icon("chevron")+'</button>');
   const statSection=panel("Task status","Live ERPNext task status breakdown.",statusHtml+alerts);
-  const email=String(user?.email||user?.login||"").toLowerCase();
-  const username=String(user?.login||"").toLowerCase();
-  const mine=tasks.filter(t=>(t.assignedUsers||[]).some(id=>
-    id.toLowerCase()===email||id.toLowerCase()===username||id.toLowerCase().split("@")[0]===username));
-  const mineHtml=mine.length?mine.slice(0,6).map(t=>'<button type="button" class="sp-my-task" data-admin-open-task="'+esc(t.erpTaskId||t.id)+'">'+
+  // Personal assignments come only from the current server-scoped My Tasks response.
+  const mine=Array.isArray(personal?.tasks) ? personal.tasks : [];
+  const mineHtml=personal?.error ? '<p class="sp-empty" role="status">'+esc(personal.error)+'</p>' :
+    mine.length?mine.slice(0,6).map(t=>'<button type="button" class="sp-my-task" data-admin-open-task="'+esc(t.erpTaskId||t.id)+'">'+
     '<span class="sp-state-dot sp-state-dot--'+taskState(t.stage)+'"></span><span><strong>'+esc(short(t.title,50))+
     '</strong><small>'+esc(t.company)+' · '+esc(t.project)+'</small></span>'+statusPill(t.stage)+'</button>').join(""):
-    '<p class="sp-empty">No ERP tasks currently assigned to your user.</p>';
+    '<p class="sp-empty">'+(personal?'No ERP tasks currently assigned to your user.':'Assigned tasks have not been loaded.')+'</p>';
   const projectsHtml=projects.slice(0,8).map(p=>
     '<div class="sp-project-row"><div><strong>'+esc(p.title)+'</strong><small>'+esc(p.company)+' · '+esc(p.stage)+'</small></div>'+
     bar(p.progress)+'<span>'+Math.round(Number(p.progress)||0)+'%</span></div>').join("")||
@@ -122,7 +121,7 @@ export function renderSupportAdminDashboard(overview, user) {
       {label:"Open tasks",value:n.open,icon:"clock",tone:"red",note:n.working+" in progress"}])+
     '<div class="sp-columns"><div>'+companySection+'</div><div>'+statSection+'</div></div>'+
     taskPanel+'<div class="sp-columns sp-columns--secondary">'+panel("Projects snapshot","Live progress from ERPNext.",projectsHtml)+
-    panel("My assigned tasks","Tasks assigned specifically to your ERP user.",mineHtml)+'</div>'+
+    panel("My assigned tasks","Tasks assigned specifically to your ERP user.",mineHtml,'<button type="button" class="sp-plain-btn" data-admin-go-my-tasks>View all My Tasks '+icon("chevron")+'</button>')+'</div>'+
     '<div class="support-admin-notice" role="status" data-admin-notice hidden></div>';
 }
 

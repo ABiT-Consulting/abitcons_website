@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
+import { createSupportV2Routes } from "./support-v2-routes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -1361,6 +1362,8 @@ const serveStatic = (request, response, requestUrl) => {
   createReadStream(filePath).pipe(response);
 };
 
+const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
+
 const server = createServer(async (request, response) => {
   const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
 
@@ -1389,6 +1392,8 @@ const server = createServer(async (request, response) => {
       await handleSupportOverview(request, response);
       return;
     }
+
+    if (await supportV2Routes(request, response, requestUrl)) return;
 
     const notifyMatch = requestUrl.pathname.match(/^\/api\/support\/admin\/tasks\/([^/]+)\/notify$/);
     if (notifyMatch && request.method === "POST") {

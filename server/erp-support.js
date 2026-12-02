@@ -2,6 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { resolveSupportIdentity, requireCapability } from "./support-identity.js";
+import { createWorkItemRegistry, normalizeErpSite, canClientAccessTask, assertClientTaskAccess,
+  canEmitClientIntakeAlert } from "./support-work-items.js";
+import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./support-enrollments.js";
 
 const trim = (value) => String(value ?? "").trim();
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
@@ -44,19 +48,37 @@ export function createErpSupportService({ rootDir }) {
       login TEXT NOT NULL,
       full_name TEXT NOT NULL,
       customer TEXT NOT NULL,
+      erp_site TEXT NOT NULL DEFAULT '',
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_erp_support_sessions_expiry
       ON erp_support_sessions(expires_at);
   `);
+  const erpSite = normalizeErpSite(baseUrl);
+  if (!db.prepare("PRAGMA table_info(erp_support_sessions)").all().some(column => column.name === "erp_site")) {
+    db.exec("ALTER TABLE erp_support_sessions ADD COLUMN erp_site TEXT NOT NULL DEFAULT ''");
+  }
+  const workItems = createWorkItemRegistry({ db, erpSite });
+  const enrollments = createSupportEnrollmentStore({ db, erpSite,
+    manifestPath: process.env.SUPPORT_ENROLLMENTS_FILE
+      ? resolve(rootDir, process.env.SUPPORT_ENROLLMENTS_FILE) : "" });
+  const visibilityReview = loadReviewedVisibilityManifest(process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE
+    ? resolve(rootDir, process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE) : "", erpSite);
+  if (visibilityReview) workItems.importReviewedLegacy(visibilityReview.records,
+    { reviewId: visibilityReview.reviewId, reviewedBy: visibilityReview.reviewedBy });
+  const identityPayload = session => ({
+    erpUser: session.erpUser, accountKind: session.accountKind,
+    roles: session.roles, capabilities: session.capabilities, isSupportAdmin: session.isSupportAdmin,
+  });
+  const missingTask = () => Object.assign(new Error("Task not found."), { status: 404 });
   const insertSession = db.prepare(`
     INSERT INTO erp_support_sessions
-      (token_hash, erp_user, login, full_name, customer, expires_at)
-    VALUES (?, ?, ?, ?, ?, datetime('now', ?))
+      (token_hash, erp_user, login, full_name, customer, erp_site, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, datetime('now', ?))
   `);
   const getSession = db.prepare(`
-    SELECT erp_user, login, full_name, customer, expires_at
+    SELECT erp_user, login, full_name, customer, erp_site, expires_at
     FROM erp_support_sessions
     WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
   `);
@@ -207,26 +229,8 @@ export function createErpSupportService({ rootDir }) {
   };
   const validateMappedUser = async (erpUser, verifiedCookie = "") => {
     const doc = await fetchVerifiedUser(erpUser, verifiedCookie);
-    const isSupportAdmin = Number(doc?.custom_support_admin || 0) === 1;
-    if (!doc?.enabled || (!isSupportAdmin && Number(doc.custom_support_portal_enabled || 0) !== 1)) {
-      const error = new Error("This ERP user is not enabled for the support portal.");
-      error.status = 403;
-      throw error;
-    }
-    const customer = isSupportAdmin ? "__SUPPORT_ADMIN__" : trim(doc.custom_support_customer);
-    if (!customer) {
-      const error = new Error("No support customer is assigned to this ERP user.");
-      error.status = 403;
-      throw error;
-    }
-    return {
-      erpUser: doc.name,
-      login: trim(doc.username) || doc.name,
-      fullName: trim(doc.full_name) || trim(doc.first_name) || trim(doc.username) || doc.name,
-      email: trim(doc.custom_support_email) || trim(doc.email) || doc.name,
-      customer,
-      isSupportAdmin,
-    };
+    return resolveSupportIdentity(doc, { expectedErpUser: erpUser,
+      enrollment: enrollments.get(erpUser, doc) });
   };
 
   // Frappe can accept the email ID while rejecting its short username.
@@ -339,7 +343,7 @@ export function createErpSupportService({ rootDir }) {
     deleteExpired.run();
     const token = randomBytes(32).toString("base64url");
     const ttlHours = Math.max(1, Math.min(Number(process.env.SUPPORT_SESSION_TTL_HOURS || 8), 24));
-    insertSession.run(hashToken(token), mapped.erpUser, mapped.login, mapped.fullName, mapped.customer, "+" + ttlHours + " hours");
+    insertSession.run(hashToken(token), mapped.erpUser, mapped.login, mapped.fullName, mapped.customer, erpSite, "+" + ttlHours + " hours");
     if (mapped.erpUser === "Administrator") {
       // Limit in-memory ERP session cookies to the verified support TTL.
       const now = Date.now();
@@ -357,10 +361,11 @@ export function createErpSupportService({ rootDir }) {
       login: mapped.login,
       name: mapped.fullName,
       email: mapped.email,
-      company: { name: mapped.isSupportAdmin ? "ABiT Support Admin" : mapped.customer, code: mapped.isSupportAdmin ? "ADMIN" : mapped.customer },
-      isSupportAdmin: mapped.isSupportAdmin,
-      clientCode: mapped.isSupportAdmin ? "ADMIN" : mapped.customer,
-      supportUrl: "#support-portal/" + encodeURIComponent(mapped.isSupportAdmin ? "ADMIN" : mapped.customer),
+      company: { name: mapped.isSupportAdmin ? "ABiT Support Admin" : mapped.accountKind === "Staff" ? "ABiT Support Team" : mapped.customer,
+        code: mapped.isSupportAdmin ? "ADMIN" : mapped.accountKind === "Staff" ? "STAFF" : mapped.customer },
+      ...identityPayload(mapped),
+      clientCode: mapped.isSupportAdmin ? "ADMIN" : mapped.accountKind === "Staff" ? "STAFF" : mapped.customer,
+      supportUrl: "#support-portal/" + encodeURIComponent(mapped.isSupportAdmin ? "ADMIN" : mapped.accountKind === "Staff" ? "STAFF" : mapped.customer),
     };
   };
 
@@ -374,7 +379,7 @@ export function createErpSupportService({ rootDir }) {
 
   const requireSession = async (request) => {
     const session = getSessionFromRequest(request);
-    if (!session) {
+    if (!session || session.erp_site !== erpSite) {
       const error = new Error("Your support session has expired. Please sign in again.");
       error.status = 401;
       throw error;
@@ -393,7 +398,9 @@ export function createErpSupportService({ rootDir }) {
       ? privilegedEntry.cookie
       : "";
     const current = await validateMappedUser(session.erp_user, privilegedCookie);
-    if (current.customer !== session.customer) {
+    const staffMembershipUnchanged = current.accountKind === "Staff" &&
+      ["__SUPPORT_ADMIN__", "__SUPPORT_STAFF__"].includes(session.customer);
+    if (current.customer !== session.customer && !staffMembershipUnchanged) {
       const error = new Error("Your ERP support mapping has changed. Please sign in again.");
       error.status = 401;
       throw error;
@@ -447,31 +454,44 @@ export function createErpSupportService({ rootDir }) {
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
 
+  const assignedTaskIds = async session => {
+    requireCapability(session, "staff:tasks:read");
+    const assignments = await erpListAll("ToDo", {
+      fields: ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      filters: [["allocated_to", "=", session.erpUser], ["reference_type", "=", "Task"], ["status", "=", "Open"]],
+      orderBy: "name asc",
+    });
+    return new Set(assignments.filter(row => row.allocated_to === session.erpUser &&
+      row.reference_type === "Task" && row.status === "Open" && trim(row.reference_name))
+      .map(row => row.reference_name));
+  };
+
   const getAccessibleTask = async (session, taskId) => {
     const requestedTask = trim(taskId);
-    if (!requestedTask) {
-      const error = new Error("Task ID is required.");
-      error.status = 422;
-      throw error;
-    }
+    if (!requestedTask) throw missingTask();
+    const mapping = workItems.get(requestedTask);
+    if (session.accountKind === "Client" && !mapping?.customerVisible) throw missingTask();
+    if (session.accountKind === "Staff" && !session.isSupportAdmin &&
+        !(await assignedTaskIds(session)).has(requestedTask)) throw missingTask();
 
     let task;
     try {
       task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(requestedTask))).data;
     } catch (error) {
-      const safeError = new Error("Support task was not found.");
-      safeError.status = error?.status === 404 ? 404 : 403;
-      throw safeError;
+      if (error.status >= 500) throw Object.assign(new Error("Task service is unavailable."), { status: 503 });
+      throw missingTask();
     }
-
-    const projects = await getAccessibleProjects(session);
-    const allowedProjects = new Set(projects.map((project) => project.name));
-    if (!task?.project || !allowedProjects.has(task.project)) {
-      const error = new Error("You do not have access to this support task.");
-      error.status = 403;
-      throw error;
+    if (!task || task.name !== requestedTask) throw missingTask();
+    if (session.accountKind === "Client") {
+      const projects = await getAccessibleProjects(session);
+      const project = projects.find(item => item.name === task.project);
+      assertClientTaskAccess(mapping, { erpSite, customer: session.customer,
+        projectCustomer: project?.custom_support_customer });
+    } else if (session.isSupportAdmin && !mapping) {
+      const projects = await getAccessibleProjects(session);
+      if (!projects.some(item => item.name === task.project) &&
+          !(await assignedTaskIds(session)).has(requestedTask)) throw missingTask();
     }
-
     return task;
   };
 
@@ -576,6 +596,7 @@ export function createErpSupportService({ rootDir }) {
   const addTaskReply = async (request, taskId, body) => {
     const session = await requireSession(request);
     const task = await getAccessibleTask(session, taskId);
+    requireCapability(session, session.accountKind === "Client" ? "client:task:reply" : "staff:tasks:read");
     const message = trim(body?.message ?? body?.content).slice(0, 8000);
 
     if (!message) {
@@ -613,11 +634,7 @@ export function createErpSupportService({ rootDir }) {
 
   const notifyTaskAssignees = async (request, taskId, body) => {
     const session = await requireSession(request);
-    if (!session.isSupportAdmin) {
-      const error = new Error("Support Admin permission required.");
-      error.status = 403;
-      throw error;
-    }
+    requireCapability(session, "admin:task:notify");
     const task = await getAccessibleTask(session, taskId);
     const message = trim(body?.message).slice(0, 4000);
     if (!message) {
@@ -687,11 +704,16 @@ export function createErpSupportService({ rootDir }) {
   };
   const overview = async (request) => {
     const session = await requireSession(request);
+    if (session.accountKind === "Staff" && !session.isSupportAdmin) return buildMyTasksOverview(session);
     const supportedCustomers = session.isSupportAdmin ? await getSupportedCustomers() : [session.customer];
     const projects = await getAccessibleProjects(session, supportedCustomers);
     const projectByName = new Map(projects.map((project) => [project.name, project]));
     const projectNames = projects.map((p) => p.name);
-    const tasks = await getTasks(projectNames);
+    const availableTasks = await getTasks(projectNames);
+    const mappings = workItems.getMany(availableTasks.map(task => task.name));
+    const tasks = session.accountKind === "Client" ? availableTasks.filter(task =>
+      canClientAccessTask(mappings.get(task.name), { erpSite, customer: session.customer,
+        projectCustomer: projectByName.get(task.project)?.custom_support_customer })) : availableTasks;
     const taskAssigneeNames = await getTaskAssigneeNames(tasks);
 
     const taskCards = tasks.map((task) => ({
@@ -710,6 +732,8 @@ export function createErpSupportService({ rootDir }) {
       assignedTo: parseTaskAssignees(task._assign).map((id) => taskAssigneeNames.get(id) || id).join(", ") || "Unassigned",
       completedBy: /completed|closed/i.test(task.status || "") ? task.modified_by || "" : "",
       syncStatus: "ERPNext",
+      origin: mappings.get(task.name)?.origin || "ERP_IMPORT",
+      isClientIntake: canEmitClientIntakeAlert(mappings.get(task.name)),
     }));
 
     const openTasks = taskCards.filter((task) => !/completed|closed|cancelled/i.test(task.stage));
@@ -727,7 +751,9 @@ export function createErpSupportService({ rootDir }) {
         inProgressTasks: related.filter((task) => /progress|pending|working/i.test(task.stage)).length,
         completedTasks: related.filter((task) => /completed|closed/i.test(task.stage)).length,
         blockedTasks: related.filter((task) => /blocked|hold/i.test(task.stage)).length,
-        progress: Number(project.percent_complete || 0),
+        progress: session.accountKind === "Client"
+          ? related.length ? Math.round(related.filter(task => /completed|closed/i.test(task.stage)).length * 100 / related.length) : 0
+          : Number(project.percent_complete || 0),
         erpProjectId: project.name,
       };
     });
@@ -768,13 +794,13 @@ export function createErpSupportService({ rootDir }) {
         completedTasks: taskCards.filter((task) => /completed|closed/i.test(task.stage)).length,
         lastUpdated: new Date().toISOString(),
       },
-      isSupportAdmin: session.isSupportAdmin,
+      ...identityPayload(session),
       companies,
       tickets,
       projects: projectCards,
       tasks: taskCards,
-      clientCode: session.customer,
-      companyName: session.customer,
+      clientCode: session.isSupportAdmin ? "ADMIN" : session.customer,
+      companyName: session.isSupportAdmin ? "ABiT Support Admin" : session.customer,
       login: session.login,
     };
   };
@@ -803,11 +829,7 @@ export function createErpSupportService({ rootDir }) {
 
   const createTask = async (request, body) => {
     const session = await requireSession(request);
-    if (session.isSupportAdmin) {
-      const error = new Error("Support admins monitor tasks; create new tasks from the client workspace.");
-      error.status = 403;
-      throw error;
-    }
+    requireCapability(session, "client:task:create");
     const subject = trim(body?.subject).slice(0, 180);
     const details = trim(body?.message ?? body?.details).slice(0, 10000);
     if (!subject || !details) {
@@ -837,6 +859,9 @@ export function createErpSupportService({ rootDir }) {
       priority,
     })).data;
 
+    // The origin is determined by this authenticated intake path, never by browser claims.
+    workItems.record({ erpTaskId: created.name, origin: "CLIENT_TICKET", customerVisible: true },
+      { actor: session.erpUser, reason: "Authenticated Client intake created the ERP Task" });
     const attachments = Array.isArray(body?.attachments) ? body.attachments.slice(0, 5) : [];
     const attachmentErrors = [];
     let attachmentCount = 0;
@@ -864,6 +889,116 @@ export function createErpSupportService({ rootDir }) {
     };
   };
 
+  const buildMyTasksOverview = async session => {
+    const ids = [...await assignedTaskIds(session)];
+    const tasks = [];
+    for (let start = 0; start < ids.length; start += 200) {
+      const batch = await erpListAll("Task", {
+        fields: ["name", "subject", "status", "description", "project", "priority", "exp_end_date", "modified", "_assign"],
+        filters: [["name", "in", ids.slice(start, start + 200)]], orderBy: "modified desc",
+      });
+      const allowed = new Set(ids.slice(start, start + 200));
+      tasks.push(...batch.filter(task => allowed.has(task.name)));
+    }
+    const uniqueTasks = [...new Map(tasks.map(task => [task.name, task])).values()];
+    const taskCards = uniqueTasks.map(task => ({
+      id: task.name, erpTaskId: task.name, title: task.subject || task.name,
+      stage: task.status || "Open", project: task.project || "", company: "",
+      deadline: task.exp_end_date || null, description: task.description || "",
+      priority: task.priority || "Medium", updatedAt: task.modified,
+      assignedUsers: [session.erpUser], assignedTo: session.fullName || session.erpUser,
+      origin: workItems.get(task.name)?.origin || "ERP_IMPORT", isClientIntake: false, syncStatus: "ERPNext",
+    }));
+    const projectIds = [...new Set(taskCards.map(task => task.project).filter(Boolean))];
+    const projectDetails = new Map();
+    for (let start = 0; start < projectIds.length; start += 200) {
+      const wanted = new Set(projectIds.slice(start, start + 200));
+      const rows = await erpListAll("Project", { fields: ["name", "project_name", "status"],
+        filters: [["name", "in", [...wanted]]], orderBy: "name asc" });
+      rows.filter(project => wanted.has(project.name)).forEach(project => projectDetails.set(project.name, project));
+    }
+    const projects = projectIds.map(id => {
+      const related = taskCards.filter(task => task.project === id);
+      const completed = related.filter(task => /completed|closed/i.test(task.stage)).length;
+      return { id, title: projectDetails.get(id)?.project_name || id, erpProjectId: id,
+        stage: projectDetails.get(id)?.status || "Unknown", totalTasks: related.length,
+        openTasks: related.filter(task => !/completed|closed|cancelled/i.test(task.stage)).length,
+        inProgressTasks: related.filter(task => /progress|pending|working/i.test(task.stage)).length,
+        completedTasks: completed, blockedTasks: related.filter(task => /blocked|hold/i.test(task.stage)).length,
+        progress: related.length ? Math.round(completed * 100 / related.length) : 0 };
+    });
+    const active = taskCards.filter(task => !/completed|closed|cancelled/i.test(task.stage));
+    return { ...identityPayload(session), tasks: taskCards, projects, tickets: [], companies: [],
+      login: session.login, clientCode: session.isSupportAdmin ? "ADMIN" : "STAFF",
+      companyName: "ABiT Support Team", summary: { totalTasks: taskCards.length,
+        activeTasks: active.length, openTickets: 0, activeProjects: projects.length,
+        completedTasks: taskCards.filter(task => /completed|closed/i.test(task.stage)).length,
+        blockedItems: taskCards.filter(task => /blocked|hold/i.test(task.stage)).length,
+        lastUpdated: new Date().toISOString() } };
+  };
+  const myTasks = async request => buildMyTasksOverview(await requireSession(request));
+  const getTask = async (request, taskId) => {
+    const session = await requireSession(request);
+    const task = await getAccessibleTask(session, taskId);
+    return { task: { id: task.name, title: task.subject || task.name, stage: task.status,
+      project: task.project, description: task.description || "", priority: task.priority,
+      deadline: task.exp_end_date || null } };
+  };
+  const taskList = async (request, { query = "" } = {}) => {
+    const result = await overview(request);
+    const search = trim(query).toLowerCase();
+    const tasks = search ? result.tasks.filter(task =>
+      [task.id, task.title, task.project].some(value => String(value || "").toLowerCase().includes(search))) : result.tasks;
+    return { tasks, total: tasks.length };
+  };
+  const exportTasks = async (request, options = {}) => {
+    const { tasks } = await taskList(request, options);
+    const cell = value => {
+      let text = String(value ?? "");
+      if (/^[=+@\-\t\r\n]/.test(text)) text = "'" + text;
+      return '"' + text.replaceAll('"', '""') + '"';
+    };
+    return { fileName: "support-tasks.csv", contentType: "text/csv; charset=utf-8",
+      content: [["Task", "Title", "Status", "Project"], ...tasks.map(task =>
+        [task.id, task.title, task.stage, task.project])].map(row => row.map(cell).join(",")).join("\r\n") + "\r\n" };
+  };
+  const getTaskAttachments = async (request, taskId) => {
+    const session = await requireSession(request);
+    const task = await getAccessibleTask(session, taskId);
+    const rows = await erpListAll("File", { fields: ["name", "file_name", "file_size", "is_private", "attached_to_doctype", "attached_to_name"],
+      filters: [["attached_to_doctype", "=", "Task"], ["attached_to_name", "=", task.name]], orderBy: "name asc" });
+    return { attachments: rows.filter(file => file.attached_to_doctype === "Task" && file.attached_to_name === task.name)
+      .map(file => ({ id: file.name, fileName: file.file_name || "attachment", size: Number(file.file_size || 0),
+        downloadUrl: "/api/support/tasks/" + encodeURIComponent(task.name) + "/attachments/" + encodeURIComponent(file.name) + "/content" })) };
+  };
+  const downloadAttachment = async (request, taskId, fileId) => {
+    const session = await requireSession(request);
+    const task = await getAccessibleTask(session, taskId);
+    let file;
+    try { file = (await erpRequest("GET", "/api/resource/File/" + encodeURIComponent(trim(fileId)))).data; }
+    catch (error) { if (error.status >= 500) throw Object.assign(new Error("Attachment service is unavailable."), { status: 503 }); throw missingTask(); }
+    if (!file || file.name !== trim(fileId) || file.attached_to_doctype !== "Task" || file.attached_to_name !== task.name) throw missingTask();
+    const path = String(file.file_url || "");
+    if (!/^\/(?:private\/)?files\//.test(path) || /[?#\\\u0000-\u001f]/.test(path) ||
+        /(?:^|\/)\.\.(?:\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path)) throw missingTask();
+    const url = new URL(baseUrl + path);
+    if (url.origin !== new URL(baseUrl).origin) throw missingTask();
+    const response = await fetch(url, { headers: adminHeaders, redirect: "error", signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw missingTask();
+    const limit = 10 * 1024 * 1024;
+    if (Number(response.headers.get("content-length") || 0) > limit) {
+      await response.body?.cancel(); throw Object.assign(new Error("Attachment exceeds the supported size."), { status: 413 });
+    }
+    const chunks = []; let size = 0;
+    if (response.body) for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > limit) throw Object.assign(new Error("Attachment exceeds the supported size."), { status: 413 });
+      chunks.push(chunk);
+    }
+    return { fileName: String(file.file_name || "attachment").replace(/[\r\n]/g, ""),
+      contentType: "application/octet-stream", bytes: Buffer.concat(chunks) };
+  };
+
   return {
     enabled: true,
     login,
@@ -873,6 +1008,8 @@ export function createErpSupportService({ rootDir }) {
     addTaskReply,
     notifyTaskAssignees,
     requireSession,
+    myTasks, getTask, taskList, exportTasks, getTaskAttachments, downloadAttachment,
+    close: () => db.close(),
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",
     recoveryMessage: "Reset your ERPNext password on the official ERPNext page. Use the email address on your ERPNext User record, then return here to sign in.",

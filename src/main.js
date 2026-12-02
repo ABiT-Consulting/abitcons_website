@@ -1,4 +1,5 @@
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks } from "./support-staff-ui.js";
 const supportPortalHosts = new Set(["support.abitcons.com", "support.abit.ai"]);
 const isDedicatedSupportHost = supportPortalHosts.has(window.location.hostname.toLowerCase());
 if (isDedicatedSupportHost) {
@@ -786,6 +787,30 @@ if (supportPortal) {
   let queuedSupportRefresh = false;
   let supportTasks = [];
   let activeTaskStatus = "all";
+  let verifiedSupportAccess = supportWorkspaceAccess(null);
+  let verifiedSupportUser = null;
+  let verifiedSessionToken = "";
+  let activeSupportTabName = "dashboard";
+  let personalTasks = [];
+  let roleRefreshRetries = 0;
+  const staffView = document.createElement("section");
+  staffView.className = "support-view";
+  staffView.dataset.supportView = "my-tasks";
+  staffView.hidden = true;
+  supportViews[0]?.parentElement?.append(staffView);
+  supportViews.push(staffView);
+  const staffNav = document.createElement("button");
+  staffNav.className = "support-app-nav__item";
+  staffNav.type = "button";
+  staffNav.dataset.supportTab = "my-tasks";
+  staffNav.innerHTML = '<span aria-hidden="true">'+icon("tasks")+'</span>My Tasks';
+  staffNav.hidden = true;
+  sidebarNav?.querySelector('[data-support-tab="tasks"]')?.after(staffNav);
+  supportTabButtons.push(staffNav);
+  const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
+  const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
+  const originalAccountEyebrow = accountEyebrow?.textContent || "Customer workspace";
+
 
   const sanitizePortalText = (value) =>
     String(value ?? "")
@@ -910,9 +935,10 @@ if (supportPortal) {
   };
 
   const activateSupportTab = (tabName = "dashboard") => {
-    const validTab = supportViews.some((view) => view.dataset.supportView === tabName)
-      ? tabName
-      : "dashboard";
+    const permittedTab = supportTabFor(verifiedSupportAccess, tabName);
+    const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
+      ? permittedTab : verifiedSupportAccess.defaultTab;
+    activeSupportTabName = validTab;
     supportTabButtons.forEach((button) => {
       const active = button.dataset.supportTab === validTab;
       button.classList.toggle("is-active", active);
@@ -1238,16 +1264,17 @@ if (supportPortal) {
   const clientDashboardView = supportPortal.querySelector('[data-support-view="dashboard"]');
   clientDashboardView?.querySelector(".support-dashboard-metrics")?.after(clientOverviewPanel);
   const renderClientOverview = (overview) => {
-    const user = readStoredAuthUser();
-    const isAdmin = Boolean(overview?.isSupportAdmin);
-    clientOverviewPanel.hidden = isAdmin;
-    clientDashboardView?.classList.toggle("sp-client-dashboard-ready", !isAdmin);
-    if (!isAdmin) clientOverviewPanel.innerHTML = renderSupportClientDashboard(overview, user);
+    clientOverviewPanel.hidden = !verifiedSupportAccess.isClient;
+    clientDashboardView?.classList.toggle("sp-client-dashboard-ready", verifiedSupportAccess.isClient);
+    clientOverviewPanel.innerHTML = verifiedSupportAccess.isClient
+      ? renderSupportClientDashboard(overview, verifiedSupportUser) : "";
   };
-  const openSupportTask = (taskId) => {
-    if (!taskId) return;
+  const openSupportTask = (taskId, taskSource = null) => {
+    if (!taskId || verifiedSupportAccess.kind === "Denied") return;
     activeTaskStatus = "all";
-    renderTasks(supportTasks);
+    const available = taskSource || (supportTasks.some(task => String(task.erpTaskId || task.id) === String(taskId))
+      ? supportTasks : verifiedSupportAccess.isStaff ? personalTasks : supportTasks);
+    renderTasks(available);
     taskFilterButtons.forEach(b => b.classList.toggle("is-active", b.dataset.taskStatus === "all"));
     activateSupportTab("tasks");
     const card = Array.from(tasksList?.querySelectorAll("[data-task-card]") || [])
@@ -1266,7 +1293,7 @@ if (supportPortal) {
   });
   sidebarLinks.addEventListener("click", (event) => {
     const company = event.target.closest("[data-select-company]");
-    if (company) {
+    if (company && verifiedSupportAccess.isAdmin) {
       activateSupportTab("dashboard");
       const filter = adminPanel.querySelector("[data-admin-company]");
       if (filter) { filter.value = company.dataset.selectCompany; filter.dispatchEvent(new Event("change",{bubbles:true})); }
@@ -1277,7 +1304,7 @@ if (supportPortal) {
     if (action) activateSupportTab(action.dataset.sidebarOpenList || "projects");
   });
   sidebarFooter?.addEventListener("click", (event) => {
-    if (event.target.closest("[data-sidebar-request]")) activateSupportTab(readStoredAuthUser()?.isSupportAdmin?"tasks":"new-task");
+    if (event.target.closest("[data-sidebar-request]")) activateSupportTab(verifiedSupportAccess.isStaff ? "my-tasks" : "new-task");
   });
   // Support Admin sees all support-enabled ERP companies, with project/status rollups.
   let adminTaskIds = null;
@@ -1287,20 +1314,21 @@ if (supportPortal) {
   const dashboardView = supportPortal.querySelector('[data-support-view="dashboard"]');
   dashboardView?.append(adminPanel);
 
-  const renderAdminOverview = (overview) => {
-    if (!overview?.isSupportAdmin) {
+  const renderAdminOverview = (overview, personal) => {
+    if (!verifiedSupportAccess.isAdmin) {
+      adminPanel.innerHTML = "";
       adminPanel.hidden = true;
       dashboardView?.classList.remove("is-admin-dashboard");
       adminTaskIds = null;
       return;
     }
     const tasks = Array.isArray(overview.tasks) ? overview.tasks : [];
-    const incoming = adminTaskIds ? tasks.filter(task => !adminTaskIds.has(String(task.id))) : [];
+    const incoming = adminTaskIds ? tasks.filter(task => !adminTaskIds.has(String(task.id)) &&
+      (task.origin === "CLIENT_TICKET" || task.isClientIntake === true)) : [];
     adminTaskIds = new Set(tasks.map(task => String(task.id)));
     adminPanel.hidden = false;
     dashboardView?.classList.add("is-admin-dashboard");
-    const user = readStoredAuthUser();
-    adminPanel.innerHTML = renderSupportAdminDashboard(overview, user);
+    adminPanel.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal);
     if (incoming.length) {
       const message = incoming.length + " new support task(s): " +
         incoming.slice(0,3).map(t => (t.company||"") + " - " + t.title).join("; ");
@@ -1312,6 +1340,7 @@ if (supportPortal) {
     }
   };
   adminPanel.addEventListener("change", (event) => {
+    if (!verifiedSupportAccess.isAdmin) return;
     if (!event.target.closest("[data-admin-company], [data-admin-status]")) return;
     const company = adminPanel.querySelector("[data-admin-company]")?.value || "";
     const status = adminPanel.querySelector("[data-admin-status]")?.value || "";
@@ -1321,6 +1350,8 @@ if (supportPortal) {
     });
   });
   adminPanel.addEventListener("click", async (event) => {
+    if (!verifiedSupportAccess.isAdmin) return;
+    if (event.target.closest("[data-admin-go-my-tasks]")) { activateSupportTab("my-tasks"); return; }
     if (event.target.closest("[data-admin-notifications]")) {
       if ("Notification" in window) await Notification.requestPermission();
       return;
@@ -1361,7 +1392,22 @@ if (supportPortal) {
     }
     const task=event.target.closest("[data-admin-open-task]");
     if (task) openSupportTask(task.dataset.adminOpenTask);
-  });  const renderSignedOut = () => {
+  });
+  staffView.addEventListener("click", (event) => {
+    if (!verifiedSupportAccess.isStaff) return;
+    const task = event.target.closest("[data-staff-open-task]");
+    if (task) { openSupportTask(task.dataset.staffOpenTask, personalTasks); return; }
+    if (event.target.closest("[data-staff-refresh]")) loadSupportOverview();
+  });
+  const renderSignedOut = () => {
+    verifiedSupportAccess = supportWorkspaceAccess(null);
+    verifiedSupportUser = null;
+    verifiedSessionToken = "";
+    personalTasks = [];
+    staffView.innerHTML = "";
+    staffView.hidden = true;
+    staffNav.hidden = true;
+    adminPanel.innerHTML = "";
     adminPanel.hidden = true;
     dashboardView?.classList.remove("is-admin-dashboard");
     clientDashboardView?.classList.remove("sp-client-dashboard-ready");
@@ -1418,52 +1464,83 @@ if (supportPortal) {
     }
 
     isSupportLoading = true;
-    syncSupportWorkspaceRoute(user);
-    setSupportVisibility(true);
-    topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = user.isSupportAdmin ? "Support Admin Center" : "Client Support Portal";
-    const profile=topToolbar.querySelector(".sp-top-name");
-    const avatar=topToolbar.querySelector(".sp-top-avatar");
-    if(profile) profile.textContent = user.name || user.login || "Support";
-    if(avatar) avatar.textContent = (user.name || user.login || "AB").trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||"").join("");
-    const newTaskNav=supportPortal.querySelector('[data-support-tab="new-task"]');
-    if(newTaskNav) newTaskNav.hidden=Boolean(user.isSupportAdmin);
-    const eyebrow=supportPortal.querySelector(".support-app-identity .eyebrow");
-    if(eyebrow) eyebrow.textContent=user.isSupportAdmin?"SUPPORT OPERATIONS":"CLIENT WORKSPACE";
-    const workspaceName = user.company?.name || user.name || "Customer";
-    const signedInName = user.login || user.email || user.name || "Customer";
-    if (userHeading) userHeading.textContent = `${workspaceName} workspace`;
-    if (userCopy) {
-      userCopy.textContent = `Signed in as ${signedInName}. Your updates are synced securely.`;
+    const requestedToken = user.sessionToken;
+    if (verifiedSessionToken !== requestedToken) {
+      verifiedSupportAccess = supportWorkspaceAccess(null);
+      verifiedSupportUser = null;
+      setSupportVisibility(false);
+      setFormDisabled(true);
     }
-    if (sidebarCompany) sidebarCompany.textContent = workspaceName;
-    if (sidebarUser) sidebarUser.textContent = `Signed in as ${signedInName}`;
-    setAuthStatus(`Signed in as ${user.login || user.email || user.name}.`);
-    setFormDisabled(Boolean(user.isSupportAdmin));
-    if (!silent) {
-      setAlert("Loading support workspace...");
-    }
+    if (!silent) setAlert("Loading support workspace...");
 
     try {
-      const overview = await apiJsonRequest("/api/support/overview", { auth: true });
-      renderAdminOverview(overview);
+      const { overview, access, myTasks, myTasksError } = await loadVerifiedSupportWorkspace(
+        path => apiJsonRequest(path, { auth: true })
+      );
+      // A previous user's in-flight response must never replace a new login.
+      if (getStoredAuthToken() !== requestedToken) return;
+      const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
+      verifiedSupportAccess = access;
+      verifiedSessionToken = requestedToken;
+      verifiedSupportUser = { ...user, erpUser: overview.erpUser, login: overview.login || user.login,
+        accountKind: overview.accountKind, roles: overview.roles, capabilities: overview.capabilities,
+        isSupportAdmin: access.isAdmin, clientCode: overview.clientCode || user.clientCode,
+        company: { ...user.company, name: overview.companyName || user.company?.name,
+          code: overview.clientCode || user.company?.code } };
+      roleRefreshRetries = 0;
+      const currentUser = verifiedSupportUser;
+      syncSupportWorkspaceRoute(currentUser);
+      setSupportVisibility(true);
+      topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
+        ? "Support Admin Center" : access.isStaff ? "My Tasks" : "Client Support Portal";
+      const profile = topToolbar.querySelector(".sp-top-name");
+      const avatar = topToolbar.querySelector(".sp-top-avatar");
+      if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
+      if (avatar) avatar.textContent = (currentUser.name || currentUser.login || "AB").trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||"").join("");
+      supportTabButtons.forEach(button => { button.hidden = !access.tabs.includes(button.dataset.supportTab) ||
+        (access.kind === "Assignee" && button.dataset.supportTab === "tasks"); });
+      const eyebrow = supportPortal.querySelector(".support-app-identity .eyebrow");
+      if (eyebrow) eyebrow.textContent = access.isAdmin ? "SUPPORT OPERATIONS" : access.isStaff ? "MY WORK" : "CLIENT WORKSPACE";
+      if (accountEyebrow) accountEyebrow.textContent = access.isStaff ? "Staff workspace" : originalAccountEyebrow;
+      const taskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3');
+      if (taskHeading) taskHeading.textContent = access.kind === "Assignee" ? "My Tasks" : originalTaskHeading;
+      const requestButton = sidebarFooter?.querySelector("[data-sidebar-request]");
+      if (requestButton) requestButton.textContent = access.isStaff ? "My Tasks" : "Request support";
+      const workspaceName = currentUser.company?.name || currentUser.name || "Customer";
+      const signedInName = currentUser.login || currentUser.email || currentUser.name || "Customer";
+      if (userHeading) userHeading.textContent = workspaceName + " workspace";
+      if (userCopy) userCopy.textContent = "Signed in as " + signedInName + ". Your updates are synced securely.";
+      if (sidebarCompany) sidebarCompany.textContent = workspaceName;
+      if (sidebarUser) sidebarUser.textContent = "Signed in as " + signedInName;
+      setAuthStatus("Signed in as " + signedInName + ".");
+      setFormDisabled(!access.canCreateClientTask);
+      personalTasks = Array.isArray(myTasks?.tasks) ? myTasks.tasks : [];
+      staffView.innerHTML = access.isStaff ? renderSupportMyTasks(myTasks, currentUser, myTasksError) : "";
+      renderAdminOverview(overview, { tasks: personalTasks, error: myTasksError });
       renderClientOverview(overview);
-      sidebarLinks.innerHTML=renderSupportSidebar(overview,Boolean(overview.isSupportAdmin));
+      sidebarLinks.innerHTML = renderSupportSidebar(overview, access.isAdmin);
       renderMetrics(overview.summary);
       renderTickets(overview.tickets);
       renderProjects(overview.projects);
       renderProjectOptions(overview.projects);
-      renderTasks(overview.tasks);
+      renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
+      activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName);
       const updated = formatSyncTime(overview.summary?.lastUpdated);
-      setAlert(`Workspace synced${updated ? ` ${updated}` : ""}.`);
+      setAlert(myTasksError || ("Workspace synced" + (updated ? " " + updated : "") + "."), Boolean(myTasksError));
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Support workspace could not be loaded.";
-      setAlert(message, true);
-      if (error?.status === 401) {
-        persistSupportUser(null);
+      if (getStoredAuthToken() !== requestedToken) return;
+      const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";
+      if ([401, 403, 409].includes(error?.status)) {
         renderSignedOut();
-        setAuthFeedback("Your session expired. Sign in again.", true);
+        if (error?.status === 409 && error?.code === "SUPPORT_ROLE_CHANGED" && roleRefreshRetries < 1) {
+          roleRefreshRetries += 1;
+          queuedSupportRefresh = true;
+        } else if (error?.status === 401 || error?.status === 403) {
+          persistSupportUser(null);
+          setAuthFeedback(error?.status === 401 ? "Your session expired. Sign in again." : message, true);
+        }
       }
+      setAlert(message, true);
     } finally {
       isSupportLoading = false;
       if (queuedSupportRefresh) {
@@ -1496,7 +1573,6 @@ if (supportPortal) {
         throw new Error("Sign-in response was invalid. Please contact ABiT support.");
       }
       persistSupportUser(user);
-      syncSupportWorkspaceRoute(user);
       loginForm.reset();
       setAuthStatus(`Signed in as ${user.login || user.email || user.name}.`);
     } catch (error) {
@@ -1624,6 +1700,10 @@ forgotPasswordButton?.addEventListener("click", async () => {
       return;
     }
 
+    if (!verifiedSupportAccess.canCreateClientTask) {
+      setAlert("Client task creation is not available for this account.", true);
+      return;
+    }
     const submitButton = ticketForm.querySelector('button[type="submit"]');
     const files = Array.from(ticketForm.elements.attachments?.files || []);
     if (files.length > 5) {
@@ -1696,8 +1776,8 @@ forgotPasswordButton?.addEventListener("click", async () => {
 
   window.addEventListener("hashchange", () => {
     const user = readStoredAuthUser();
-    if (user?.sessionToken) {
-      syncSupportWorkspaceRoute(user);
+    if (user?.sessionToken && verifiedSupportUser && verifiedSessionToken === user.sessionToken) {
+      syncSupportWorkspaceRoute(verifiedSupportUser);
     } else if (isDedicatedSupportHost && !window.location.hash.startsWith("#support-portal")) {
       window.history.replaceState(
         null,

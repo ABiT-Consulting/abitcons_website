@@ -1,0 +1,51 @@
+// All route responses pass through the same authenticated service policy.
+// No file-system path, ERP credential or upstream File URL is sent to the client.
+export function createSupportV2Routes({ service, sendJson }) {
+  const isReadRoute = path => path === "/api/support/my-tasks" || path === "/api/support/tasks" ||
+    path === "/api/support/tasks/export" || /^\/api\/support\/tasks\/[^/]+(?:\/attachments(?:\/[^/]+\/content)?)?$/.test(path);
+  return async (request, response, url) => {
+    if (!isReadRoute(url.pathname)) return false;
+    if (request.method !== "GET") {
+      sendJson(response, 405, { error: "Method not allowed." });
+      return true;
+    }
+    if (!service.enabled) {
+      sendJson(response, 503, { error: "ERP Support service is not configured." });
+      return true;
+    }
+    try {
+      const options = { query: url.searchParams.get("q") || "" };
+      if (url.pathname === "/api/support/my-tasks") {
+        sendJson(response, 200, await service.myTasks(request));
+      } else if (url.pathname === "/api/support/tasks") {
+        sendJson(response, 200, await service.taskList(request, options));
+      } else if (url.pathname === "/api/support/tasks/export") {
+        const file = await service.exportTasks(request, options);
+        response.writeHead(200, { "content-type": file.contentType,
+          "content-disposition": 'attachment; filename="support-tasks.csv"',
+          "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+        response.end(file.content);
+      } else {
+        const match = url.pathname.match(/^\/api\/support\/tasks\/([^/]+)(?:\/attachments(?:\/([^/]+)\/content)?)?$/);
+        const taskId = decodeURIComponent(match[1]);
+        if (match[2]) {
+          const file = await service.downloadAttachment(request, taskId, decodeURIComponent(match[2]));
+          response.writeHead(200, { "content-type": "application/octet-stream",
+            "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.fileName),
+            "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+            "content-security-policy": "sandbox" });
+          response.end(file.bytes);
+        } else if (url.pathname.endsWith("/attachments")) {
+          sendJson(response, 200, await service.getTaskAttachments(request, taskId));
+        } else {
+          sendJson(response, 200, await service.getTask(request, taskId));
+        }
+      }
+    } catch (error) {
+      const status = error instanceof URIError ? 400 : error.status || 500;
+      sendJson(response, status, { error: status >= 500 ? "Support service is temporarily unavailable."
+        : error instanceof URIError ? "Invalid request path." : error.message });
+    }
+    return true;
+  };
+}
