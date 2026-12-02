@@ -50,7 +50,7 @@ export async function inspectSupportPreviewBrowser({ baseUrl, directory }) {
       new Promise(resolve => {const id=++sequence;pending.set(id,resolve);ws.send(JSON.stringify({id,method,params}));}),
       delay(10000).then(()=>{throw Error("Azure preview browser command timed out");})
     ]);
-    const expression=`(()=>{const visible=e=>!!e&&getComputedStyle(e).display!=="none"&&getComputedStyle(e).visibility!=="hidden"&&e.getBoundingClientRect().height>0;return{ready:document.readyState,host:location.hostname,marker:document.querySelector('meta[name="abit-support-dev-runtime"]')?.content,supportHost:document.documentElement.classList.contains("support-host"),portalVisible:visible(document.querySelector("[data-support-portal]")),loginVisible:visible(document.querySelector("[data-support-login-form]")),passwordPresent:!!document.querySelector('[data-support-login-form] input[type="password"]'),loginActionPresent:[...document.querySelectorAll("[data-support-login-form] button")].some(e=>visible(e)&&e.type==="submit")}})()`;
+    const expression=`(()=>{const visible=e=>!!e&&getComputedStyle(e).display!=="none"&&getComputedStyle(e).visibility!=="hidden"&&e.getBoundingClientRect().height>0;return{ready:document.readyState,title:document.title,host:location.hostname,marker:document.querySelector('meta[name="abit-support-dev-runtime"]')?.content,supportHost:document.documentElement.classList.contains("support-host"),portalVisible:visible(document.querySelector("[data-support-portal]")),loginVisible:visible(document.querySelector("[data-support-login-form]")),passwordPresent:!!document.querySelector('[data-support-login-form] input[type="password"]'),loginActionPresent:[...document.querySelectorAll("[data-support-login-form] button")].some(e=>visible(e)&&e.type==="submit")}})()`;
     let state;
     for(let n=0;n<100;n++){
       const result=await call("Runtime.evaluate",{expression,returnByValue:true});
@@ -59,6 +59,7 @@ export async function inspectSupportPreviewBrowser({ baseUrl, directory }) {
       if(state?.ready==="complete" && state?.supportHost)break;
       await delay(100);
     }
+    assert.equal(state?.title,"ABiT Support — DEV");
     assert.equal(state?.host,"127.0.0.1"); assert.equal(state?.marker,"verified-loopback");
     for(const name of ["supportHost","portalVisible","loginVisible","passwordPresent","loginActionPresent"])
       assert.equal(state?.[name],true,"Installed browser entry failed: "+name);

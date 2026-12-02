@@ -1,3 +1,4 @@
+import { createSupportDevMutationProvenance, assertSupportDevMutationProvenance } from "./support-dev-mutation-policy.js";
 import { createSupportSpeechService } from "./support-speech.js";
 import { createSupportPlatformService } from "./support-platforms.js";
 import { createSupportVoiceTextWorkflow } from "./support-report-intents.js";
@@ -51,7 +52,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
   assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1", assignmentContract = null,
   historicalAssignments = null, messagingTransport = null, relayFactory = null,
-  legacyTimeProvenanceConfiguration = null, assertNativeMutationAdmission = null,
+  legacyTimeProvenanceConfiguration = null, assertNativeMutationAdmission = null, nativeMutationRuntimeIdentity = null,
   platformConfiguration = null, platformAssetRoot = null, assignmentClock = Date.now,
   speechConfiguration = null, speechExecutor = undefined, speechReferenceVerifier = undefined }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
@@ -66,9 +67,15 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     throw Object.assign(new Error("The DEV native mutation admission gate must be a synchronous server callback."),
       { status: 503, code: "SUPPORT_DEV_MUTATION_GATE_INVALID" });
   }
-  const admitNativeMutation = (method, path) => {
+  if (nativeMutationRuntimeIdentity && typeof assertNativeMutationAdmission !== "function") {
+    throw Object.assign(new Error("Native DEV requires its final mutation admission policy."),
+      { status: 503, code: "SUPPORT_DEV_NATIVE_SCOPE_UNVERIFIED" });
+  }
+  const admitNativeMutation = (method, path, body = undefined, provenance = null) => {
     if (assertNativeMutationAdmission === null) return;
-    const result = assertNativeMutationAdmission({ method, path });
+    const event = { method, path, body, provenance };
+    if (nativeMutationRuntimeIdentity) assertSupportDevMutationProvenance(event);
+    const result = assertNativeMutationAdmission(event);
     if (result && typeof result.then === "function") {
       // An asynchronous guard cannot authorize the immediate dispatch boundary.
       Promise.resolve(result).catch(() => {});
@@ -98,6 +105,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       ON erp_support_sessions(expires_at);
   `);
   const erpSite = normalizeErpSite(baseUrl);
+  const mintDevMutation = nativeMutationRuntimeIdentity ? createSupportDevMutationProvenance({
+    db, erpSite, runtimeIdentity: nativeMutationRuntimeIdentity }) : null;
   if (!db.prepare("PRAGMA table_info(erp_support_sessions)").all().some(column => column.name === "erp_site")) {
     db.exec("ALTER TABLE erp_support_sessions ADD COLUMN erp_site TEXT NOT NULL DEFAULT ''");
   }
@@ -134,7 +143,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
   // Retry only read-only ERP requests on short-lived upstream outages.
   // Login/password and task creation requests are never retried.
-  const erpRequest = async (method, path, body = undefined, headers = {}) => {
+  const erpRequest = async (method, path, body = undefined, headers = {}, provenance = null) => {
     const options = {
       method,
       headers: {
@@ -148,7 +157,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       try {
         // Optional DEV-only final dispatch gate. Reads and exact native
         // readback may drain after shutdown; no new business mutation may start.
-        if (!["GET", "HEAD", "OPTIONS"].includes(method)) admitNativeMutation(method, path);
+        if (!["GET", "HEAD", "OPTIONS"].includes(method)) admitNativeMutation(method, path, body, provenance);
         const response = await fetch(baseUrl + path, {
           ...options,
           signal: AbortSignal.timeout(30000),
@@ -931,6 +940,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     form.append("is_private", "1");
     form.append("file", new Blob([bytes], { type: trim(attachment.contentType) || "application/octet-stream" }), name);
 
+    // Existing Client uploads have no native DEV workflow provenance.
     admitNativeMutation("POST", "/api/method/upload_file");
     const response = await fetch(baseUrl + "/api/method/upload_file", {
       method: "POST",
@@ -1816,7 +1826,11 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           if (typeof immutableIntent.assertDispatch !== "function") throw applicationError("Native dispatch admission proof is invalid.", 503);
           immutableIntent.assertDispatch();
         }
-        return (await erpRequest("POST", "/api/resource/Timesheet", body)).data;
+        const provenance = mintDevMutation?.({ operation: "DRAFT_TIME_CREATE", actorUserId: current.erpUser,
+          company, projectIds: [...new Set(body.time_logs.map(line => line.project))],
+          taskRefs: [...new Map(body.time_logs.map(line => [line.task, { taskId: line.task, projectId: line.project }])).values()],
+          targetUserIds: [current.erpUser], body }) || null;
+        return (await erpRequest("POST", "/api/resource/Timesheet", body, {}, provenance)).data;
       },
       readTimesheet: async (scope, id) => {
         await timeIdentity(scope);
@@ -2069,6 +2083,32 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return multi[methods[action]](ctx, exactIdentifier(id, "shared timer ID"));
   };
 
+  const verifyNativeDevInternalScope = async (ctx, payload, company, taskId = null) => {
+    if (!mintDevMutation) return [];
+    if (taskId) {
+      const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(taskId))).data;
+      if (task?.name !== taskId || task.project !== payload.projectId) {
+        throw applicationError("The native DEV Task changed its reviewed Project.", 409);
+      }
+    }
+    const project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(payload.projectId))).data;
+    if (project?.name !== payload.projectId || project.company !== company || project.is_active !== "Yes") {
+      throw applicationError("The native DEV Project/Company pair changed.", 409);
+    }
+    const related = taskId ? await strictOptionRows("ToDo",
+      ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", taskId], ["status", "=", "Open"]]) : [];
+    if (related.some(row => row.reference_type !== "Task" || row.reference_name !== taskId ||
+        row.status !== "Open" || typeof row.allocated_to !== "string" || !row.allocated_to ||
+        row.allocated_to !== row.allocated_to.trim())) {
+      throw applicationError("The native DEV assignment scope could not be verified.", 503);
+    }
+    const current = await internalIdentity(ctx);
+    if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
+    checkedInternalApplication(payload, company);
+    requireInternalWriteScope(payload);
+    return [...new Set(related.map(row => row.allocated_to))];
+  };
   const ensureInternalAssignment = async (ctx, { taskId, payload, requestId, company, verifyOnly = false }) => {
     const current = await internalIdentity(ctx);
     if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
@@ -2090,11 +2130,15 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         if (assignee !== authorized.erpUser) requireCapability(authorized, "admin:manage");
         checkedInternalApplication(payload, company);
         requireInternalWriteScope(payload);
+        const relatedUserIds = mintDevMutation ? await verifyNativeDevInternalScope(ctx, payload, company, taskId) : [];
+        const body = { args: { assign_to: [assignee], doctype: "Task", name: taskId,
+          description: "Internal Support assignment", notify: 0 } };
+        const provenance = mintDevMutation?.({ operation: "ASSIGN_ADD", actorUserId: authorized.erpUser,
+          company, projectIds: [payload.projectId], taskRefs: [{ taskId, projectId: payload.projectId }],
+          targetUserIds: [assignee], relatedUserIds, requestId, body }) || null;
         db.prepare("INSERT INTO support_internal_assignment_attempts (erp_site,erp_user,request_id,erp_task_id,assignee,guarded_at,dispatched) VALUES(?,?,?,?,?,?,1)").run(erpSite, ctx.erpUser, requestId, taskId, assignee, new Date().toISOString());
         try {
-          await erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", {
-            args: { assign_to: [assignee], doctype: "Task", name: taskId,
-              description: "Internal Support assignment", notify: 0 } });
+          await erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", body, {}, provenance);
         } catch { /* Exact native readback alone determines success. */ }
       }
       if (!(await nativeAssignmentProof(taskId, assignee))) {
@@ -2120,11 +2164,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
       checkedInternalApplication(payload, company);
       requireInternalWriteScope(payload);
-      const data = (await erpRequest("POST", "/api/resource/Task", {
-        subject: payload.subject, description: payload.details, project: payload.projectId,
+      if (mintDevMutation) await verifyNativeDevInternalScope(ctx, payload, company);
+      const body = { subject: payload.subject, description: payload.details, project: payload.projectId,
         status: "Open", priority: payload.priority,
-        ...(payload.dueDate ? { exp_end_date: payload.dueDate } : {}),
-      })).data;
+        ...(payload.dueDate ? { exp_end_date: payload.dueDate } : {}) };
+      const provenance = mintDevMutation?.({ operation: "INTERNAL_TASK_CREATE", actorUserId: current.erpUser,
+        company, projectIds: [payload.projectId], taskRefs: [], targetUserIds: [payload.assignee],
+        requestId: payload.requestId, body }) || null;
+      const data = (await erpRequest("POST", "/api/resource/Task", body, {}, provenance)).data;
       // Persist this ID before any subsequent binding or assignment await.
       return { taskId: exactIdentifier(data?.name, "created ERP Task ID") };
     },
@@ -2269,6 +2316,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       const task = { subject: value.payload.subject, description: value.payload.message,
         project: value.projectId, status: "Open", priority: value.payload.priority };
       if (nativeIntakeCorrelation) {
+        // A delegated native adapter must not bypass explicit DEV default-deny.
+        admitNativeMutation("POST", "/api/resource/Task", task);
         // Only a reviewed server adapter may supply an installed correlation
         // field/transaction. Browser payloads cannot choose that mechanism.
         return clientIntakeAdapter.createTask({ erpSite, creator: ctx.erpUser,
@@ -2377,14 +2426,17 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (scope.assignee) await verifiedApplicationOwner(scope.assignee, ctx.request);
     const fresh = await assignmentActor(ctx);
     return { verified: true, erpUser: fresh.erpUser, isAdmin: true,
-      assignee: scope.assignee || null, eligible: true };
+      assignee: scope.assignee || null, eligible: true,
+      ...(mintDevMutation ? { nativeScope: { actorUserId: fresh.erpUser, taskId: task.name,
+        projectId: project.name, company: project.company } } : {}) };
   };
   const readNativeAssignments = async (ctx, scope) => {
-    await authorizeAssignmentScope(ctx, scope);
+    const authority = await authorizeAssignmentScope(ctx, scope);
     const assignments = await strictOptionRows("ToDo",
       ["name", "reference_type", "reference_name", "allocated_to", "status"],
       [["reference_type", "=", "Task"], ["reference_name", "=", scope.taskId], ["status", "=", "Open"]]);
-    return { verified: true, complete: true, erpSite, taskId: scope.taskId, assignments };
+    return { verified: true, complete: true, erpSite, taskId: scope.taskId, assignments,
+      ...(authority.nativeScope ? { nativeScope: authority.nativeScope } : {}) };
   };
   const unchangedNativeAssignments = async (ctx, scope) => {
     const fresh = await readNativeAssignments(ctx, scope);
@@ -2394,6 +2446,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         signature(fresh.assignments) !== signature(scope.expectedNativeAssignments)) {
       throw applicationError("Native assignment changed before dispatch; reconcile this command.", 409);
     }
+    return fresh;
   };
   assignmentWorkflow = createAssignmentWorkflow({ db, erpSite, clock: assignmentClock, providers: {
     authorize: authorizeAssignmentScope, readAssignments: readNativeAssignments,
@@ -2408,16 +2461,25 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     },
     addAssignment: async (ctx, scope) => {
       if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
-      await unchangedNativeAssignments(ctx, scope);
-      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", { args: {
-        doctype: "Task", name: scope.taskId, assign_to: [scope.assignee], notify: 0,
-        description: "Support verified assignment" } });
+      const fresh = await unchangedNativeAssignments(ctx, scope);
+      const body = { args: { doctype: "Task", name: scope.taskId, assign_to: [scope.assignee], notify: 0,
+        description: "Support verified assignment" } };
+      const provenance = mintDevMutation?.({ operation: "ASSIGN_ADD",
+        actorUserId: fresh.nativeScope.actorUserId, company: fresh.nativeScope.company,
+        projectIds: [fresh.nativeScope.projectId], taskRefs: [{ taskId: scope.taskId, projectId: fresh.nativeScope.projectId }],
+        targetUserIds: [scope.assignee], relatedUserIds: [...new Set(fresh.assignments.map(row => row.allocated_to))], body }) || null;
+      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", body, {}, provenance);
     },
     removeAssignment: async (ctx, scope) => {
       if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
-      await unchangedNativeAssignments(ctx, scope);
-      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.remove", {
-        doctype: "Task", name: scope.taskId, assign_to: scope.previousAssignee });
+      const fresh = await unchangedNativeAssignments(ctx, scope);
+      const body = { doctype: "Task", name: scope.taskId, assign_to: scope.previousAssignee };
+      const provenance = mintDevMutation?.({ operation: "ASSIGN_REMOVE",
+        actorUserId: fresh.nativeScope.actorUserId, company: fresh.nativeScope.company,
+        projectIds: [fresh.nativeScope.projectId], taskRefs: [{ taskId: scope.taskId, projectId: fresh.nativeScope.projectId }],
+        targetUserIds: [scope.previousAssignee], relatedUserIds: [...new Set([
+          scope.assignee, ...fresh.assignments.map(row => row.allocated_to)])], body }) || null;
+      return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.remove", body, {}, provenance);
     },
   } });
   const getAssignmentState = async (request, taskId) =>

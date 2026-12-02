@@ -67,6 +67,12 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
         throw Object.assign(unavailable("This DEV entrypoint requires its own isolated ledger ownership mode."),
           { code: "ISOLATED_DEV_MODE_REQUIRED" });
       }
+      if (checks.runtimeExpiresAtMs !== undefined &&
+          (!Number.isSafeInteger(checks.runtimeExpiresAtMs) || config.ownershipMode !== "ISOLATED_DEV" ||
+            Date.parse(config.isolatedDev?.expiresAt) !== checks.runtimeExpiresAtMs)) {
+        throw Object.assign(unavailable("The isolated timer and DEV runtime must share the reviewed expiry."),
+          { code: "ISOLATED_DEV_EXPIRY_MISMATCH" });
+      }
       if (config.version !== 1 || config.environment !== "DEV" || config.erpSite !== erpSite ||
           !validId(config.ledgerId) || !validId(config.writerId) ||
           !Array.isArray(config.approvedDevProjectIds) || !config.approvedDevProjectIds.length ||

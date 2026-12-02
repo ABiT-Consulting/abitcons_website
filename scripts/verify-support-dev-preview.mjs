@@ -70,6 +70,22 @@ try {
   checks.push("listener-unreachable-on-nonloopback-interfaces");
   child.kill("SIGTERM");await Promise.race([finished,delay(10000).then(()=>{throw Error("Graceful preview shutdown timed out");})]);
   assert.equal(exit.code,0);checks.push("graceful-private-store-shutdown");
+  const nativeConfiguration=JSON.parse(readFileSync(config,"utf8"));
+  nativeConfiguration.mode="NATIVE_DEV";
+  nativeConfiguration.nativeScope={version:1,environment:"DEV",reviewed:true,reviewId:"azure-native-disabled",
+    reviewedBy:"Synthetic Azure validation",expiresAt:nativeConfiguration.expiresAt,
+    applicationId:nativeConfiguration.applicationId,runtimeId:nativeConfiguration.runtimeId,
+    sourceRevision:proof.sourceCommit,erpSite:"https://synthetic-erp.example.test",
+    approvedActorUserIds:["operator@example.test"],approvedAssigneeUserIds:["assignee@example.test"],
+    projects:[{projectId:"SYNTHETIC-DEV-PROJECT",company:"Synthetic Company"}],existingTasks:[]};
+  const nativeConfig=join(base,"native-runtime.json");writeFileSync(nativeConfig,JSON.stringify(nativeConfiguration),{mode:0o600});
+  const denied=spawn(process.execPath,["server/index.js"],{cwd:release,env:{PATH:process.env.PATH,
+    SUPPORT_DEV_RUNTIME_CONFIG_FILE:nativeConfig,NODE_NO_WARNINGS:"1"},stdio:["ignore","pipe","pipe"]});
+  let deniedLogs="";for(const stream of [denied.stdout,denied.stderr])stream.on("data",bytes=>{deniedLogs=(deniedLogs+bytes.toString()).slice(-8192);});
+  const deniedExit=await new Promise((ok,bad)=>{const timeout=setTimeout(()=>{denied.kill("SIGKILL");bad(Error("Native no-ERP startup did not fail closed"));},10000);
+    denied.once("error",error=>{clearTimeout(timeout);bad(error);});denied.once("close",(code,signal)=>{clearTimeout(timeout);ok({code,signal});});});
+  assert.notEqual(deniedExit.code,0);assert.match(deniedLogs,/SUPPORT_DEV_ERP_REQUIRED/);
+  checks.push("native-mode-refuses-alternate-backend-fallback");
   const result={sourceCommit:proof.sourceCommit,buildId:process.env.BUILD_BUILDID,checks,passed:checks.length,browserEntry,
     synthetic:true,installedAzurePreview:true,installedAbitDevLinux:false,nativeErpAcceptance:false,productionDeployed:false};
   writeFileSync(output,JSON.stringify(result,null,2)+"\n");console.log(JSON.stringify(result));

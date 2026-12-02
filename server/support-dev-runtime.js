@@ -1,3 +1,4 @@
+import { createSupportDevMutationPolicy } from "./support-dev-mutation-policy.js";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { verifySupportCandidate } from "../scripts/package-support-candidate.mjs";
@@ -40,6 +41,12 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
   if (candidate.verified !== true || candidate.sourceCommit !== config.sourceRevision ||
       !/^\d+$/.test(String(candidate.buildId || "")))
     fail("Installed candidate and reviewed DEV runtime source differ.");
+  const runtimeIdentity = Object.freeze({ environment: "DEV", applicationId: config.applicationId,
+    runtimeId: config.runtimeId, sourceRevision: candidate.sourceCommit });
+  if (config.mode === "NATIVE_DEV" && Date.parse(config.nativeScope?.expiresAt) !== Date.parse(config.expiresAt))
+    fail("Native DEV record scope and runtime must have the same reviewed expiry.");
+  const nativePolicy = config.mode === "NATIVE_DEV"
+    ? createSupportDevMutationPolicy(config.nativeScope, { runtimeIdentity, now }) : null;
   const markerPath = join(stateRoot, ".support-dev-runtime.json");
   const marker = { version: 1, environment: "DEV", applicationId: config.applicationId,
     runtimeId: config.runtimeId, stateRoot, applicationDb: "portal.sqlite", sessionDb: "sessions.sqlite" };
@@ -55,8 +62,6 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
     if (files.length) fail("Existing unowned state cannot be adopted into this DEV runtime.");
     writeFileSync(markerPath, JSON.stringify(marker), { flag: "wx", mode: 0o600 });
   }
-  const runtimeIdentity = Object.freeze({ environment: "DEV", applicationId: config.applicationId,
-    runtimeId: config.runtimeId, sourceRevision: candidate.sourceCommit });
   const publicIdentity = Object.freeze({ ...runtimeIdentity, buildId: String(candidate.buildId),
     mode: config.mode, loopbackOnly: true, nativeIntegrationAccepted: false, productionDeployed: false });
   return Object.freeze({ bindHost: config.bindHost, port: config.port, runtimeIdentity, publicIdentity,
@@ -67,11 +72,12 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
         fail("The sealed DEV HTML entry is invalid or already marked.");
       return html.replace("</head>", '<meta name="abit-support-dev-runtime" content="verified-loopback">\n</head>');
     },
-    assertNativeMutationAdmission({ stopping = false } = {}) {
+    assertNativeMutationAdmission({ stopping = false, ...event } = {}) {
       const code = Date.parse(config.expiresAt) <= now() ? "SUPPORT_DEV_RUNTIME_EXPIRED" :
         stopping ? "SUPPORT_DEV_RUNTIME_STOPPING" :
         config.mode === "READ_ONLY_PREVIEW" ? "SUPPORT_DEV_PREVIEW_READ_ONLY" : null;
       if (code) throw Object.assign(new Error("This DEV runtime cannot dispatch a native mutation."), { status: 503, code });
+      nativePolicy.assertMutation(event);
     },
     checkRequest(request, pathname) {
       if (Date.parse(config.expiresAt) <= now()) return { status: 503, code: "SUPPORT_DEV_RUNTIME_EXPIRED",

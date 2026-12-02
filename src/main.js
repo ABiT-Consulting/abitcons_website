@@ -1,4 +1,4 @@
-import { isSupportPortalHost } from "./support-host.js";
+import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
@@ -13,6 +13,7 @@ const isDedicatedSupportHost = isSupportPortalHost(window.location.hostname, doc
 if (isDedicatedSupportHost) {
   document.documentElement.classList.add("support-host");
 }
+if (isVerifiedLoopbackSupportHost(window.location.hostname, document)) document.title = "ABiT Support — DEV";
 
 const rawGoogleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || "";
 const isPlaceholderGoogleId =

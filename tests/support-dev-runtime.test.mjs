@@ -13,10 +13,14 @@ function fixture(t) {
     reviewId:"synthetic-config",reviewedBy:"fixture@example.test",runtimeId:"synthetic-preview",
     sourceRevision:SOURCE,bindHost:"127.0.0.1",port:18189,mode:"READ_ONLY_PREVIEW",
     expiresAt:"2026-12-03T00:00:00Z",stateRoot};
+  const nativeScope={version:1,environment:"DEV",reviewed:true,reviewId:"synthetic-native-scope",reviewedBy:"fixture@example.test",
+    expiresAt:config.expiresAt,applicationId:config.applicationId,runtimeId:config.runtimeId,sourceRevision:SOURCE,
+    erpSite:"https://native.fixture.test",approvedActorUserIds:["actor@fixture.test"],approvedAssigneeUserIds:["person@fixture.test"],
+    projects:[{projectId:"DEV-PROJECT",company:"Fixture Company"}],existingTasks:[]};
   const write = change => writeFileSync(path,JSON.stringify({...config,...change}),{mode:0o600});
   const open = options => readSupportDevRuntime({rootDir,path,now,
     verifyCandidate:()=>({verified:true,sourceCommit:SOURCE,buildId:"1234"}),...options});
-  write();t.after(()=>rmSync(base,{recursive:true,force:true})); return {base,rootDir,stateRoot,path,config,write,open};
+  write();t.after(()=>rmSync(base,{recursive:true,force:true})); return {base,rootDir,stateRoot,path,config,nativeScope,write,open};
 }
 test("W16 absent DEV opt-in preserves existing hosting behavior",()=>assert.equal(readSupportDevRuntime({path:""}),null));
 test("W16 exact sealed candidate initializes only new private preview state",t=>{
@@ -62,7 +66,7 @@ test("W16 preview allows real sign-in and reads but blocks workflow mutations an
   assert.equal(r.checkRequest(request("POST",{origin:"http://127.0.0.1:18189"}),"/api/signin"),null);
 });
 test("W16 native DEV mode still enforces loopback and expiry without granting application authority",t=>{
-  const f=fixture(t);f.write({mode:"NATIVE_DEV"});let current=now();
+  const f=fixture(t);f.write({mode:"NATIVE_DEV",nativeScope:f.nativeScope});let current=now();
   const r=f.open({now:()=>current});
   const request={method:"POST",headers:{host:"localhost:18189"}};
   assert.equal(r.checkRequest(request,"/api/support/v2/time/start"),null);
@@ -84,9 +88,16 @@ test("W16 only a verified runtime marks sealed HTML for the visible loopback ent
 test("W16 final native dispatch admission rechecks preview mode expiry and shutdown independently of ingress",t=>{
   const preview=fixture(t).open();
   assert.throws(()=>preview.assertNativeMutationAdmission(),{code:"SUPPORT_DEV_PREVIEW_READ_ONLY"});
-  const f=fixture(t);f.write({mode:"NATIVE_DEV"});let current=now();const r=f.open({now:()=>current});
-  assert.equal(r.assertNativeMutationAdmission(),undefined);
+  const f=fixture(t);f.write({mode:"NATIVE_DEV",nativeScope:f.nativeScope});let current=now();const r=f.open({now:()=>current});
+  assert.throws(()=>r.assertNativeMutationAdmission());
   assert.throws(()=>r.assertNativeMutationAdmission({stopping:true}),{code:"SUPPORT_DEV_RUNTIME_STOPPING"});
   current=Date.parse("2026-12-04T00:00:00Z");
   assert.throws(()=>r.assertNativeMutationAdmission(),{code:"SUPPORT_DEV_RUNTIME_EXPIRED"});
+});
+
+test("W16 native mode cannot initialize state without an exact reviewed same-expiry record scope",t=>{
+  for(const make of [f=>undefined,f=>({...f.nativeScope,expiresAt:"2026-12-02T01:00:00Z"}),f=>({...f.nativeScope,reviewed:false})]){
+    const f=fixture(t);f.write({mode:"NATIVE_DEV",nativeScope:make(f)});assert.throws(()=>f.open());
+    assert.throws(()=>readFileSync(join(f.stateRoot,".support-dev-runtime.json")));
+  }
 });

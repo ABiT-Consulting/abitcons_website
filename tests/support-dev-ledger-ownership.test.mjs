@@ -323,3 +323,17 @@ test("loopback DEV required ownership mode rejects legacy config before path or 
     assert.deepEqual(readdirSync(f.storageRoot), []);
   }
 });
+
+test("isolated timer cannot attach when its expiry differs from the reviewed DEV runtime deadline",t=>{
+  const f=fixture(t),expiry=Date.parse(f.config.isolatedDev.expiresAt);
+  for(const candidate of [expiry-1000,expiry+1000,NaN]){
+    const timer=configuredDevPulseFactory(f.configPath,{runtimeIdentity:f.runtimeIdentity,now:()=>NOW,
+      requiredOwnershipMode:"ISOLATED_DEV",runtimeExpiresAtMs:candidate})({erpSite:SITE,providers:providersFor(f.config)});
+    assert.equal(timer.available,false);
+    assert.equal(timer.configurationFailureCode,"ISOLATED_DEV_EXPIRY_MISMATCH");
+    assert.deepEqual(readdirSync(f.storageRoot),[]);
+  }
+  const timer=configuredDevPulseFactory(f.configPath,{runtimeIdentity:f.runtimeIdentity,now:()=>NOW,
+    requiredOwnershipMode:"ISOLATED_DEV",runtimeExpiresAtMs:expiry})({erpSite:SITE,providers:providersFor(f.config)});
+  f.handles.push(timer);assert.equal(timer.available,true,timer.configurationFailureCode);
+});

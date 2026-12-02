@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { createRequire } from "node:module";
 const { PDFDocument } = createRequire(import.meta.url)("../server/vendor/devpulse/pdf-lib.cjs");
 import { createErpSupportService } from "../server/erp-support.js";
+import { createSupportDevMutationPolicy } from "../server/support-dev-mutation-policy.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
 import { createSupportMultiTime } from "../server/support-multi-time.js";
@@ -197,7 +198,11 @@ async function withFixture(run, config = {}) {
           const row = rows.find(value => value.name === id);
           return row ? json(200, { data: row }) : json(404, {});
         }
-        return json(200, { data: page(rows.filter(row => matches(row, filters)), url) });
+        const selected = page(rows.filter(row => matches(row, filters)), url);
+        const fields = JSON.parse(url.searchParams.get("fields") || '["*"]');
+        return json(200, { data: config.projectToDoFields === true && type === "ToDo" && !fields.includes("*")
+          ? selected.map(row => Object.fromEntries(fields.filter(field => Object.hasOwn(row, field)).map(field => [field, row[field]])))
+          : selected });
       }
     }
     throw new Error("Unexpected synthetic route/write: " + method + " " + url.pathname);
@@ -214,6 +219,8 @@ async function withFixture(run, config = {}) {
         nativeNotificationsSuppressed: true, assignmentApi: "frappe.desk.form.assign_to", reviewId: "synthetic-contract",
         reviewedBy: "fixture-only", expiresAt: "2099-01-01T00:00:00Z", approvedDevProjectIds: config.approvedDevProjectIds || [PROJECT, OTHER_PROJECT] } : null };
     serviceOptions.assertNativeMutationAdmission = config.assertNativeMutationAdmission ?? null;
+    serviceOptions.nativeMutationRuntimeIdentity = config.nativeMutationRuntimeIdentity || null;
+    serviceOptions.clientIntakeAdapter = config.clientIntakeAdapter || null;
     serviceOptions.legacyTimeProvenanceConfiguration = config.legacyTimeProvenanceConfiguration || null;
     if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
     if (config.nativeTimer) {
@@ -1617,7 +1624,10 @@ test("native Timesheet adapter rechecks its trusted dispatch callback after awai
   }, { nativeTimer: true });
 });
 
-test("native adapter original-ledger own/report history stays single-counted while overlap conservatively covers both timezones", async () => {
+test("native adapter original-ledger own/report history stays single-counted while overlap conservatively covers both timezones", async t => {
+  // Both Dubai report days must already have ended. Mock Date only so native
+  // reads remain asynchronous and production future-date validation stays on.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 4, 12) });
   const legacy = makeLegacyDevPulseFixture({ erpSite: SITE, user: STAFF, company: COMPANY,
     projectId: PROJECT, taskId: OWN_TASK });
   try {
@@ -1687,4 +1697,159 @@ test("reviewed original ledger cannot hide another unattributed native row or im
       assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
     }, { nativeTimer: true, legacyTimeProvenanceConfiguration: legacy.configuration });
   } finally { legacy.close(); }
+});
+
+
+// Synthetic service integration only: this contract is not an approved installed
+// native test scope and is never written into runtime configuration.
+const scopedRuntime = Object.freeze({ environment: "DEV", applicationId: "scope-fixture-app",
+  runtimeId: "scope-fixture-runtime", sourceRevision: "c".repeat(40) });
+function scopedNativeOptions(patch = {}, decisions = []) {
+  const policy = createSupportDevMutationPolicy({ version: 1, reviewed: true,
+    reviewId: "synthetic-native-scope", reviewedBy: "fixture-reviewer", ...scopedRuntime,
+    expiresAt: "2099-01-01T00:00:00Z", erpSite: SITE,
+    approvedActorUserIds: [ADMIN, STAFF], approvedAssigneeUserIds: [ADMIN, STAFF, OTHER],
+    projects: [{ projectId: PROJECT, company: COMPANY }], existingTasks: [], ...patch },
+  { runtimeIdentity: scopedRuntime });
+  return { nativeMutationRuntimeIdentity: scopedRuntime,
+    assertNativeMutationAdmission: event => {
+      try {
+        const result = policy.assertMutation(event);
+        decisions.push({ allowed: true, operation: result.operation });
+        return result;
+      } catch (error) {
+        decisions.push({ allowed: false, code: error.code });
+        throw error;
+      }
+    } };
+}
+
+test("scoped DEV internal creation receipt connects native assignment My Tasks and one exact Draft time write", async () => {
+  const decisions = [];
+  await withFixture(async f => {
+    const staff = await f.login(STAFF);
+    const created = await create(f, staff.request, f.payload({ requestId: "scoped-create-to-time-001" }));
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.assignment.status, "CONFIRMED");
+    assert.equal(f.inspectDb.prepare("SELECT creation_status FROM support_internal_create_requests WHERE request_id=?")
+      .get("scoped-create-to-time-001").creation_status, "CREATED");
+    assert.ok((await f.service.myTasks(staff.request)).tasks.some(task => task.id === result.taskId));
+    const started = await f.service.startTime(staff.request, { requestId: "scoped-create-to-time-clock",
+      taskId: result.taskId, applicationId: f.app.id, activity: "Development", description: "Synthetic scoped workflow" });
+    f.advance(60);
+    const stopped = await f.service.timeAction(staff.request, started.id, "stop", {});
+    assert.equal(stopped.verified, true);
+    assert.equal(stopped.saveState, "VERIFIED");
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.timesheets.length, 1);
+    assert.equal(f.timesheets[0].user, STAFF);
+    assert.equal(f.timesheets[0].docstatus, 0);
+    assert.ok(f.timesheets[0].time_logs.every(row => row.task === result.taskId && row.project === PROJECT &&
+      row.is_billable === 0 && row.billable_hours === 0));
+    assert.deepEqual(decisions.map(row => row.operation), ["INTERNAL_TASK_CREATE", "ASSIGN_ADD", "DRAFT_TIME_CREATE"]);
+    assert.equal((await f.service.timeAction(staff.request, started.id, "stop", {})).timesheet, stopped.timesheet);
+    assert.equal(f.timesheets.length, 1);
+  }, { ...scopedNativeOptions({}, decisions), nativeTimer: true });
+});
+
+test("native DEV denies old Client create reply and Admin notification paths while login and reads remain available", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT), admin = await f.login(ADMIN), staff = await f.login(STAFF);
+    await assert.rejects(f.service.addTaskReply(client.request, CLIENT_TASK, { message: "Synthetic denied reply" }),
+      { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+    const notify = await f.service.notifyTaskAssignees(admin.request, OWN_TASK, { message: "Synthetic denied alert" });
+    assert.equal(notify.success, false); assert.equal(notify.notified, 0); assert.equal(notify.failed, 1);
+    await assert.rejects(f.service.createTask(client.request, { requestId: "a86cc0fd-845c-4db6-95c8-6213395994da",
+      projectId: PROJECT, subject: "Synthetic client mutation", message: "Must not reach native ERP", priority: "2", attachments: [] }),
+    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+    assert.equal(f.inspectDb.prepare("SELECT state FROM support_client_intakes WHERE request_id=?")
+      .get("a86cc0fd-845c-4db6-95c8-6213395994da").state, "UNCERTAIN");
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.events.filter(event => event.method === "POST" && event.path !== "/api/method/login").length, 0);
+    assert.ok((await f.service.myTasks(staff.request)).tasks.some(task => task.id === OWN_TASK));
+  }, scopedNativeOptions());
+});
+
+test("native DEV denies delegated Client creation before an external adapter can dispatch", async () => {
+  let delegated = 0;
+  await withFixture(async f => {
+    const client = await f.login(CLIENT);
+    await assert.rejects(f.service.createTask(client.request, { requestId: "a86cc0fd-845c-4db6-95c8-6213395994db",
+      projectId: PROJECT, subject: "Synthetic delegated mutation", message: "Must remain unsent", attachments: [] }),
+    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+    assert.equal(delegated, 0); assert.equal(f.taskWrites().length, 0);
+  }, { ...scopedNativeOptions(), clientIntakeAdapter: { supportsNativeCorrelation: true,
+    createTask: async () => { delegated++; throw Error("Unsafe delegated call"); },
+    resolveCreatedTask: async () => ({ complete: true, tasks: [] }) } });
+});
+
+test("native DEV W05 enforces approved actor assignee and exact Project Company independently of normal Admin rights", async () => {
+  for (const kind of ["actor", "recipient", "company"]) {
+    const decisions = [], patch = kind === "actor" ? { approvedActorUserIds: [STAFF] } :
+      kind === "recipient" ? { approvedAssigneeUserIds: [STAFF] } : {};
+    await withFixture(async f => {
+      const admin = await f.login(ADMIN);
+      const input = kind === "company" ? { projectId: OTHER_PROJECT, applicationId: f.otherApp.id, assignee: OTHER } :
+        { assignee: kind === "recipient" ? OTHER : STAFF };
+      const result = await create(f, admin.request, f.payload({ requestId: "scoped-w05-denied-" + kind, ...input }));
+      assert.equal(result.status, 403, result.text);
+      assert.equal(f.inspectDb.prepare("SELECT creation_status FROM support_internal_create_requests WHERE request_id=?")
+        .get("scoped-w05-denied-" + kind).creation_status, "UNCERTAIN");
+      assert.equal(f.taskWrites().length, 0); assert.equal(f.assignmentWrites().length, 0);
+      assert.deepEqual(decisions, [{ allowed: false, code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" }]);
+    }, scopedNativeOptions(patch, decisions));
+  }
+});
+
+test("native DEV W07 permits an explicit existing test Task and denies an unrelated Task in the same Project", async () => {
+  const decisions = [];
+  await withFixture(async f => {
+    const admin = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(admin.request, CLIENT_TASK);
+    const result = await f.service.assignTask(admin.request, CLIENT_TASK, {
+      requestId: "scoped-assignment-approved", action: "ASSIGN", assignee: STAFF, expectedVersion: state.version });
+    assert.equal(result.verified, true); assert.equal(f.assignmentWrites().length, 1);
+    // Existing INTERNAL classification and Project access are not test-record approval.
+    f.todos.find(row => row.name === "TODO-TASK-STAFF").status = "Cancelled";
+    f.tasks.find(row => row.name === OWN_TASK)._assign = "[]";
+    const unrelated = await f.service.getAssignmentState(admin.request, OWN_TASK);
+    const blocked = await f.route("/api/support/tasks/" + OWN_TASK + "/assignment", admin.request, {
+      method: "POST", body: { requestId: "scoped-assignment-unrelated", action: "ASSIGN",
+        assignee: STAFF, expectedVersion: unrelated.version } });
+    assert.equal(blocked.status, 403, blocked.text);
+    assert.equal(f.inspectDb.prepare("SELECT add_dispatched FROM support_assignment_commands WHERE request_id=?")
+      .get("scoped-assignment-unrelated").add_dispatched, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.todos.filter(row => row.reference_name === OWN_TASK && row.status === "Open").length, 0);
+    assert.deepEqual(decisions, [{ allowed: true, operation: "ASSIGN_ADD" },
+      { allowed: false, code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" }]);
+  }, { ...scopedNativeOptions({ existingTasks: [{ taskId: CLIENT_TASK, projectId: PROJECT, company: COMPANY }] }, decisions),
+    assignment: true });
+});
+
+
+test("native DEV internal assignment uses complete projected ToDo identities for existing approved recipients", async () => {
+  const options = scopedNativeOptions(), admit = options.assertNativeMutationAdmission;
+  let observedRelated = false;
+  options.assertNativeMutationAdmission = event => {
+    if (event.provenance.operation === "ASSIGN_ADD") {
+      assert.deepEqual(event.provenance.relatedUserIds, [OTHER]);
+      observedRelated = true;
+    }
+    return admit(event);
+  };
+  await withFixture(async f => {
+    const staff = await f.login(STAFF);
+    f.controls.afterTaskPost = async task => {
+      f.todos.push({ name: "TODO-AUTO-APPROVED", reference_type: "Task",
+        reference_name: task.name, allocated_to: OTHER, status: "Open" });
+    };
+    const result = await create(f, staff.request, f.payload({ requestId: "scoped-existing-projected-todo" }));
+    assert.equal(result.status, 201, result.text);
+    assert.equal(outcome(result).assignment.status, "CONFIRMED");
+    assert.equal(observedRelated, true);
+    assert.equal(f.taskWrites().length, 1); assert.equal(f.assignmentWrites().length, 1);
+  }, { ...options, projectToDoFields: true });
 });

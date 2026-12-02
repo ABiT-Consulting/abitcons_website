@@ -45,7 +45,8 @@ function readers(t,options={}) {
     readPending:async()=>({complete:true,entries:[]})};
   const own=createSupportOwnTimeReader({erpSite:f.erpSite,providers:ownProviders,pageSize:1,maxPages:10});
   const reports=createSupportTimeReports({erpSite:f.erpSite,providers:reportProviders,pageSize:1,maxPages:10,
-    clock:()=>Date.UTC(2026,11,2,12)});
+    // Observe after both source and native reporting dates; future-date rejection stays enabled.
+    clock:()=>Date.UTC(2026,11,4,12)});
   const readReport=(filters={})=>reports.read(scope,{from:f.fromNativeDate,to:f.toNativeDate,projectIds:[f.projectId],...filters});
   return {...f,state,scope,own,ownProviders,reports,reportProviders,readReport};
 }

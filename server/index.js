@@ -64,16 +64,21 @@ if (devRuntime) {
 }
 const erpSupport = createErpSupportService({ rootDir, timerFactory: devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW"
   ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity,
-    ...(devRuntime ? { requiredOwnershipMode: "ISOLATED_DEV" } : {}) }),
+    ...(devRuntime ? { requiredOwnershipMode: "ISOLATED_DEV", runtimeExpiresAtMs: devRuntime.expiresAtMs } : {}) }),
   legacyTimeProvenanceConfiguration: readDevPulseLegacyReadConfiguration(),
-  assertNativeMutationAdmission: devRuntime ? () => {
+  nativeMutationRuntimeIdentity: devRuntime?.runtimeIdentity || null,
+  assertNativeMutationAdmission: devRuntime ? event => {
     if (Date.now() >= devRuntime.expiresAtMs) devLifecycle?.stop("EXPIRY");
-    devRuntime.assertNativeMutationAdmission({ stopping: devLifecycle?.stopping === true });
+    devRuntime.assertNativeMutationAdmission({ ...event, stopping: devLifecycle?.stopping === true });
   } : null,
   assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
   platformConfiguration: readSupportPlatformConfiguration(),
   platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,
   speechConfiguration: readSupportSpeechConfiguration() });
+if (devRuntime?.publicIdentity.mode === "NATIVE_DEV" && erpSupport.enabled !== true) {
+  throw Object.assign(new Error("Native DEV requires its verified ERP service; alternate backend fallback is disabled."),
+    { code: "SUPPORT_DEV_ERP_REQUIRED", status: 503 });
+}
 const port = devRuntime?.port || Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");
