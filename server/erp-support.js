@@ -6,6 +6,7 @@ import { resolveSupportIdentity, requireCapability } from "./support-identity.js
 import { createWorkItemRegistry, normalizeErpSite, canClientAccessTask, assertClientTaskAccess,
   canEmitClientIntakeAlert } from "./support-work-items.js";
 import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./support-enrollments.js";
+import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-applications.js";
 
 const trim = (value) => String(value ?? "").trim();
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
@@ -60,6 +61,7 @@ export function createErpSupportService({ rootDir }) {
     db.exec("ALTER TABLE erp_support_sessions ADD COLUMN erp_site TEXT NOT NULL DEFAULT ''");
   }
   const workItems = createWorkItemRegistry({ db, erpSite });
+  const applications = createApplicationRegistry({ db, erpSite });
   const enrollments = createSupportEnrollmentStore({ db, erpSite,
     manifestPath: process.env.SUPPORT_ENROLLMENTS_FILE
       ? resolve(rootDir, process.env.SUPPORT_ENROLLMENTS_FILE) : "" });
@@ -999,6 +1001,197 @@ export function createErpSupportService({ rootDir }) {
       contentType: "application/octet-stream", bytes: Buffer.concat(chunks) };
   };
 
+
+  // Application governance is a Staff/Admin feature. Its native Company scope is
+  // never inferred from the Client customer's display label.
+  const applicationError = (message, status = 422) => Object.assign(new Error(message), { status });
+  const exactIdentifier = (value, label) => {
+    if (typeof value !== "string" || !value || value !== value.trim() ||
+        value.length > 140 || /[\u0000-\u001f\u007f]/.test(value)) {
+      throw applicationError("Invalid " + label + ".");
+    }
+    return value;
+  };
+  const applicationBody = (body, allowed) => {
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw applicationError("An application request is required.");
+    if (Object.keys(body).some(key => !allowed.includes(key))) throw applicationError("Unsupported application request field.");
+    return body;
+  };
+  const currentApplicationAdmin = async request => {
+    const session = await requireSession(request);
+    requireCapability(session, "admin:manage");
+    return session;
+  };
+  const verifiedApplicationOwner = async owner => {
+    exactIdentifier(owner, "application owner");
+    try {
+      const identity = await validateMappedUser(owner);
+      requireCapability(identity, "staff:tasks:read");
+      return identity;
+    } catch (error) {
+      if (error.code === "SUPPORT_ACCESS_DENIED" || error.status === 404) {
+        throw applicationError("Application owner must be an enabled enrolled Assignee or Admin.");
+      }
+      throw applicationError("The application owner could not be verified with ERP.", 503);
+    }
+  };
+  const verifyApplicationCompany = async company => {
+    exactIdentifier(company, "ERP Company");
+    let doc;
+    try { doc = (await erpRequest("GET", "/api/resource/Company/" + encodeURIComponent(company))).data; }
+    catch (error) {
+      if (error.status === 404) throw applicationError("ERP Company is unavailable.");
+      throw applicationError("ERP Company could not be verified.", 503);
+    }
+    if (!doc || doc.name !== company) throw applicationError("ERP Company could not be verified.", 503);
+    return doc;
+  };
+  const verifyApplicationProjects = async (company, projectIds) => {
+    if (!Array.isArray(projectIds) || projectIds.length < 1 || projectIds.length > 200 ||
+        new Set(projectIds).size !== projectIds.length) {
+      throw applicationError("Choose between one and 200 unique projects.");
+    }
+    projectIds.forEach(id => exactIdentifier(id, "ERP Project"));
+    await verifyApplicationCompany(company);
+    const verified = [];
+    for (let offset = 0; offset < projectIds.length; offset += 5) {
+      const batch = await Promise.all(projectIds.slice(offset, offset + 5).map(async id => {
+        let doc;
+        try { doc = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(id))).data; }
+        catch (error) {
+          if (error.status === 404) throw applicationError("An ERP Project is unavailable.");
+          throw applicationError("ERP Project mappings could not be verified.", 503);
+        }
+        if (!doc || doc.name !== id) throw applicationError("ERP Project mappings could not be verified.", 503);
+        if (doc.company !== company || doc.is_active !== "Yes") {
+          throw applicationError("Every application project must be active and belong to its ERP Company.");
+        }
+        return doc;
+      }));
+      verified.push(...batch);
+    }
+    return verified;
+  };
+  const applicationOwners = async () => {
+    // Both explicit Admins and enabled Support users are candidates; every
+    // returned principal is then independently resolved using current enrollment.
+    const [supportUsers, adminUsers] = await Promise.all([
+      erpListAll("User", { fields: ["name", "enabled", "custom_support_portal_enabled"],
+        filters: [["enabled", "=", 1], ["custom_support_portal_enabled", "=", 1]] }),
+      erpListAll("User", { fields: ["name", "enabled", "custom_support_admin"],
+        filters: [["enabled", "=", 1], ["custom_support_admin", "=", 1]] }),
+    ]);
+    const ids = [...new Set([...supportUsers, ...adminUsers].filter(user =>
+      user.enabled === 1 || user.enabled === true || user.enabled === "1").map(user => user.name))].sort();
+    const owners = [];
+    for (let offset = 0; offset < ids.length; offset += 5) {
+      const batch = await Promise.all(ids.slice(offset, offset + 5).map(async id => {
+        exactIdentifier(id, "ERP user");
+        try {
+          const identity = await validateMappedUser(id);
+          requireCapability(identity, "staff:tasks:read");
+          return { erpUser: identity.erpUser, fullName: identity.fullName };
+        } catch (error) {
+          if (error.code === "SUPPORT_ACCESS_DENIED") return null;
+          throw applicationError("The eligible application-owner list could not be verified.", 503);
+        }
+      }));
+      owners.push(...batch.filter(Boolean));
+    }
+    return owners;
+  };
+  const listApplications = async request => {
+    await currentApplicationAdmin(request);
+    const [companyRows, projectRows, owners] = await Promise.all([
+      erpListAll("Company", { fields: ["name", "company_name"], orderBy: "name asc" }),
+      erpListAll("Project", { fields: ["name", "project_name", "company", "is_active"],
+        filters: [["is_active", "=", "Yes"]], orderBy: "name asc" }),
+      applicationOwners(),
+    ]);
+    const companyMap = new Map();
+    for (const row of companyRows) {
+      exactIdentifier(row.name, "ERP Company");
+      companyMap.set(row.name, { id: row.name, name: row.company_name || row.name });
+    }
+    const projectMap = new Map();
+    for (const row of projectRows) {
+      if (row.is_active !== "Yes" || !companyMap.has(row.company)) continue;
+      exactIdentifier(row.name, "ERP Project");
+      projectMap.set(row.name, { id: row.name, name: row.project_name || row.name, company: row.company });
+    }
+    const session = await currentApplicationAdmin(request);
+    const labels = { WEB: "Web", WINDOWS_EXE: "Windows EXE", ANDROID_APK: "Android APK",
+      MACOS: "macOS", IOS: "iOS", PWA: "PWA", INTEGRATION: "Integration", OTHER: "Other" };
+    return { ...identityPayload(session),
+      applications: applications.listApplications({ includeArchived: true, includeSystem: true }),
+      categories: APPLICATION_CATEGORIES.map(id => ({ id, name: labels[id] || id })),
+      companies: [...companyMap.values()], projects: [...projectMap.values()], owners };
+  };
+  const createApplication = async (request, rawBody) => {
+    await currentApplicationAdmin(request);
+    const body = applicationBody(rawBody, ["code", "name", "category", "owner", "company", "projectIds", "reason"]);
+    await verifyApplicationProjects(body.company, body.projectIds);
+    await verifiedApplicationOwner(body.owner);
+    // Recheck after native reads, immediately before the atomic local mutation.
+    const session = await currentApplicationAdmin(request);
+    const { reason, ...record } = body;
+    return { application: applications.createApplication(record, { actor: session.erpUser, reason }) };
+  };
+  const updateApplication = async (request, id, rawBody) => {
+    await currentApplicationAdmin(request);
+    exactIdentifier(id, "application ID");
+    const body = applicationBody(rawBody, ["name", "category", "owner", "state", "projectIds", "reason", "expectedRevision"]);
+    const current = applications.getApplication(id);
+    if (!current || current.isSystem) throw applicationError("Application not found.", 404);
+    await verifyApplicationProjects(current.company, body.projectIds === undefined ? current.projectIds : body.projectIds);
+    await verifiedApplicationOwner(body.owner === undefined ? current.owner : body.owner);
+    const session = await currentApplicationAdmin(request);
+    const { reason, expectedRevision, ...patch } = body;
+    return { application: applications.updateApplication(id, patch, { actor: session.erpUser, reason, expectedRevision }) };
+  };
+  const taskApplicationScope = async (session, taskId) => {
+    const task = await getAccessibleTask(session, taskId);
+    exactIdentifier(task.project, "ERP Project");
+    let project;
+    try { project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(task.project))).data; }
+    catch { throw applicationError("The task's ERP Project and Company could not be verified.", 503); }
+    if (!project || project.name !== task.project || typeof project.company !== "string" || !project.company) {
+      throw applicationError("The task's ERP Project and Company could not be verified.", 503);
+    }
+    await verifyApplicationProjects(project.company, [task.project]);
+    return { erpTaskId: task.name, origin: workItems.get(task.name)?.origin || "ERP_IMPORT",
+      company: project.company, projectId: task.project };
+  };
+  const getTaskApplication = async (request, taskId) => {
+    const session = await requireSession(request);
+    requireCapability(session, "staff:tasks:read");
+    const scope = await taskApplicationScope(session, taskId);
+    const current = await requireSession(request);
+    requireCapability(current, "staff:tasks:read");
+    const currentTask = await getAccessibleTask(current, taskId);
+    if (currentTask.project !== scope.projectId) throw applicationError("Task project changed. Refresh before continuing.", 409);
+    const authorized = await requireSession(request);
+    requireCapability(authorized, "staff:tasks:read");
+    if (authorized.isSupportAdmin !== current.isSupportAdmin) {
+      throw applicationError("Support permissions changed. Refresh before continuing.", 409);
+    }
+    return { ...identityPayload(authorized), erpTaskId: scope.erpTaskId,
+      primary: applications.getPrimary(scope.erpTaskId),
+      applications: applications.listApplications({ company: scope.company, projectId: scope.projectId }) };
+  };
+  const updateTaskApplication = async (request, taskId, rawBody) => {
+    const session = await currentApplicationAdmin(request);
+    const body = applicationBody(rawBody, ["applicationId", "expectedRevision", "reason"]);
+    const scope = await taskApplicationScope(session, taskId);
+    const current = await currentApplicationAdmin(request);
+    const currentTask = await getAccessibleTask(current, taskId);
+    if (currentTask.project !== scope.projectId) throw applicationError("Task project changed. Refresh before continuing.", 409);
+    const authorized = await currentApplicationAdmin(request);
+    return { primary: applications.assignPrimary({ ...scope,
+      ...(body.applicationId === undefined ? {} : { applicationId: body.applicationId }) },
+      { actor: authorized.erpUser, reason: body.reason, expectedRevision: body.expectedRevision }) };
+  };
+
   return {
     enabled: true,
     login,
@@ -1009,6 +1202,7 @@ export function createErpSupportService({ rootDir }) {
     notifyTaskAssignees,
     requireSession,
     myTasks, getTask, taskList, exportTasks, getTaskAttachments, downloadAttachment,
+    listApplications, createApplication, updateApplication, getTaskApplication, updateTaskApplication,
     close: () => db.close(),
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",

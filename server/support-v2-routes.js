@@ -1,9 +1,12 @@
+import { createSupportApplicationRoutes } from "./support-application-routes.js";
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
-export function createSupportV2Routes({ service, sendJson }) {
+export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
+  const applicationRoutes = createSupportApplicationRoutes({ service, sendJson, readJsonBody });
   const isReadRoute = path => path === "/api/support/my-tasks" || path === "/api/support/tasks" ||
     path === "/api/support/tasks/export" || /^\/api\/support\/tasks\/[^/]+(?:\/attachments(?:\/[^/]+\/content)?)?$/.test(path);
   return async (request, response, url) => {
+    if (await applicationRoutes(request, response, url)) return true;
     if (!isReadRoute(url.pathname)) return false;
     if (request.method !== "GET") {
       sendJson(response, 405, { error: "Method not allowed." });

@@ -1,5 +1,6 @@
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks } from "./support-staff-ui.js";
+import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 const supportPortalHosts = new Set(["support.abitcons.com", "support.abit.ai"]);
 const isDedicatedSupportHost = supportPortalHosts.has(window.location.hostname.toLowerCase());
 if (isDedicatedSupportHost) {
@@ -807,6 +808,78 @@ if (supportPortal) {
   staffNav.hidden = true;
   sidebarNav?.querySelector('[data-support-tab="tasks"]')?.after(staffNav);
   supportTabButtons.push(staffNav);
+  const applicationsView = document.createElement("section");
+  applicationsView.className = "support-view";
+  applicationsView.dataset.supportView = "applications";
+  applicationsView.hidden = true;
+  supportViews[0]?.parentElement?.append(applicationsView);
+  supportViews.push(applicationsView);
+  const applicationsNav = document.createElement("button");
+  applicationsNav.className = "support-app-nav__item";
+  applicationsNav.type = "button";
+  applicationsNav.dataset.supportTab = "applications";
+  applicationsNav.innerHTML = '<span aria-hidden="true">'+icon("folder")+'</span>Applications';
+  applicationsNav.hidden = true;
+  staffNav.after(applicationsNav);
+  supportTabButtons.push(applicationsNav);
+  const hasFreshApplicationAccess = () => Boolean(verifiedSupportAccess.isAdmin && verifiedSupportUser &&
+    verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  const applicationsController = createSupportApplicationsController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true }),
+    onChange: state => {
+      if (!hasFreshApplicationAccess() || !state.authorized) {
+        applicationsView.innerHTML = "";
+        applicationsView.hidden = true;
+        applicationsNav.hidden = true;
+        return;
+      }
+      applicationsView.innerHTML = renderSupportApplications(state);
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Application access changed. Refreshing your workspace.", true);
+      if (error?.status === 401) persistSupportUser(null);
+      else loadSupportOverview({ silent: true });
+    },
+  });
+  const syncApplicationIdentity = () => applicationsController.setIdentity(
+    hasFreshApplicationAccess() ? verifiedSupportUser : null,
+    hasFreshApplicationAccess() ? verifiedSessionToken : ""
+  );
+  const applicationFormValues = form => {
+    const data = new FormData(form);
+    const draft = applicationsController.getState().draft || {};
+    return { code: data.get("code"), name: data.get("name"), category: data.get("category"), owner: data.get("owner"),
+      company: data.get("company") ?? draft.company, state: data.get("state") ?? draft.state,
+      projectIds: data.getAll("projectIds"), reason: data.get("reason") };
+  };
+  applicationsView.addEventListener("click", event => {
+    if (!syncApplicationIdentity()) return;
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.hasAttribute("data-application-refresh")) applicationsController.load();
+    else if (button.hasAttribute("data-application-reload")) applicationsController.reload();
+    else if (button.hasAttribute("data-application-cancel")) applicationsController.cancel();
+    else if (button.hasAttribute("data-application-new")) {
+      if (applicationsController.create()) applicationsView.querySelector('[name="code"]')?.focus();
+    } else if (button.hasAttribute("data-application-edit")) {
+      if (applicationsController.edit(button.dataset.applicationEdit)) applicationsView.querySelector('[name="name"]')?.focus();
+    } else if (button.hasAttribute("data-application-archive")) {
+      if (applicationsController.edit(button.dataset.applicationArchive, true)) applicationsView.querySelector('[name="reason"]')?.focus();
+    }
+  });
+  applicationsView.addEventListener("change", event => {
+    if (!syncApplicationIdentity() || event.target.name !== "company") return;
+    const form = event.target.closest("[data-application-form]");
+    if (form && applicationsController.changeCompany(applicationFormValues(form))) applicationsView.querySelector('[name="company"]')?.focus();
+  });
+  applicationsView.addEventListener("submit", async event => {
+    const form = event.target.closest("[data-application-form]");
+    if (!form) return;
+    event.preventDefault();
+    if (!syncApplicationIdentity()) return;
+    await applicationsController.save(applicationFormValues(form));
+  });
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
   const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
   const originalAccountEyebrow = accountEyebrow?.textContent || "Customer workspace";
@@ -935,7 +1008,9 @@ if (supportPortal) {
   };
 
   const activateSupportTab = (tabName = "dashboard") => {
-    const permittedTab = supportTabFor(verifiedSupportAccess, tabName);
+    const applicationAccess = syncApplicationIdentity();
+    const permittedTab = tabName === "applications" && applicationAccess
+      ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
       ? permittedTab : verifiedSupportAccess.defaultTab;
     activeSupportTabName = validTab;
@@ -949,6 +1024,7 @@ if (supportPortal) {
       view.hidden = !active;
       view.classList.toggle("is-active", active);
     });
+    if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
     if (isDedicatedSupportHost) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -1404,6 +1480,7 @@ if (supportPortal) {
     verifiedSupportUser = null;
     verifiedSessionToken = "";
     personalTasks = [];
+    applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
     staffNav.hidden = true;
@@ -1468,6 +1545,7 @@ if (supportPortal) {
     if (verifiedSessionToken !== requestedToken) {
       verifiedSupportAccess = supportWorkspaceAccess(null);
       verifiedSupportUser = null;
+      applicationsController.setIdentity(null, "");
       setSupportVisibility(false);
       setFormDisabled(true);
     }
@@ -1489,6 +1567,7 @@ if (supportPortal) {
           code: overview.clientCode || user.company?.code } };
       roleRefreshRetries = 0;
       const currentUser = verifiedSupportUser;
+      syncApplicationIdentity();
       syncSupportWorkspaceRoute(currentUser);
       setSupportVisibility(true);
       topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
@@ -1497,8 +1576,8 @@ if (supportPortal) {
       const avatar = topToolbar.querySelector(".sp-top-avatar");
       if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
       if (avatar) avatar.textContent = (currentUser.name || currentUser.login || "AB").trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||"").join("");
-      supportTabButtons.forEach(button => { button.hidden = !access.tabs.includes(button.dataset.supportTab) ||
-        (access.kind === "Assignee" && button.dataset.supportTab === "tasks"); });
+      supportTabButtons.forEach(button => { button.hidden = button.dataset.supportTab === "applications" ? !hasFreshApplicationAccess() :
+        !access.tabs.includes(button.dataset.supportTab) || (access.kind === "Assignee" && button.dataset.supportTab === "tasks"); });
       const eyebrow = supportPortal.querySelector(".support-app-identity .eyebrow");
       if (eyebrow) eyebrow.textContent = access.isAdmin ? "SUPPORT OPERATIONS" : access.isStaff ? "MY WORK" : "CLIENT WORKSPACE";
       if (accountEyebrow) accountEyebrow.textContent = access.isStaff ? "Staff workspace" : originalAccountEyebrow;
@@ -1770,6 +1849,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
   });
 
   window.addEventListener("abit-auth-change", () => {
+    if (verifiedSessionToken !== getStoredAuthToken()) applicationsController.setIdentity(null, "");
     loadSupportOverview();
     startSupportRefresh();
   });
