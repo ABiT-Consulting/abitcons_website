@@ -543,3 +543,95 @@ test("messaging-origin pending request can be read in the portal but never resen
   await f.controller.resumeAssignment();
   assert.equal(f.calls.length, before);
 });
+
+
+test("single and independent failed pre-dispatch Stop retain exact time and retry the same save after refresh", async () => {
+  for (const mode of ["SINGLE", "INDEPENDENT"]) {
+    const row = { ...started(), mode, requestId: "original-start-request", projectId: "PROJECT-1",
+      applicationId: "APP-1", company: "Fixture Company", activity: "Development", serverNow: "2026-12-02T10:00:00Z" };
+    const retained = { ...row, verified: false, status: "syncing", elapsedSeconds: 65,
+      saveState: "PENDING", serverNow: "2026-12-02T10:01:05Z" };
+    const saved = { ...retained, verified: true, status: "completed", saveState: "VERIFIED", timesheet: "TS-RETRY-EXACT" };
+    let attempts = 0;
+    const f = fixture({ handle: path => {
+      if (path.endsWith("/stop")) {
+        if (++attempts === 1) throw Object.assign(Error("Pre-dispatch prerequisite unavailable"), { status: 503, timer: retained });
+        return saved;
+      }
+    } });
+    f.state.time.active = [row];
+    await f.controller.loadTime();
+    assert.equal(await f.controller.timerAction(row.id, "stop"), null);
+    assert.deepEqual(f.controller.getState().time.active, [retained]);
+    assert.equal(f.verified.length, 0);
+    assert.match(f.controller.getState().notice, /Save has not been dispatched/);
+    assert.match(renderSupportTime(f.controller.getState()), /data-time-action="stop"[^>]*>Retry same save/);
+    // Refresh must keep the same durable save reachable after the old clock view is replaced.
+    f.state.time.active = [retained];
+    await f.controller.loadTime();
+    assert.match(renderSupportTime(f.controller.getState()), /Retry same save/);
+    assert.deepEqual(await f.controller.timerAction(row.id, "stop"), saved);
+    assert.equal(f.controller.getState().time.active.length, 0);
+    assert.equal(f.controller.getState().time.history[0].elapsedSeconds, 65);
+    assert.equal(f.verified.length, 1);
+    const posts = f.calls.filter(call => call.method === "POST");
+    assert.equal(posts.length, 2);
+    assert.ok(posts.every(call => call.path === "/api/support/time/" + row.id + "/stop" &&
+      JSON.stringify(call.payload) === "{}"));
+  }
+});
+
+test("dispatched or uncertain single and independent saves remain reconcile-only", async () => {
+  for (const mode of ["SINGLE", "INDEPENDENT"]) for (const saveState of ["DISPATCHED", "UNCERTAIN"]) {
+    const row = { ...started(), mode, verified: false, status: "needs_review", saveState, elapsedSeconds: 65 };
+    const f = fixture({ handle: path => path.endsWith("/reconcile") ? row : undefined });
+    f.state.time.active = [row];
+    await f.controller.loadTime();
+    const html = renderSupportTime(f.controller.getState());
+    assert.doesNotMatch(html, /data-time-action="stop"|Retry same save/);
+    assert.match(html, /data-time-action="reconcile"/);
+    const before = f.calls.length;
+    assert.equal(await f.controller.timerAction(row.id, "stop"), null);
+    assert.equal(f.calls.length, before);
+    assert.match(f.controller.getState().error, /Use Verify ERP result/);
+    assert.equal((await f.controller.timerAction(row.id, "reconcile")).saveState, saveState);
+    assert.equal(f.verified.length, 0);
+  }
+});
+
+test("wrong identity binding and stale timer error receipts cannot replace the known session", async () => {
+  const row = { ...started(), mode: "SINGLE", requestId: "original-start-request", projectId: "PROJECT-1",
+    applicationId: "APP-1", company: "Fixture Company", activity: "Development", serverNow: "2026-12-02T10:00:00Z" };
+  for (const patch of [{ id: "FOREIGN-SESSION" }, { erpUser: TARGET }, { erpSite: "https://foreign.fixture.test" },
+    { taskId: "FOREIGN-TASK" }, { projectId: "FOREIGN-PROJECT" }, { applicationId: "FOREIGN-APP" },
+    { mode: "INDEPENDENT" }, { requestId: "foreign-start-request" }, { elapsedSeconds: -1 },
+    { verified: true }, { timesheet: "UNVERIFIED-SHEET" }, { serverNow: "2026-12-02T09:59:59Z" }]) {
+    const receipt = { ...row, verified: false, status: "syncing", elapsedSeconds: 65,
+      saveState: "PENDING", serverNow: "2026-12-02T10:01:05Z", ...patch };
+    const f = fixture({ handle: path => {
+      if (path.endsWith("/stop")) throw Object.assign(Error("Rejected receipt fixture"), { status: 503, timer: receipt });
+    } });
+    f.state.time.active = [row];
+    await f.controller.loadTime();
+    assert.equal(await f.controller.timerAction(row.id, "stop"), null);
+    assert.deepEqual(f.controller.getState().time.active, [row]);
+    assert.equal(f.controller.getState().time.history.length, 0);
+    assert.equal(f.verified.length, 0);
+    assert.match(f.controller.getState().notice, /retained timer receipt could not be verified/);
+  }
+});
+
+test("a delayed Stop error cannot restore a retained timer after account or session change", async () => {
+  const response = deferred();
+  const f = fixture({ handle: path => path.endsWith("/stop") ? response.promise : undefined });
+  f.state.time.active = [started()];
+  await f.controller.loadTime();
+  const stopping = f.controller.timerAction("SESSION-1", "stop");
+  f.controller.setIdentity(staff, "session-worker-after-change");
+  response.reject(Object.assign(Error("Old delayed Stop"), { status: 503,
+    timer: { ...started(), verified: false, status: "syncing", elapsedSeconds: 65, saveState: "PENDING" } }));
+  assert.equal(await stopping, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.controller.getState().error, "");
+  assert.equal(f.verified.length, 0);
+});

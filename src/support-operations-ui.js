@@ -219,8 +219,38 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const known = [...(state.time?.active || []), ...(state.time?.history || [])].find(row => row.id === id);
     if (!known) fail("Timer is unavailable.");
     if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
-    const result = await request("/api/support/time/" + encodeURIComponent(id) + "/" + action,
-      { method: "POST", payload: {} });
+    if (action === "stop" && ["syncing","needs_review"].includes(known.status) && known.saveState !== "PENDING") {
+      fail("The original save may have been dispatched. Use Verify ERP result before another action.");
+    }
+    let result;
+    try {
+      result = await request("/api/support/time/" + encodeURIComponent(id) + "/" + action,
+        { method: "POST", payload: {} });
+    } catch (error) {
+      if (!current(stamp)) return;
+      const retained = error.timer;
+      if (retained && ![401,403].includes(error.status)) {
+        const sameBinding = ["taskId","projectId","applicationId","company","activity","mode","requestId"]
+          .every(key => known[key] == null || retained[key] === known[key]);
+        const oldTime = Date.parse(known.serverNow || ""), receiptTime = Date.parse(retained.serverNow || "");
+        if (retained.id === id && retained.erpUser === identity.erpUser && retained.erpSite === identity.erpSite &&
+            sameBinding && retained.verified === false && !retained.timesheet &&
+            ["syncing","needs_review"].includes(retained.status) &&
+            ["PENDING","DISPATCHED","UNCERTAIN"].includes(retained.saveState) &&
+            Number.isSafeInteger(retained.elapsedSeconds) && retained.elapsedSeconds >= 0 &&
+            !(Number.isFinite(oldTime) && (!Number.isFinite(receiptTime) || receiptTime < oldTime))) {
+          state.time.active = state.time.active.filter(row => row.id !== id);
+          state.time.history = state.time.history.filter(row => row.id !== id);
+          state.time.active.push(copy(retained));
+          state.notice = retained.saveState === "PENDING"
+            ? "Elapsed time retained. Save has not been dispatched; retry the same save when its prerequisite is restored."
+            : "Elapsed time retained. Native ERP confirmation is pending.";
+        } else {
+          state.notice = "The retained timer receipt could not be verified. Refresh server time before continuing.";
+        }
+      }
+      throw error;
+    }
     if (!current(stamp)) return;
     if (result?.id !== id || result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite) fail("Timer response identity is invalid.");
     if (result.status === "completed" && !(result.verified === true && result.saveState === "VERIFIED" && result.timesheet)) {
@@ -465,7 +495,8 @@ export function renderSupportTime(state) {
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
       (row.status==='paused'&&!row.assignmentBoundary?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
       (['running','paused'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Stop and save</button>':'')+
-      (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+'</article>').join('')+'</section>'+renderSupportMultiTime(state);
+      (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+
+      (['syncing','needs_review'].includes(row.status)&&row.saveState==='PENDING'?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Retry same save</button>':'')+'</article>').join('')+'</section>'+renderSupportMultiTime(state);
 }
 
 
