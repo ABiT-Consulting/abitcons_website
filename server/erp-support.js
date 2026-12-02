@@ -1,3 +1,7 @@
+import { createSupportPlatformService } from "./support-platforms.js";
+import { createSupportVoiceTextWorkflow } from "./support-report-intents.js";
+import { createSupportOwnTimeReader } from "./support-own-time.js";
+import { createSupportReportService } from "./support-report-service.js";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -42,7 +46,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1",
   clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
   assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1", assignmentContract = null,
-  historicalAssignments = null, messagingTransport = null }) {
+  historicalAssignments = null, messagingTransport = null, relayFactory = null,
+  platformConfiguration = null, platformAssetRoot = null }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -185,8 +190,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
     getWorkItem: id => workItems.get(id), getPrimary: id => applications.getPrimary(id),
     getApplication: id => applications.getApplication(id), maxPages: 40,
-    ...(typeof internalTaskTimer?.readOwnTime === "function"
-      ? { readOwnTime: scope => internalTaskTimer.readOwnTime(scope) } : {}) });
+    readOwnTime: scope => nativeOwnTime(scope) });
   const timerAvailable = () => internalTaskTimer?.available === true &&
     internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
   const personalCatalog = async session => {
@@ -1229,6 +1233,20 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     throw applicationError("ERP option paging safety limit reached; no complete list was verified.", 503);
   };
+  const authorizeOwnTime = async scope => {
+    const current = await validateMappedUser(scope.erpUser);
+    requireCapability(current, "staff:tasks:read");
+    const employees = await strictOptionRows("Employee", ["name", "user_id", "company", "status"], [["user_id", "=", current.erpUser]]);
+    return { verified: true, erpSite, erpUser: current.erpUser, employees };
+  };
+  const nativeOwnTime = createSupportOwnTimeReader({ erpSite, providers: {
+    authorize: authorizeOwnTime,
+    listTimesheetsPage: async (_scope, options) => ({ rows: await catalogPage("Timesheet", {
+      fields: ["name", "employee", "company", "docstatus"],
+      filters: [["employee", "=", options.employee], ["docstatus", "in", options.docstatuses]],
+      orderBy: options.orderBy, start: options.offset, limit: options.limit }) }),
+    readTimesheet: async (_scope, id) => (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(id))).data,
+  } });
   const internalProjectRows = async (session, catalog) => {
     if (!session.isSupportAdmin) return catalog.status === "complete" && !catalog.readOnly
       ? catalog.projects.filter(project => project.canCreate).map(project => ({
@@ -1400,9 +1418,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       taskStatus: task.status, assignment: own[0], employee: mapped[0],
       application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision } };
   };
-  if (typeof timerFactory === "function" && !internalTaskTimer) {
-    internalTaskTimer = timerFactory({ erpSite, providers: {
+  const nativeTimeProviders = {
       validate: validateTime,
+      authorizeReport: (scope, filters) => reportAuthorization(scope, {
+        scope: filters.userIds.some(user => user !== scope.erpUser) ? "TEAM" : "OWN", userIds: filters.userIds }),
       readNativeTimeSchema: async scope => {
         await timeIdentity(scope);
         const settings = (await erpRequest("GET", "/api/resource/System%20Settings/System%20Settings")).data;
@@ -1493,7 +1512,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         await timeIdentity(scope);
         return { complete: true, matches: ids.map(name => ({ name })) };
       },
-    } });
+  };
+  if (typeof timerFactory === "function" && !internalTaskTimer) {
+    internalTaskTimer = timerFactory({ erpSite, providers: nativeTimeProviders });
   }
   const timeContext = async request => {
     const current = await authorizeTime(request);
@@ -1513,6 +1534,60 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       multi: internalTaskTimer.multiTime ? await internalTaskTimer.multiTime.status(ctx) :
         { available: false, complete: false, active: [], history: [], manualAvailable: false } };
   };
+  const reportAuthorization = async (scope, filters) => {
+    const current = await timeIdentity(scope);
+    if (filters.scope === "TEAM") requireCapability(current, "admin:manage");
+    const users = filters.scope === "TEAM" ? (await applicationOwners(scope.request)).map(row => row.erpUser) : [current.erpUser];
+    if (!users.includes(current.erpUser)) users.push(current.erpUser);
+    await timeIdentity(scope);
+    return { verified: true, erpSite, erpUser: current.erpUser, isAdmin: current.isSupportAdmin, allowedUsers: users };
+  };
+  const reportService = createSupportReportService({ erpSite, providers: {
+    authorize: reportAuthorization,
+    readNativeTimeSchema: nativeTimeProviders.readNativeTimeSchema,
+    listEmployees: async (scope, { userIds }) => {
+      await timeIdentity(scope);
+      const employees = [];
+      for (let offset = 0; offset < userIds.length; offset += 40) {
+        employees.push(...await strictOptionRows("Employee", ["name", "user_id", "company", "status"],
+          [["user_id", "in", userIds.slice(offset, offset + 40)]]));
+      }
+      await timeIdentity(scope);
+      return { complete: true, employees };
+    },
+    listTimesheetsPage: async (scope, options) => {
+      await timeIdentity(scope);
+      const rows = await catalogPage("Timesheet", { fields: ["name", "employee", "company", "docstatus"],
+        filters: [["employee", "in", options.employeeIds], ["docstatus", "in", options.docstatuses]],
+        orderBy: options.orderBy, start: options.offset, limit: options.limit });
+      return { rows };
+    },
+    readTimesheet: nativeTimeProviders.readTimesheet,
+    readPending: async (scope, filters) => {
+      await timeIdentity(scope);
+      if (typeof internalTaskTimer?.reportLedger?.readPending !== "function") {
+        throw applicationError("The authoritative pending time ledger is not configured for reporting.", 503);
+      }
+      return internalTaskTimer.reportLedger.readPending(scope, filters);
+    },
+    resolveAttribution: async (scope, record) => {
+      await timeIdentity(scope);
+      if (typeof internalTaskTimer?.reportLedger?.resolveAttribution !== "function") return null;
+      return internalTaskTimer.reportLedger.resolveAttribution(scope, record);
+    },
+  } });
+  const getReportOptions = async request => {
+    const current = await authorizeTime(request);
+    const users = current.isSupportAdmin ? await applicationOwners(request) : [{ erpUser: current.erpUser, fullName: current.fullName }];
+    const fresh = await authorizeTime(request);
+    if (fresh.erpUser !== current.erpUser || fresh.isSupportAdmin !== current.isSupportAdmin) throw applicationError("Report permissions changed.", 403);
+    const available = typeof internalTaskTimer?.reportLedger?.readPending === "function";
+    return { ...identityPayload(fresh), available, users, categories: APPLICATION_CATEGORIES,
+      scopes: current.isSupportAdmin ? ["OWN", "TEAM"] : ["OWN"],
+      unavailableReason: available ? "" : "AUTHORITATIVE_PENDING_LEDGER_NOT_CONFIGURED" };
+  };
+  const queryTimeReport = async (request, body) => reportService.query(await timeContext(request), body);
+  const exportTimeReport = async (request, body) => reportService.exportReport(await timeContext(request), body);
   const startTime = async (request, rawBody) => {
     const ctx = await timeContext(request);
     const body = applicationBody(rawBody, ["requestId", "taskId", "applicationId", "activity", "description"]);
@@ -1990,8 +2065,120 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return { ...identityPayload(actor), ...messaging.configuration() };
   };
 
+  const supportRelay = typeof relayFactory === "function" ? relayFactory({ erpSite }) : null;
+  const commandIdentity = async scope => {
+    const current = await timeIdentity(scope);
+    return { verified: true, erpSite, erpUser: current.erpUser, isStaff: true, isAdmin: current.isSupportAdmin };
+  };
+  const commandCatalog = async scope => {
+    const current = await timeIdentity(scope), catalog = await personalCatalog(current);
+    if (catalog.status !== "complete" || catalog.readOnly) throw applicationError("The complete current command catalog is unavailable.", 503);
+    const internal = await getInternalTaskOptions(scope.request);
+    const timer = timerAvailable() ? await internalTaskTimer.status(scope) : { active: [], history: [] };
+    const multi = internalTaskTimer?.multiTime ? await internalTaskTimer.multiTime.status(scope) : { active: [], history: [], manualAvailable: false };
+    const assignment = current.isSupportAdmin ? await getAssignmentOptions(scope.request) : { tasks: [], assignees: [] };
+    const taskIds = [...new Set([...catalog.tasks.map(row => row.id), ...assignment.tasks.map(row => row.id)])];
+    if (taskIds.length > 200) throw applicationError("The voice command catalog is too large; use the manual filtered task controls.", 503);
+    const assignmentVersions = {};
+    if (current.isSupportAdmin) for (const id of taskIds) assignmentVersions[id] = (await getAssignmentState(scope.request, id)).version;
+    const fresh = await timeIdentity(scope);
+    if (fresh.isSupportAdmin !== current.isSupportAdmin) throw applicationError("Command permissions changed.", 403);
+    return { complete: true, erpSite, erpUser: current.erpUser, taskIds,
+      startableTaskIds: catalog.tasks.filter(row => row.canStart).map(row => row.id),
+      manualTaskIds: multi.manualAvailable ? catalog.tasks.map(row => row.id) : [],
+      projectIds: internal.creationAvailable ? internal.projects.map(row => row.id) : [],
+      applicationIds: internal.creationAvailable ? internal.applications.map(row => row.id) : [],
+      timerIds: [...new Set([...timer.active, ...timer.history, ...multi.active, ...multi.history].map(row => row.id))],
+      assigneeIds: assignment.assignees.map(row => row.erpUser),
+      reportUserIds: current.isSupportAdmin ? (await applicationOwners(scope.request)).map(row => row.erpUser) : [current.erpUser],
+      tasks: catalog.tasks.map(row => ({ id: row.id, title: row.title, projectId: row.projectId, application: row.application })),
+      assignees: assignment.assignees, assignmentVersions };
+  };
+  const commandManual = async (scope, command, reconcileOnly = false) => {
+    await timeIdentity(scope);
+    const plan = command.input, id = command.requestId;
+    const wrap = value => ({ ...value, erpSite, erpUser: scope.erpUser });
+    if (plan.action === "REPORT") return queryTimeReport(scope.request, plan.filters);
+    if (["ASSIGN", "REASSIGN"].includes(plan.action)) {
+      return wrap(reconcileOnly ? await getAssignmentRequest(scope.request, id) : await assignTask(scope.request, plan.taskId,
+        { requestId: id, action: plan.action, assignee: plan.assignee, expectedVersion: plan.expectedVersion,
+          ...(plan.reason ? { reason: plan.reason } : {}) }));
+    }
+    if (plan.action === "INTERNAL_CREATE") {
+      const value = reconcileOnly ? await getInternalTaskRequest(scope.request, id) : await createInternalTask(scope.request,
+        { requestId: id, projectId: plan.projectId, applicationId: plan.applicationId,
+          subject: plan.subject, details: plan.details || plan.subject, start: plan.start, priority: "Medium" });
+      const result = value.result || value;
+      return wrap({ ...value, verified: result.creation?.status === "CREATED" && result.binding?.status === "BOUND" &&
+        result.assignment?.status === "CONFIRMED" && (!plan.start || result.timer?.status === "STARTED") });
+    }
+    const state = timerAvailable() ? await internalTaskTimer.status(scope) : { active: [], history: [] };
+    const multi = internalTaskTimer?.multiTime ? await internalTaskTimer.multiTime.status(scope) : { active: [], history: [] };
+    if (["PAUSE", "RESUME", "STOP"].includes(plan.action)) {
+      const shared = [...multi.active, ...multi.history].find(row => row.id === plan.timerId && row.mode === "SHARED");
+      if (reconcileOnly) {
+        const existing = shared || [...state.active, ...state.history].find(row => row.id === plan.timerId);
+        if (plan.action === "STOP") return wrap(shared ? await multiTimeAction(scope.request, "shared", plan.timerId, "reconcile")
+          : await timeAction(scope.request, plan.timerId, "reconcile"));
+        return wrap({ ...existing, verified: Boolean(existing && (plan.action === "PAUSE" ? existing.status === "paused" : existing.status === "running")) });
+      }
+      return wrap(shared ? await multiTimeAction(scope.request, "shared", plan.timerId, plan.action.toLowerCase())
+        : await timeAction(scope.request, plan.timerId, plan.action.toLowerCase()));
+    }
+    if (reconcileOnly) {
+      if (plan.action === "MANUAL_TIME") return wrap(await multiTimeAction(scope.request, "manual", id, "reconcile"));
+      const existing = ["START", "INDEPENDENT_START"].includes(plan.action)
+        ? await internalTaskTimer?.requestStatus?.(scope, id)
+        : await internalTaskTimer?.multiTime?.requestStatus?.(scope, id);
+      return wrap(existing || { verified: false, state: "PENDING", requestId: id });
+    }
+    const catalog = await personalCatalog(await timeIdentity(scope));
+    const task = taskId => {
+      const row = catalog.tasks.find(value => value.id === taskId);
+      if (!row?.application?.id) throw applicationError("A current primary application is required.", 409);
+      return { taskId, projectId: row.projectId, applicationId: row.application.id };
+    };
+    if (["START", "INDEPENDENT_START"].includes(plan.action)) {
+      const selected = task(plan.taskId), input = { requestId: id, taskId: selected.taskId, applicationId: selected.applicationId,
+        activity: plan.activity, description: plan.description };
+      return wrap(plan.action === "START" ? await startTime(scope.request, input) : await multiTimeCommand(scope.request, "independent", input));
+    }
+    if (["SHARED_START", "MANUAL_TIME"].includes(plan.action)) {
+      const input = { requestId: id, tasks: plan.taskIds.map((value, index) => ({ ...task(value), weight: plan.weights?.[index] || 1 })),
+        activity: plan.activity, description: plan.description,
+        ...(plan.action === "MANUAL_TIME" ? { minutes: plan.minutes, endedAt: plan.endedAt } : {}) };
+      return wrap(await multiTimeCommand(scope.request, plan.action === "MANUAL_TIME" ? "manual" : "shared", input));
+    }
+    throw applicationError("This command requires the manual controls.", 422);
+  };
+  const commandWorkflow = supportRelay?.available ? createSupportVoiceTextWorkflow({ db, erpSite, providers: {
+    projectId: supportRelay.projectId, authorize: commandIdentity, catalog: commandCatalog,
+    plan: (scope, input) => supportRelay.plan(scope, input), supportsIdempotency: true,
+    executeManual: (scope, command) => commandManual(scope, command),
+    reconcileManual: (scope, command) => commandManual(scope, command, true),
+  } }) : null;
+  const getCommandOptions = async request => ({ ...identityPayload(await authorizeTime(request)),
+    available: Boolean(commandWorkflow), manualFallback: true, languages: ["en-US", "ur-PK"],
+    unavailableReason: commandWorkflow ? "" : "REVIEWED_EXISTING_SUPPORT_RELAY_NOT_CONFIGURED" });
+  const requireCommandWorkflow = () => {
+    if (!commandWorkflow) throw applicationError("The reviewed existing Support relay is not configured. Use manual controls.", 503);
+    return commandWorkflow;
+  };
+  const interpretCommand = async (request, rawBody) => requireCommandWorkflow().interpret(await timeContext(request),
+    applicationBody(rawBody, ["requestId", "channel", "text"]));
+  const executeCommand = async (request, rawBody) => requireCommandWorkflow().execute(await timeContext(request),
+    applicationBody(rawBody, ["requestId", "planHash", "confirmed"]));
+  const getCommandStatus = async (request, requestId) => requireCommandWorkflow().status(await timeContext(request), requestId);
+
+  const platforms = createSupportPlatformService({ rootDir, erpSite, configuration: platformConfiguration,
+    assetRoot: platformAssetRoot, authorizeStaff: async request => {
+      const current = await requireSession(request);
+      requireCapability(current, "staff:tasks:read");
+      return { ...current, erpSite };
+    } });
+
   return {
-    enabled: true,
+    enabled: true, platforms,
     login,
     overview,
     createTask, authorizeClientIntake, getClientIntake, getClientIntakeExceptions, processTicketNotifications, recordTicketNotificationReceipt,
@@ -2004,11 +2191,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     getInternalTaskOptions, createInternalTask, getInternalTaskRequest, retryInternalTask,
     authorizeAssignment, getAssignmentOptions, getAssignmentState, getAssignmentRequest, assignTask,
     authorizeTime, getTimeState, startTime, timeAction, multiTimeCommand, multiTimeAction,
+    getReportOptions, queryTimeReport, exportTimeReport,
+    getCommandOptions, interpretCommand, executeCommand, getCommandStatus,
     getMessagingState, messagingReadiness: messaging.configuration, receiveWhatsApp: messaging.receiveWhatsApp,
     receiveTrustedEmail: messaging.receiveEmail, runSupportEmailInbox: messaging.runInbox,
     bindTicketCreatedMessageReceipt: messaging.registerTicketCreatedReceipt,
     processSupportReplies: messaging.processReplies, processSupportMessageDeliveries: messaging.processDeliveries,
-    close: () => { internalTaskTimer?.close?.(); db.close(); },
+    close: () => { reportService.clear(); internalTaskTimer?.close?.(); db.close(); },
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",
     recoveryMessage: "Reset your ERPNext password on the official ERPNext page. Use the email address on your ERPNext User record, then return here to sign in.",

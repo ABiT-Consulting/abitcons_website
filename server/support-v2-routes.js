@@ -1,3 +1,6 @@
+import { createSupportPlatformRoutes } from "./support-platforms.js";
+import { createSupportCommandRoutes } from "./support-command-routes.js";
+import { createSupportReportRoutes } from "./support-report-routes.js";
 import { createSupportMessagingRoutes } from "./support-messaging-routes.js";
 import { createSupportTimeRoutes } from "./support-time-routes.js";
 import { createSupportAssignmentRoutes } from "./support-assignment-routes.js";
@@ -7,6 +10,9 @@ import { createSupportApplicationRoutes } from "./support-application-routes.js"
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
 export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
+  const platformRoutes = service.platforms ? createSupportPlatformRoutes({ service: service.platforms, sendJson }) : null;
+  const commandRoutes = createSupportCommandRoutes({ service, sendJson, readJsonBody });
+  const reportRoutes = createSupportReportRoutes({ service, sendJson, readJsonBody });
   const messagingRoutes = createSupportMessagingRoutes({ service, sendJson });
   const timeRoutes = createSupportTimeRoutes({ service, sendJson, readJsonBody });
   const assignmentRoutes = createSupportAssignmentRoutes({ service, sendJson, readJsonBody });
@@ -16,9 +22,15 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
   const isReadRoute = path => path === "/api/support/my-tasks" || path === "/api/support/tasks" ||
     path === "/api/support/tasks/export" || /^\/api\/support\/tasks\/[^/]+(?:\/attachments(?:\/[^/]+\/content)?)?$/.test(path);
   return async (request, response, url) => {
+    if (platformRoutes && await platformRoutes(request, response, url)) return true;
+    if (!platformRoutes && (url.pathname === "/api/support/platforms" || url.pathname.startsWith("/support-dev/"))) {
+      sendJson(response, 503, { error: "Support installation is not configured." }); return true;
+    }
     if (await clientIntakeRoutes(request, response, url)) return true;
     if (await assignmentRoutes(request, response, url)) return true;
     if (await timeRoutes(request, response, url)) return true;
+    if (await reportRoutes(request, response, url)) return true;
+    if (await commandRoutes(request, response, url)) return true;
     if (await messagingRoutes(request, response, url)) return true;
     if (await internalRoutes(request, response, url)) return true;
     if (await applicationRoutes(request, response, url)) return true;

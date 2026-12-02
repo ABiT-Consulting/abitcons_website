@@ -1,3 +1,6 @@
+import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
+import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
+import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice } from "./support-staff-ui.js";
@@ -1047,6 +1050,177 @@ if (supportPortal) {
     if (retryMulti && !retryMulti.disabled) operationsController.retryMulti(retryMulti.dataset.timeMultiRetry);
   });
 
+  const reportsView = document.createElement("section");
+  reportsView.className = "support-view"; reportsView.dataset.supportView = "reports"; reportsView.hidden = true;
+  supportViews[0]?.parentElement?.append(reportsView); supportViews.push(reportsView);
+  const reportsNav = document.createElement("button");
+  reportsNav.type = "button"; reportsNav.className = "support-app-nav__item";
+  reportsNav.dataset.supportTab = "reports"; reportsNav.textContent = "Time Reports"; reportsNav.hidden = true;
+  operationNavs.time.after(reportsNav); supportTabButtons.push(reportsNav);
+  const reportsController = createSupportReportsController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
+    download: async (path, payload) => {
+      if (!freshOperations() || !verifiedSupportAccess.canRecordTime) throw Object.assign(new Error("Report session changed."), { status: 403 });
+      const response = await fetch(apiBaseUrl + path, { method: "POST", credentials: "include",
+        headers: { "content-type": "application/json", authorization: "Bearer " + verifiedSessionToken }, body: JSON.stringify(payload) });
+      if (!response.ok) {
+        const value = await response.json().catch(() => ({}));
+        throw Object.assign(new Error(value.error || "Report export is unavailable."), { status: response.status });
+      }
+      const expected = payload.format === "PDF" ? "application/pdf" : "text/csv";
+      if (!String(response.headers.get("content-type") || "").startsWith(expected)) throw new Error("The report file type could not be verified.");
+      return { blob: await response.blob(), reportHash: response.headers.get("x-support-report-hash") };
+    },
+    onChange: state => {
+      const allowed = freshOperations() && verifiedSupportAccess.canRecordTime && state.authorized;
+      reportsNav.hidden = !allowed; reportsView.innerHTML = allowed ? renderSupportReports(state) : "";
+      if (!allowed) reportsView.hidden = true;
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Report permissions changed. Refreshing your workspace.", true);
+      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+    },
+    onDownload: (blob, fileName) => {
+      const url = URL.createObjectURL(blob), anchor = document.createElement("a");
+      anchor.href = url; anchor.download = fileName; anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+  });
+  const syncReportIdentity = () => reportsController.setIdentity(
+    freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
+  reportsView.addEventListener("submit", event => {
+    if (!event.target.matches("[data-time-report-query]")) return;
+    event.preventDefault(); if (!syncReportIdentity()) return;
+    reportsController.query(Object.fromEntries(new FormData(event.target)));
+  });
+  reportsView.addEventListener("click", event => {
+    if (!syncReportIdentity()) return;
+    if (event.target.closest("[data-time-report-refresh]")) reportsController.load();
+    const button = event.target.closest("[data-time-report-export]");
+    if (button && !button.disabled) reportsController.exportReport(button.dataset.timeReportExport);
+  });
+
+  const commandView = document.createElement("section");
+  commandView.className = "support-view"; commandView.dataset.supportView = "assistant"; commandView.hidden = true;
+  supportViews[0]?.parentElement?.append(commandView); supportViews.push(commandView);
+  const commandNav = document.createElement("button");
+  commandNav.type = "button"; commandNav.className = "support-app-nav__item";
+  commandNav.dataset.supportTab = "assistant"; commandNav.textContent = "Assistant"; commandNav.hidden = true;
+  reportsNav.after(commandNav); supportTabButtons.push(commandNav);
+  const commandController = createSupportCommandController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
+    onChange: state => {
+      const allowed = freshOperations() && verifiedSupportAccess.canRecordTime && state.authorized;
+      commandNav.hidden = !allowed; commandView.innerHTML = allowed ? renderSupportCommands(state) : "";
+      if (!allowed) commandView.hidden = true;
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Assistant permissions changed. Refreshing your workspace.", true);
+      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+    },
+    onResult: receipt => {
+      if (receipt.plan?.action === "REPORT") {
+        syncReportIdentity();
+        if (reportsController.acceptReport(receipt.result)) activateSupportTab("reports");
+      } else {
+        loadSupportOverview({ silent: true });
+        if (syncOperationsIdentity()) operationsController.loadTime();
+      }
+    },
+  });
+  const commandSpeech = createSupportSpeechCapture({ Recognition: window.SpeechRecognition || window.webkitSpeechRecognition,
+    onState: value => commandController.recording(value),
+    onError: text => commandController.speechError(text),
+    onText: (text, stoppedByOwner) => {
+      if (commandController.setText(text, "voice") && stoppedByOwner) commandController.interpret(text, "voice");
+    },
+  });
+  const syncCommandIdentity = () => commandController.setIdentity(
+    freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
+  commandView.addEventListener("submit", event => {
+    if (!event.target.matches("[data-support-command-form]")) return;
+    event.preventDefault(); if (!syncCommandIdentity()) return;
+    const text = String(new FormData(event.target).get("text") || "");
+    commandController.interpret(text, commandController.getState().channel);
+  });
+  commandView.addEventListener("change", event => {
+    if (!syncCommandIdentity()) return;
+    if (event.target.name === "language") commandController.language(event.target.value);
+  });
+  commandView.addEventListener("click", event => {
+    if (!syncCommandIdentity()) return;
+    const button = event.target.closest("button"); if (!button || button.disabled) return;
+    if (button.hasAttribute("data-command-refresh")) commandController.load();
+    if (button.hasAttribute("data-command-status")) commandController.checkStatus();
+    if (button.hasAttribute("data-command-execute")) commandController.execute();
+    if (button.hasAttribute("data-command-new")) { commandSpeech.abort(); commandController.newRequest(); }
+    if (button.hasAttribute("data-command-mic")) commandSpeech.toggle(commandController.getState().language);
+  });
+
+  const platformView = document.createElement("section");
+  platformView.className = "support-view"; platformView.dataset.supportView = "install"; platformView.hidden = true;
+  supportViews[0]?.parentElement?.append(platformView); supportViews.push(platformView);
+  const platformNav = document.createElement("button");
+  platformNav.type = "button"; platformNav.className = "support-app-nav__item";
+  platformNav.dataset.supportTab = "install"; platformNav.textContent = "Install App"; platformNav.hidden = true;
+  commandNav.after(platformNav); supportTabButtons.push(platformNav);
+  let platformController = null, platformState = null, platformSession = "", platformGeneration = 0, platformBusy = false;
+  const clearPlatform = () => {
+    platformGeneration++; platformController?.dispose(); platformController = null;
+    platformState = null; platformSession = ""; platformBusy = false;
+    platformNav.hidden = true; platformView.hidden = true; platformView.innerHTML = "";
+  };
+  const syncPlatformIdentity = () => {
+    if (!freshOperations() || !verifiedSupportAccess.isStaff) { clearPlatform(); return false; }
+    const key = verifiedSupportUser.erpSite + "|" + verifiedSupportUser.erpUser + "|" + verifiedSessionToken;
+    if (platformSession !== key) { clearPlatform(); platformSession = key; }
+    platformNav.hidden = false;
+    if (!platformState) platformView.innerHTML = renderSupportPlatformControls({ identity: verifiedSupportUser });
+    return true;
+  };
+  const loadPlatforms = async () => {
+    if (!syncPlatformIdentity() || platformBusy) return;
+    const generation = platformGeneration; platformBusy = true;
+    try {
+      const state = await apiJsonRequest("/api/support/platforms", { auth: true, allowPhpFallback: false });
+      if (generation !== platformGeneration || !syncPlatformIdentity() || generation !== platformGeneration) return;
+      platformState = state; platformController?.dispose(); platformController = null;
+      if (state.available) {
+        platformController = createSupportPlatformInstallController({ identity: verifiedSupportUser, state, browser: window,
+          refreshState: async () => {
+            if (!syncPlatformIdentity() || generation !== platformGeneration) throw new Error("Support session changed.");
+            const fresh = await apiJsonRequest("/api/support/platforms", { auth: true, allowPhpFallback: false });
+            if (generation !== platformGeneration || !syncPlatformIdentity() || generation !== platformGeneration) throw new Error("Support session changed.");
+            return fresh;
+          } });
+        platformController.prepare();
+      }
+      platformView.innerHTML = renderSupportPlatformControls({ identity: verifiedSupportUser, state });
+    } catch (failure) {
+      if (generation !== platformGeneration) return;
+      const status = platformView.querySelector("[data-support-platform-status]");
+      if (status) status.textContent = failure.message || "Support installation is unavailable.";
+    } finally { if (generation === platformGeneration) platformBusy = false; }
+  };
+  platformView.addEventListener("click", async event => {
+    const button = event.target.closest('[data-support-platform-action="install-pwa"]');
+    if (!button || button.disabled || platformBusy || !syncPlatformIdentity() || !platformController) return;
+    const generation = platformGeneration; platformBusy = true; button.disabled = true;
+    try {
+      const result = await platformController.install({ userInitiated: true });
+      if (generation !== platformGeneration || !syncPlatformIdentity() || generation !== platformGeneration) return;
+      const status = platformView.querySelector("[data-support-platform-status]");
+      if (status) status.textContent = result.installed ? "Support was installed on this device." :
+        result.message || (result.promptAccepted ? "Installation accepted. Wait for your browser to finish." : "Installation was dismissed.");
+    } catch (failure) {
+      if (generation !== platformGeneration) return;
+      const status = platformView.querySelector("[data-support-platform-status]");
+      if (status) status.textContent = failure.message || "Support installation is unavailable.";
+    } finally { if (generation === platformGeneration) { platformBusy = false; button.disabled = false; } }
+  });
+
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
   const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
   const originalAccountEyebrow = accountEyebrow?.textContent || "Customer workspace";
@@ -1178,6 +1352,9 @@ if (supportPortal) {
     const applicationAccess = syncApplicationIdentity();
     syncInternalIdentity();
     syncOperationsIdentity();
+    syncReportIdentity();
+    syncCommandIdentity();
+    syncPlatformIdentity();
     const permittedTab = tabName === "applications" && applicationAccess
       ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
@@ -1195,6 +1372,9 @@ if (supportPortal) {
     });
     if (validTab === "assignments" && !operationsController.getState().options) operationsController.loadAssignments();
     if (validTab === "time" && !operationsController.getState().time) operationsController.loadTime();
+    if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
+    if (validTab === "assistant" && !commandController.getState().options) commandController.load();
+    if (validTab === "install" && !platformState) loadPlatforms();
     if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
     if (validTab === "internal-task" && !internalController.getState().options) internalController.load();
     if (isDedicatedSupportHost) {
@@ -1686,6 +1866,9 @@ if (supportPortal) {
     personalTaskError = "";
     internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
+    reportsController.clear();
+    commandController.clear(); commandSpeech.abort();
+    clearPlatform();
     applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
@@ -1754,6 +1937,9 @@ if (supportPortal) {
       applicationsController.setIdentity(null, "");
       internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
+    reportsController.clear();
+    commandController.clear(); commandSpeech.abort();
+    clearPlatform();
       setSupportVisibility(false);
       setFormDisabled(true);
     }
@@ -1779,6 +1965,8 @@ if (supportPortal) {
       syncApplicationIdentity();
       syncInternalIdentity();
       syncOperationsIdentity();
+    syncReportIdentity();
+    syncCommandIdentity();
       syncSupportWorkspaceRoute(currentUser);
       setSupportVisibility(true);
       topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
@@ -2099,6 +2287,9 @@ forgotPasswordButton?.addEventListener("click", async () => {
       applicationsController.setIdentity(null, "");
       internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
+    reportsController.clear();
+    commandController.clear(); commandSpeech.abort();
+    clearPlatform();
     }
     loadSupportOverview();
     startSupportRefresh();

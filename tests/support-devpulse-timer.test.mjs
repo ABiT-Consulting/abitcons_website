@@ -526,3 +526,30 @@ test("W10 native daylight-saving crossing is retained for reviewed mapping witho
   f.advance(120000);
   assert.equal(f.store.present(f.store.get(session.id, USER)).elapsedSeconds, 60);
 });
+
+test("timer status preserves the exact Start request ID for read-only command recovery", async t => {
+  const f = fixture(t), first = await f.timer.start(INPUT);
+  assert.equal(first.requestId, INPUT.requestId);
+  const status = await f.timer.status(CTX);
+  assert.equal(status.active[0].requestId, INPUT.requestId);
+  assert.equal(status.active[0].id, first.id);
+  assert.equal(f.state.posted.length, 0);
+});
+
+
+test("durable Start receipt recovery is owner-scoped beyond recent history without native writes", async t => {
+  const f = fixture(t), first = await f.timer.start(INPUT);
+  await f.timer.stop(CTX, first.id);
+  for (let index = 0; index < 51; index++) {
+    f.advance(1000);
+    const row = await f.timer.start({ ...INPUT, requestId: "later-request-" + index });
+    await f.timer.stop(CTX, row.id);
+  }
+  assert.equal((await f.timer.status(CTX)).history.some(row => row.id === first.id), false);
+  const posts = f.state.posted.length, timer = f.reopen();
+  assert.equal((await timer.requestStatus(CTX, INPUT.requestId)).id, first.id);
+  assert.equal(await timer.requestStatus({ ...CTX, erpUser: "other@example.test" }, INPUT.requestId), null);
+  assert.equal(f.state.posted.length, posts);
+  f.state.allowed = false;
+  await assert.rejects(() => timer.requestStatus(CTX, INPUT.requestId), { status: 403 });
+});

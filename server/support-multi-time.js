@@ -541,6 +541,15 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     }
     return timer.start({ ...input, ...scope, mode: "INDEPENDENT" });
   };
+  const requestStatus = async (raw, requestId) => {
+    const scope = scopeOf(raw);
+    await authorize(scope, "identity");
+    canonical(requestId, "time request ID", 200);
+    const existing = findRequest(scope, requestId);
+    if (existing) return dto(scope, existing);
+    const queued = manualIntake(scope, requestId);
+    return queued ? queuedManual(scope, queued) : null;
+  };
   const status = async raw => {
     const scope = scopeOf(raw);
     await authorize(scope, "identity");
@@ -565,5 +574,5 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     };
   };
   return Object.freeze({ available: true, startShared, pauseShared, resumeShared, stopShared,
-    reconcileShared, manual, reconcileManual, startIndependent, status });
+    reconcileShared, manual, reconcileManual, startIndependent, requestStatus, status });
 }

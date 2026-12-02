@@ -1,3 +1,4 @@
+import { createSupportTimeLedgerReports } from "../server/support-time-ledger-reports.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -5,6 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
+import { createRequire } from "node:module";
+const { PDFDocument } = createRequire(import.meta.url)("../server/vendor/devpulse/pdf-lib.cjs");
 import { createErpSupportService } from "../server/erp-support.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
@@ -83,12 +86,13 @@ async function withFixture(run, config = {}) {
   const employees = [STAFF, OTHER, ADMIN].map((user_id, index) => ({ name: "EMP-FIXTURE-" + index, user_id, company: COMPANY, status: "Active" }));
   const activities = [{ name: "Development" }, { name: "Support" }];
   let timerStore, timeMs = Date.UTC(2026, 11, 2, 7, 0, 0);
-  const events = [], timerEvents = [], pendingAssignments = [];
+  const events = [], timerEvents = [], pendingAssignments = [], relayEvents = [];
   const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null, timesheetMode: "success" };
   let service, inspectDb, workItems, applications, app, otherApp, createdCount = 0;
   const matches = (row, filters) => filters.every(([field, operator, value]) =>
     operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) :
-      operator === "!=" ? row[field] !== value : operator === "like" ? true : false);
+      operator === "!=" ? row[field] !== value : operator === "<=" ? row[field] <= value :
+      operator === ">=" ? row[field] >= value : operator === "like" ? true : false);
   const page = (rows, url) => rows.slice(Number(url.searchParams.get("limit_start") || 0),
     Number(url.searchParams.get("limit_start") || 0) + Number(url.searchParams.get("limit_page_length") || 500));
   globalThis.fetch = async (input, options = {}) => {
@@ -138,7 +142,12 @@ async function withFixture(run, config = {}) {
     if (method === "POST" && url.pathname === "/api/resource/Timesheet") {
       assert.equal(body.docstatus, 0); assert.equal(body.company, COMPANY);
       assert.ok(body.time_logs.every(row => row.is_billable === 0 && row.billable_hours === 0));
-      const doc = { ...body, name: "TIMESHEET-FIXTURE-" + (timesheets.length + 1), total_billable_hours: 0 };
+      if (controls.timesheetMode === "unavailable") throw new Error("Synthetic native time service unavailable before acknowledgement");
+      const name = "TIMESHEET-FIXTURE-" + (timesheets.length + 1);
+      const doc = { ...body, name, total_billable_hours: 0,
+        start_date: body.time_logs.map(row => row.from_time.slice(0,10)).sort()[0],
+        end_date: body.time_logs.map(row => row.to_time.slice(0,10)).sort().at(-1),
+        time_logs: body.time_logs.map((row,index) => ({ ...row, name: name + "-DETAIL-" + index })) };
       timesheets.push(doc);
       if (controls.timesheetMode === "lost") throw new Error("Synthetic lost native time response");
       return json(200, { data: doc });
@@ -195,9 +204,19 @@ async function withFixture(run, config = {}) {
           writerId: "synthetic-only", exclusive: true, previousWriterFenced: true }) };
         const timer = createSupportDevPulseTimer({ erpSite, store: timerStore, ledgerId: "isolated-synthetic-ledger",
           writerId: "synthetic-only", writerConfigured: true, providers: scopedProviders });
-        return { ...timer, multiTime: createSupportMultiTime({ erpSite, store: timerStore, timer, providers: scopedProviders }) };
+        return { ...timer, multiTime: createSupportMultiTime({ erpSite, store: timerStore, timer, providers: scopedProviders }),
+          reportLedger: createSupportTimeLedgerReports({ erpSite, store: timerStore, nativeWriter: timer.nativeWriter, authorize: scopedProviders.authorizeReport }) };
       };
     }
+    if (config.relay) serviceOptions.relayFactory = ({ erpSite }) => ({
+      available: true, projectId: "g-p-support-integration-fixture",
+      plan: async (scope,input) => {
+        relayEvents.push({erpUser:scope.erpUser,requestId:input.requestId,channel:input.channel});
+        const plan = await config.relay(scope,input,{users,tasks,todos,controls});
+        return {verified:true,erpSite,erpUser:scope.erpUser,requestId:input.requestId,
+          namespace:"abit:support",projectId:"g-p-support-integration-fixture",plan};
+      },
+    });
     service = createErpSupportService(serviceOptions);
     inspectDb = new DatabaseSync(dbPath);
     workItems = createWorkItemRegistry({ db: inspectDb, erpSite: SITE });
@@ -228,7 +247,8 @@ async function withFixture(run, config = {}) {
       rawBody, contentType = "application/json" } = {}) => {
       const response = { status: null, headers: {}, bytes: Buffer.alloc(0),
         writeHead(status, headers) { this.status = status; this.headers = headers; },
-        end(value) { this.bytes = Buffer.isBuffer(value) ? value : Buffer.from(String(value ?? "")); } };
+        end(value) { this.bytes = Buffer.isBuffer(value) ? value : ArrayBuffer.isView(value) ?
+          Buffer.from(value.buffer,value.byteOffset,value.byteLength) : Buffer.from(String(value ?? "")); } };
       const activeRequest = realStream ? Object.assign(Readable.from([rawBody ?? JSON.stringify(body ?? {})]),
         request, { method, headers: { ...request?.headers, "content-type": contentType } }) :
         { ...request, method, fixtureBody: body };
@@ -245,7 +265,7 @@ async function withFixture(run, config = {}) {
     const taskWrites = () => events.filter(event => event.method === "POST" && event.path === "/api/resource/Task");
     const assignmentWrites = () => events.filter(event => event.method === "POST" &&
       event.path === "/api/method/frappe.desk.form.assign_to.add");
-    await run({ service, login, route, payload, taskWrites, assignmentWrites, events, timerEvents,
+    await run({ service, login, route, payload, taskWrites, assignmentWrites, events, timerEvents, relayEvents,
       controls, users, projects, tasks, todos, files, app, otherApp, applications, workItems,
       inspectDb, manifest, enrollmentPath, pendingAssignments, timesheets, employees, timerStore, advance: seconds => { timeMs += seconds * 1000; } });
   } finally {
@@ -1019,4 +1039,168 @@ test("reviewed DEV assignment contract restricts native internal creation to its
     await deniedBeforeNativeWrite(f, () => create(f, admin.request, f.payload({ projectId: OTHER_PROJECT,
       applicationId: f.otherApp.id, assignee: OTHER })), [503]);
   }, { approvedDevProjectIds: [PROJECT] });
+});
+
+
+const reportFilters = {scope:"OWN",from:"2026-12-02",to:"2026-12-02"};
+const queryReport = (f,request,filters={}) => f.route("/api/support/time-reports/query",request,
+  {method:"POST",body:{...reportFilters,...filters}});
+const startReportTime = (f,request,key) => f.service.startTime(request,{requestId:key,taskId:OWN_TASK,
+  applicationId:f.app.id,activity:"Development",description:"Report integration proof"});
+
+test("W12 service reports actual stopped native time and exports the exact filtered UI snapshot",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF);
+    const timer=await startReportTime(f,staff.request,"report-native-timer-start-01");
+    f.advance(61);
+    const stopped=await f.service.timeAction(staff.request,timer.id,"stop",{});
+    assert.equal(stopped.verified,true);
+    const response=await queryReport(f,staff.request,{taskIds:[OWN_TASK],projectIds:[PROJECT],
+      applicationIds:[f.app.id],categories:["WEB"],states:["DRAFT"]});
+    assert.equal(response.status,200,response.text);
+    const report=response.value;
+    assert.equal(report.complete,true);assert.equal(report.totals.seconds,61);
+    assert.equal(report.totals.draftSeconds,61);assert.equal(report.totals.pendingSeconds,0);
+    assert.equal(report.nativeTimeZone,"America/Adak");assert.equal(report.nativeHoursPrecision,3);
+    assert.equal(report.entries[0].application.id,f.app.id);
+    assert.equal(report.entries[0].application.name,"Internal fixture application");
+    assert.deepEqual(report.entries[0].timesheetIds,[stopped.timesheet]);
+    const nativeReads=f.events.filter(e=>e.method==="GET"&&e.path.startsWith("/api/resource/Timesheet/")).length;
+    f.timesheets[0].time_logs[0].hours=100;
+    const input={reportId:report.reportId,reportHash:report.reportHash};
+    const csv=await f.route("/api/support/time-reports/export",staff.request,{method:"POST",body:{...input,format:"CSV"}});
+    const pdf=await f.route("/api/support/time-reports/export",staff.request,{method:"POST",body:{...input,format:"PDF"}});
+    assert.equal(csv.status,200,csv.text);assert.equal(pdf.status,200);
+    assert.equal(csv.headers["x-support-report-hash"],report.reportHash);
+    assert.equal(pdf.headers["x-support-report-hash"],report.reportHash);
+    assert.ok(csv.text.includes(report.reportHash));assert.equal(pdf.bytes.subarray(0,5).toString(),"%PDF-");
+    const metadata=JSON.parse((await PDFDocument.load(pdf.bytes)).getSubject());
+    assert.deepEqual(metadata.totals,report.totals);assert.deepEqual(metadata.filters,report.filters);
+    assert.equal(metadata.reportHash,report.reportHash);
+    assert.equal(f.events.filter(e=>e.method==="GET"&&e.path.startsWith("/api/resource/Timesheet/")).length,nativeReads);
+    assert.equal(f.timesheets.length,1);
+  },{nativeTimer:true});
+});
+
+test("W12 Admin filtered Submitted report preserves native lifecycle while Client and Assignee team access are denied",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF),admin=await f.login(ADMIN),client=await f.login(CLIENT);
+    const timer=await startReportTime(f,staff.request,"report-submitted-timer-001");f.advance(120);
+    await f.service.timeAction(staff.request,timer.id,"stop",{});
+    f.timesheets[0].docstatus=1;
+    const response=await queryReport(f,admin.request,{scope:"TEAM",userIds:[STAFF],states:["SUBMITTED"]});
+    assert.equal(response.status,200,response.text);assert.equal(response.value.totals.submittedSeconds,120);
+    assert.equal(response.value.totals.draftSeconds,0);assert.equal(response.value.entries[0].erpUser,STAFF);
+    assert.equal(f.timesheets[0].docstatus,1);
+    assert.equal((await queryReport(f,staff.request,{scope:"TEAM",userIds:[STAFF]})).status,403);
+    assert.equal((await queryReport(f,staff.request,{userIds:[OTHER]})).status,403);
+    assert.equal((await queryReport(f,client.request)).status,403);
+    assert.equal((await f.route("/api/support/time-reports",client.request)).status,403);
+    assert.equal((await f.route("/api/support/time-reports/export",client.request,{method:"POST",body:{
+      reportId:response.value.reportId,reportHash:response.value.reportHash,format:"CSV"}})).status,403);
+  },{nativeTimer:true});
+});
+
+test("W12 native service uncertainty stays Needs Review until exact read-only native proof covers it without double counting",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF);
+    const timer=await startReportTime(f,staff.request,"report-uncertain-timer-001");f.advance(61);
+    f.controls.timesheetMode="unavailable";
+    const stopped=await f.service.timeAction(staff.request,timer.id,"stop",{});
+    assert.equal(stopped.verified,false);assert.equal(f.timesheets.length,0);
+    const pending=await queryReport(f,staff.request);
+    assert.equal(pending.status,200,pending.text);assert.equal(pending.value.totals.seconds,0);
+    assert.equal(pending.value.totals.needsReviewSeconds,61);
+    const intent=f.timerStore.db.prepare("SELECT * FROM support_timer_saves WHERE session_id=?").get(timer.id);
+    const body=JSON.parse(intent.body_json);
+    f.timesheets.push({...body,name:"TIMESHEET-LATE-VISIBILITY",time_logs:body.time_logs.map((row,index)=>
+      ({...row,name:"LATE-DETAIL-"+index}))});
+    const reconciled=await queryReport(f,staff.request);
+    assert.equal(reconciled.status,200,reconciled.text);assert.equal(reconciled.value.totals.seconds,61);
+    assert.equal(reconciled.value.totals.needsReviewSeconds,0);
+    assert.deepEqual(reconciled.value.reconciliation.nativeCoveredPendingIntents,[timer.id]);
+    assert.equal(f.timerStore.db.prepare("SELECT state FROM support_timer_saves WHERE session_id=?").get(timer.id).state,"UNCERTAIN");
+    assert.equal(f.events.filter(e=>e.method==="POST"&&e.path==="/api/resource/Timesheet").length,1);
+  },{nativeTimer:true});
+});
+
+test("W12 native service exposes unvalidated manual work as an exception with no accepted time",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF);
+    const manual=await f.route("/api/support/time/manual",staff.request,{method:"POST",body:{
+      requestId:"report-manual-unverified-001",tasks:[{taskId:OWN_TASK,projectId:PROJECT,applicationId:f.app.id}],
+      activity:"Development",description:"Historical proof is still required",minutes:10,endedAt:"2026-12-02T06:00:00Z"}});
+    assert.ok([409,503].includes(manual.status),manual.text);
+    const report=await queryReport(f,staff.request);
+    assert.equal(report.status,200,report.text);assert.equal(report.value.hasUnvalidatedTime,true);
+    assert.equal(report.value.reconciliation.unvalidatedManualRequests,1);
+    assert.equal(report.value.exceptions[0].reportedSeconds,600);
+    assert.equal(report.value.exceptions[0].validated,false);
+    assert.equal(report.value.totals.seconds,0);assert.equal(report.value.totals.pendingSeconds,0);
+    assert.equal(f.timesheets.length,0);
+  },{nativeTimer:true});
+});
+
+test("W12 command routes reuse actual W10 Start/Stop and recover uncertain native receipt without another write",async()=>{
+  let timerId=null;
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF),client=await f.login(CLIENT);
+    assert.equal((await f.route("/api/support/commands",staff.request)).value.available,true);
+    const interpret=await f.route("/api/support/commands/interpret",staff.request,{method:"POST",body:{
+      requestId:"command-native-start-001",channel:"voice",text:"Apna assigned kaam ab shuru karein"}});
+    assert.equal(interpret.status,200,interpret.text);assert.equal(interpret.value.state,"PLANNED");
+    assert.equal(f.timerStore.actives(STAFF).length,0);
+    const executeBody={requestId:interpret.value.requestId,planHash:interpret.value.planHash,confirmed:true};
+    const executed=await f.route("/api/support/commands/execute",staff.request,{method:"POST",body:executeBody});
+    assert.equal(executed.status,200,executed.text);assert.equal(executed.value.state,"COMPLETED");
+    timerId=executed.value.result.id;
+    assert.equal(f.timerStore.actives(STAFF).length,1);
+    assert.equal((await f.route("/api/support/commands/execute",staff.request,{method:"POST",body:executeBody})).value.result.id,timerId);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,1);
+    f.advance(61);f.controls.timesheetMode="lost";
+    const stop=await f.route("/api/support/commands/interpret",staff.request,{method:"POST",body:{
+      requestId:"command-native-stop-0001",channel:"text",text:"Stop the current timer"}});
+    assert.equal(stop.status,200,stop.text);
+    const stopped=await f.route("/api/support/commands/execute",staff.request,{method:"POST",body:{
+      requestId:stop.value.requestId,planHash:stop.value.planHash,confirmed:true}});
+    assert.equal(stopped.status,200,stopped.text);assert.equal(stopped.value.state,"PENDING");
+    assert.equal(f.timesheets.length,1);
+    const recovered=await f.route("/api/support/commands/requests/"+stop.value.requestId,staff.request);
+    assert.equal(recovered.status,200,recovered.text);assert.equal(recovered.value.state,"COMPLETED");
+    assert.equal(recovered.value.result.verified,true);assert.equal(recovered.value.result.elapsedSeconds,61);
+    assert.equal(f.events.filter(e=>e.method==="POST"&&e.path==="/api/resource/Timesheet").length,1);
+    const rows=f.inspectDb.prepare("SELECT * FROM support_command_intents").all();
+    assert.ok(!JSON.stringify(rows).includes("Apna assigned kaam ab shuru karein"));
+    assert.equal((await f.route("/api/support/commands",client.request)).status,403);
+    assert.equal((await f.route("/api/support/commands/interpret",client.request,{method:"POST",body:{
+      requestId:"client-command-denial-001",channel:"text",text:"Start"}})).status,403);
+    assert.equal(f.relayEvents.length,2);assert.equal(f.assignmentWrites().length,0);
+  },{nativeTimer:true,relay:async(_scope,input)=>input.text.startsWith("Stop")?
+    {action:"STOP",timerId}:{action:"START",taskId:OWN_TASK,activity:"Development",description:"Voice uses manual clock"}});
+});
+
+test("W12 model assignment cannot grant ordinary Assignee Admin rights through integrated commands",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF);
+    const response=await f.route("/api/support/commands/interpret",staff.request,{method:"POST",body:{
+      requestId:"command-deny-admin-0001",channel:"text",text:"Assign my task to someone else"}});
+    assert.equal(response.status,403,response.text);assert.equal(f.assignmentWrites().length,0);
+    assert.equal(f.inspectDb.prepare("SELECT state FROM support_command_intents").get().state,"UNCERTAIN");
+    assert.equal(f.timerStore.actives(STAFF).length,0);
+  },{nativeTimer:true,assignment:true,relay:async()=>({action:"ASSIGN",taskId:OWN_TASK,assignee:OTHER,expectedVersion:"a".repeat(64)})});
+});
+
+
+test("root platform endpoint uses current native Staff authorization and leaves Client workflow denied", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), client = await f.login(CLIENT), admin = await f.login(ADMIN);
+    const state = await f.route("/api/support/platforms", staff.request);
+    assert.equal(state.status, 200); assert.equal(state.value.identity.erpUser, STAFF);
+    assert.equal(state.value.available, false); assert.equal(state.value.configuration, null);
+    assert.equal((await f.route("/api/support/platforms", client.request)).status, 403);
+    assert.equal((await f.route("/api/support/platforms", admin.request)).status, 200);
+    f.users[STAFF].enabled = 0;
+    assert.equal((await f.route("/api/support/platforms", staff.request)).status, 403);
+    assert.equal(f.taskWrites().length, 0); assert.equal(f.assignmentWrites().length, 0);
+  });
 });

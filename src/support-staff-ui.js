@@ -3,7 +3,7 @@ import { icon, statusPill } from "./support-dashboard-ui.js";
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const clientTabs = ["dashboard", "tasks", "new-task", "projects", "account"];
-const staffTabs = ["my-tasks", "tasks", "projects", "account"];
+const staffTabs = ["my-tasks", "tasks", "projects", "account", "install"];
 
 // Call only with the current authenticated API response. Local storage and the
 // route hash supply a session/route, never an entitlement.
@@ -21,7 +21,7 @@ export function supportWorkspaceAccess(response) {
   const canCreateInternalTask = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:task:create");
   const canRecordTime = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:time:record");
   const createTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
-  const currentStaffTabs = canRecordTime ? [...createTabs, "time"] : createTabs;
+  const currentStaffTabs = canRecordTime ? [...createTabs, "time", "reports", "assistant"] : createTabs;
   const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "assignments", ...currentStaffTabs] :
     kind === "Assignee" ? currentStaffTabs : [];
   return Object.freeze({

@@ -1,3 +1,4 @@
+import { createSupportTimeLedgerReports } from "./support-time-ledger-reports.js";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -106,7 +107,9 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       const timer = createSupportDevPulseTimer({ erpSite, store, ledgerId: config.ledgerId, writerId: config.writerId,
         writerConfigured: true, providers: scopedProviders });
       const multiTime = createSupportMultiTime({ erpSite, store, timer, providers: scopedProviders });
-      return { ...timer, multiTime, close: () => store.db.close() };
+      const reportLedger = typeof scopedProviders.authorizeReport === "function" ? createSupportTimeLedgerReports({
+        erpSite, store, nativeWriter: timer.nativeWriter, authorize: scopedProviders.authorizeReport }) : null;
+      return { ...timer, multiTime, reportLedger, close: () => store.db.close() };
     } catch {
       store?.db?.close();
       return createSupportDevPulseTimer({ erpSite });

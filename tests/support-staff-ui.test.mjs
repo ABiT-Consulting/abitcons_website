@@ -12,6 +12,8 @@ test("Client navigation stays on existing views and rejects staff routes", () =>
   assert.equal(access.defaultTab, "dashboard");
   for (const tab of ["dashboard", "tasks", "new-task", "projects", "account"]) assert.equal(supportTabFor(access, tab), tab);
   assert.equal(supportTabFor(access, "my-tasks"), "dashboard");
+  for (const tab of ["install", "reports", "assistant", "time", "internal-task", "assignments"])
+    assert.equal(supportTabFor(access, tab), "dashboard");
   assert.equal(access.canCreateClientTask, true);
 });
 

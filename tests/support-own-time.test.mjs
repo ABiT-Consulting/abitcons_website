@@ -5,9 +5,9 @@ const SITE = "https://erp.fixture.test", USER = "engineer@example.test";
 const scope = { erpSite: SITE, erpUser: USER, taskIds: ["TASK-1", "TASK-2", "TASK-ZERO"] };
 function fixture(options = {}) {
   const docs = [
-    { name: "TS-A", employee: "EMP-1", docstatus: 0, time_logs: [{ name: "LINE-A", task: "TASK-1", hours: 1 }] },
-    { name: "TS-B", employee: "EMP-1", docstatus: 1, time_logs: [{ name: "LINE-B", task: "TASK-1", hours: 0.25 }, { name: "LINE-C", task: "TASK-2", hours: 0.5 }] },
-    { name: "TS-C", employee: "EMP-1", docstatus: 0, time_logs: [{ name: "LINE-D", task: "UNREQUESTED", hours: 100 }] },
+    { name: "TS-A", employee: "EMP-1", company: "Fixture Company", docstatus: 0, time_logs: [{ name: "LINE-A", task: "TASK-1", hours: 1 }] },
+    { name: "TS-B", employee: "EMP-1", company: "Fixture Company", docstatus: 1, time_logs: [{ name: "LINE-B", task: "TASK-1", hours: 0.25 }, { name: "LINE-C", task: "TASK-2", hours: 0.5 }] },
+    { name: "TS-C", employee: "EMP-1", company: "Fixture Company", docstatus: 0, time_logs: [{ name: "LINE-D", task: "UNREQUESTED", hours: 100 }] },
   ];
   const calls = [], providers = {
     authorize: async input => ({ verified: true, erpSite: SITE, erpUser: input.erpUser,
@@ -59,4 +59,28 @@ test("W10 own-time site mismatch and duplicate Task scope are denied", async () 
   const f = fixture();
   await assert.rejects(() => f.read({ ...scope, erpSite: "https://other.fixture.test" }), { status: 401 });
   await assert.rejects(() => f.read({ ...scope, taskIds: ["TASK-1", "TASK-1"] }), { status: 401 });
+});
+
+test("own-time includes all historical Employee/company mappings without sharing another user's totals", async () => {
+  const f = fixture();
+  f.docs.push({ name: "TS-OTHER-COMPANY", employee: "EMP-2", company: "Other Company", docstatus: 1,
+    time_logs: [{ name: "LINE-OTHER", task: "TASK-2", hours: 2 }] });
+  f.providers.authorize = async () => ({ verified: true, erpSite: SITE, erpUser: USER, employees: [
+    { name: "EMP-1", user_id: USER, company: "Fixture Company" }, { name: "EMP-2", user_id: USER, company: "Other Company" }] });
+  f.providers.listTimesheetsPage = async (_scope, query) => {
+    const rows = f.docs.filter(doc => doc.employee === query.employee);
+    return { rows: rows.slice(query.offset, query.offset + query.limit), total: rows.length };
+  };
+  const result = await f.read(scope);
+  assert.equal(result.entries.find(row => row.erpTaskId === "TASK-2").seconds, 9000);
+  f.docs[3].company = "Wrong Company";
+  await assert.rejects(() => f.read(scope), { status: 503 });
+});
+test("own-time rejects cross-company full document drift and duplicate Employee mappings", async () => {
+  const f = fixture();
+  f.providers.readTimesheet = async (_scope, id) => ({ ...f.docs.find(doc => doc.name === id), company: "Foreign" });
+  await assert.rejects(() => f.read(scope), { status: 503 });
+  f.providers.authorize = async () => ({ verified: true, erpSite: SITE, erpUser: USER, employees: [
+    { name: "EMP-1", user_id: USER, company: "Fixture Company" }, { name: "EMP-1", user_id: USER, company: "Fixture Company" }] });
+  await assert.rejects(() => f.read(scope), { status: 503 });
 });

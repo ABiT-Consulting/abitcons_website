@@ -31,7 +31,7 @@ Native iOS is a separate Xcode application source, not the DevPulse Safari insta
 
 ## Azure-only compilation and artifact evidence
 
-`azure-pipelines.support-platforms.jobs.yml` is a new job template for the existing isolated manual DEV validation definition194. It requires the exact `dev/support-v2-w01-20261201` branch, manual execution and successful candidate validation. It has three OS jobs and no deployment/release environment.
+`azure-pipelines.support-platforms.jobs.yml` is a new job template for the existing isolated manual DEV validation definition194. It requires the exact `dev/support-v2-w01-20261201` branch, manual execution and successful candidate validation. It has three native OS jobs and no deployment/release environment. Full PWA bundling/publication now belongs to the existing full validation job, using its locked root Vite installation; packagePlatforms=false does not repeat native OS builds from10745.
 
 The runtime remains disabled in all packaged candidates. No reviewer flag or DEV hostname is invented for a build. Dependencies are pinned directly to inspected DevPulse versions; because that inspected desktop source has no compatible lock file, Azure generates a package lock, installs from it and publishes it with its SHA256. The first resulting lock must be reviewed and committed for repeatable subsequent packaging; direct version pins alone do not make transitive resolution immutable.
 

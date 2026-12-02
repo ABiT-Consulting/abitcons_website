@@ -111,7 +111,7 @@ jobs:
           artifact: support-ios-simulator-dev-disabled
 
   - job: PackageSupportAndroidDev
-    displayName: Build disabled Android debug APK and static PWA candidate
+    displayName: Build disabled Android debug APK candidate
     dependsOn: ${{ parameters.dependsOn }}
     condition: and(succeeded(), eq(variables['System.DefinitionId'], '194'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/dev/support-v2-w01-20261201'))
     timeoutInMinutes: 35
@@ -158,16 +158,3 @@ jobs:
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)/support-android-dev
           artifact: support-android-dev-disabled
-      - bash: |
-          set -eu
-          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
-          mkdir -p "$destination"
-          cp platforms/support-dev/pwa/sw.js platforms/support-dev/pwa/icon-192.png \
-            platforms/support-dev/pwa/icon-512.png "$destination/"
-          cp platforms/support-dev/configuration.example.json "$destination/configuration.json"
-          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/configuration.example.json
-        displayName: Package disabled PWA static candidate without hosting or registration
-      - task: PublishPipelineArtifact@1
-        inputs:
-          targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-dev
-          artifact: support-pwa-dev-disabled

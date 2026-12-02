@@ -23,7 +23,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   const unavailable = () => fail(503, "The authoritative DevPulse timer writer is not configured for this DEV environment.");
   if (!available) return Object.freeze({
     available: false, supportsIdempotency: false, supportsIndependent: false, start: unavailable, pause: unavailable, resume: unavailable,
-    stop: unavailable, reconcile: unavailable, listActivities: unavailable,
+    stop: unavailable, reconcile: unavailable, requestStatus: unavailable, listActivities: unavailable,
     status: async () => ({ available: false, complete: false, active: [], history: [],
       unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" }),
   });
@@ -124,7 +124,8 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     const state = saved(row.id);
     const raw = store.present(row);
     return { verified: raw.status === "completed" ? state?.state === "VERIFIED" : ["running", "paused", "discarded"].includes(raw.status),
-      id: raw.id, taskId: b.task_id, projectId: b.project_id, erpUser: scope.erpUser, erpSite,
+      id: raw.id, requestId: db.prepare("SELECT request_id FROM support_timer_requests WHERE erp_site=? AND erp_user=? AND session_id=?").get(erpSite, scope.erpUser, raw.id)?.request_id || null,
+      taskId: b.task_id, projectId: b.project_id, erpUser: scope.erpUser, erpSite,
       applicationId: b.application_id, application: parseJson(b.application_json), company: b.company,
       activity: b.activity, mode: b.mode, status: raw.status, elapsedSeconds: state?.seconds ?? raw.elapsedSeconds,
       startedAt: raw.startedAt, endedAt: raw.endedAt, serverNow: raw.serverNow,
@@ -317,6 +318,13 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     }
     return dto(scope, store.get(id, scope.erpUser));
   };
+  const requestStatus = async (raw, requestId) => {
+    const scope = scopeOf(raw);
+    await validate(scope, "status");
+    const row = db.prepare("SELECT session_id FROM support_timer_requests WHERE erp_site=? AND erp_user=? AND request_id=?")
+      .get(erpSite, scope.erpUser, exact(requestId, "timer request ID", 200));
+    return row ? dto(scope, store.get(row.session_id, scope.erpUser)) : null;
+  };
   const status = async raw => {
     const scope = scopeOf(raw);
     await validate(scope, "status");
@@ -329,5 +337,5 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       existingLedgerConflict: legacy.length > 0 };
   };
   return Object.freeze({ available: true, supportsIdempotency: true, supportsIndependent: true, nativeWriter,
-    start, pause, resume, stop, reconcile, status, listActivities });
+    start, pause, resume, stop, reconcile, requestStatus, status, listActivities });
 }

@@ -128,6 +128,23 @@ jobs:
 
       - bash: |
           set -eu
+          node platforms/support-dev/scripts/assert-platform-ci.mjs
+          node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
+          node platforms/support-dev/scripts/package-pwa.mjs "$destination"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/configuration.example.json
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Bundle full disabled Staff PWA with existing locked Vite
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-dev
+          artifact: support-pwa-dev-disabled
+        displayName: Publish disabled PWA package without native rebuild or deployment
+
+      - bash: |
+          set -eu
           node scripts/inspect-support-runtime.mjs --root "$(Build.SourcesDirectory)" \
             > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/candidate-inspection.json"
           node --input-type=module -e '
