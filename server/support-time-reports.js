@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { teamTimePeriod, verifiedLineSeconds } from "./vendor/devpulse/team-time-report.mjs";
 import { formatNativeDateTime, parseNativeDateTime } from "./support-native-time.js";
 import { renderSupportReportPdf } from "./support-report-pdf.js";
+import {supportReadIdentityPolicy,supportTimeEmployeeMap,supportReadTimesheetOwner,
+  supportNativeTimeRowFingerprint,supportEmployeeFingerprint,supportOwnershipCoverageOptions,
+  verifySupportOwnershipCoverage} from "./support-time-read-identity.js";
 
 const fail = (message, status = 503, code = "REPORT_INCOMPLETE") => {
   throw Object.assign(new Error(message), { status, code, complete: false });
@@ -95,42 +98,48 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     }
     const fromNativeDate = formatNativeDateTime(filters.startMs, nativeSchema.timeZone).slice(0, 10);
     const toNativeDate = formatNativeDateTime(filters.endMs - 1, nativeSchema.timeZone).slice(0, 10);
-    const employeeResult = await providers.listEmployees(scope, { userIds: auth.users });
-    if (employeeResult?.complete !== true || !Array.isArray(employeeResult.employees)) fail("Native Employee pagination is incomplete.");
-    const employees = new Map();
-    for (const employee of employeeResult.employees) {
-      if (!exact(employee.name) || !auth.users.includes(employee.user_id) || !exact(employee.company) || employees.has(employee.name)) {
-        fail("Native Employee identity is inconsistent.");
-      }
-      employees.set(employee.name, employee);
-    }
-    // A missing Employee cannot imply verified zero for the requested user.
-    if (auth.users.some(user => ![...employees.values()].some(employee => employee.user_id === user))) {
+    const identityPolicy=supportReadIdentityPolicy(nativeSchema,erpSite);
+    const employeeResult=await providers.listEmployees(scope,{userIds:auth.users});
+    if(employeeResult?.complete!==true)fail("Native Employee pagination is incomplete.");
+    const employees=supportTimeEmployeeMap(employeeResult.employees,auth.users);
+    if(!identityPolicy&&auth.users.some(user=>![...employees.values()].some(employee=>employee.user_id===user))) {
       fail("Native Employee attribution is unavailable for one or more selected users.");
     }
-    const nativeRows = new Map();
-    const employeeIds = [...employees.keys()].sort();
-    for (let batch = 0; batch < employeeIds.length; batch += 40) {
-      const group = employeeIds.slice(batch, batch + 40), ids = new Set();
-      let done = false, total = null;
-      for (let page = 0; page < maxPages; page++) {
-        const result = await providers.listTimesheetsPage(scope, { employeeIds: group, offset: page * pageSize, limit: pageSize,
-          fromNativeDate, toNativeDate, docstatuses: [0, 1], orderBy: "name asc" });
-        if (!Array.isArray(result?.rows) || result.rows.length > pageSize) fail("Native Timesheet pagination is incomplete.");
-        if (result.total !== undefined && result.total !== null) {
-          if (!Number.isSafeInteger(result.total) || result.total < 0 || total !== null && total !== result.total) {
+    const coverageOptions=supportOwnershipCoverageOptions({userIds:auth.users,taskIds:filters.taskIds,
+      projectIds:filters.projectIds,fromNativeDate,toNativeDate});
+    const coverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identityPolicy);
+    const queries=[],employeeIds=[...employees.keys()].sort();
+    if(identityPolicy)for(let offset=0;offset<auth.users.length;offset+=40)queries.push({userIds:auth.users.slice(offset,offset+40)});
+    for(let offset=0;offset<employeeIds.length;offset+=40)queries.push({employeeIds:employeeIds.slice(offset,offset+40)});
+    const nativeRows=new Map();
+    for(const query of queries) {
+      const ids=new Set();let done=false,total=null;
+      for(let page=0;page<maxPages;page++) {
+        const result=await providers.listTimesheetsPage(scope,{...query,offset:page*pageSize,limit:pageSize,
+          fromNativeDate,toNativeDate,docstatuses:[0,1],orderBy:"name asc"});
+        if(!Array.isArray(result?.rows)||result.rows.length>pageSize)fail("Native Timesheet pagination is incomplete.");
+        if(result.total!==undefined&&result.total!==null) {
+          if(!Number.isSafeInteger(result.total)||result.total<0||total!==null&&total!==result.total) {
             fail("Native Timesheet count changed during the report.");
           }
-          total = result.total;
+          total=result.total;
         }
-        for (const row of result.rows) {
-          if (!exact(row?.name) || !group.includes(row.employee) || ![0, 1].includes(num(row.docstatus)) ||
-              ids.has(row.name) || nativeRows.has(row.name)) fail("Native Timesheet identity or pagination is inconsistent.");
-          ids.add(row.name); nativeRows.set(row.name, row);
+        for(const row of result.rows) {
+          if(!exact(row?.name)||query.userIds&&!query.userIds.includes(row.user)||
+              query.employeeIds&&!query.employeeIds.includes(row.employee)||![0,1].includes(num(row.docstatus))||ids.has(row.name)) {
+            fail("Native Timesheet identity or pagination is inconsistent.");
+          }
+          supportReadTimesheetOwner(row,{users:auth.users,employees,identityPolicy});
+          ids.add(row.name);
+          const previous=nativeRows.get(row.name);
+          if(previous&&supportNativeTimeRowFingerprint(previous)!==supportNativeTimeRowFingerprint(row)) {
+            fail("Native Timesheet User/Employee query paths disagree.");
+          }
+          if(!previous)nativeRows.set(row.name,{...row});
         }
-        if (result.rows.length < pageSize) { done = true; break; }
+        if(result.rows.length<pageSize){done=true;break;}
       }
-      if (!done || total !== null && total !== ids.size) fail("Native Timesheet pagination exceeded a checked boundary; narrow filters.");
+      if(!done||total!==null&&total!==ids.size)fail("Native Timesheet pagination exceeded a checked boundary; narrow filters.");
     }
     const rows = [], nativeCoveredIntents = new Set(), coveredAllocationSeconds = new Map();
     const matches = row => (!filters.projectIds.length || filters.projectIds.includes(row.projectId)) &&
@@ -141,23 +150,24 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     let cancelledDuringRead = 0;
     for (const [name, metadata] of nativeRows) {
       const sheet = await providers.readTimesheet(scope, name);
-      if (sheet?.name !== name || sheet.employee !== metadata.employee || ![0, 1, 2].includes(num(sheet.docstatus)) ||
-          !Array.isArray(sheet.time_logs)) fail("Native Timesheet readback is incomplete.");
-      if (num(sheet.docstatus) === 2) { cancelledDuringRead++; continue; }
-      const employee = employees.get(sheet.employee);
-      if (!employee || sheet.company !== employee.company) fail("Native Timesheet company or Employee scope changed.");
+      if(sheet?.name!==name||(sheet.employee||null)!==(metadata.employee||null)||(sheet.user||null)!==(metadata.user||null)||
+          sheet.company!==metadata.company||![0,1,2].includes(num(sheet.docstatus))||!Array.isArray(sheet.time_logs)) {
+        fail("Native Timesheet readback is incomplete.");
+      }
+      const owner=supportReadTimesheetOwner(sheet,{users:auth.users,employees,identityPolicy});
+      if(num(sheet.docstatus)===2){cancelledDuringRead++;continue;}
       const seen = new Set();
       for (const line of sheet.time_logs) {
         if (!exact(line.name) || seen.has(line.name)) fail("Native time detail identity is incomplete or duplicated.");
         seen.add(line.name);
         if (!exact(line.task) || !exact(line.project)) fail("A native time row has no verified Task/Project identity.");
         const proof = typeof providers.resolveAttribution === "function" ? await providers.resolveAttribution(scope, { sheet, line }) : null;
-        if (proof?.verified && (proof.erpSite !== erpSite || proof.erpUser !== employee.user_id ||
+        if (proof?.verified && (proof.erpSite !== erpSite || proof.erpUser !== owner.user ||
             proof.taskId !== line.task || proof.projectId !== line.project)) fail("Historical application attribution is outside the native owner scope.");
         const interval = checkedSeconds(line, nativeSchema, proof);
         if (proof?.verified && proof.documentVerified === true && exact(proof.intentId)) {
           nativeCoveredIntents.add(proof.intentId);
-          const allocationKey = proof.intentId + "|" + employee.user_id + "|" + line.task;
+          const allocationKey = proof.intentId + "|" + owner.user + "|" + line.task;
           coveredAllocationSeconds.set(allocationKey, (coveredAllocationSeconds.get(allocationKey) || 0) + interval.seconds);
         }
         if (interval.seconds > 24 * 366 * 3600) fail("A native timer interval needs reviewed duration reconciliation.");
@@ -168,7 +178,7 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
           to_time: formatNativeDateTime(interval.toMs, "Asia/Dubai") }, filters);
         if (!seconds) continue;
         const row = { sourceId: name + "/" + line.name, timesheetId: name, detailId: line.name,
-          erpUser: employee.user_id, company: sheet.company, taskId: line.task, projectId: line.project,
+          erpUser: owner.user, company: sheet.company, taskId: line.task, projectId: line.project,
           application: appOf(proof), state: num(sheet.docstatus) === 0 ? "DRAFT" : "SUBMITTED",
           seconds, erpStoredSeconds: interval.erpStoredSeconds * seconds / interval.seconds,
           fromMs: Math.max(interval.fromMs, filters.startMs), toMs: Math.min(interval.toMs, filters.endMs) };
@@ -250,7 +260,15 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     const finalSchema = await providers.readNativeTimeSchema(scope);
     if (finalSchema?.verified !== true || finalSchema.reviewed !== true || finalSchema.erpSite !== erpSite ||
         finalSchema.revision !== nativeSchema.revision || finalSchema.timeZone !== nativeSchema.timeZone ||
-        finalSchema.hoursPrecision !== nativeSchema.hoursPrecision) fail("Native time schema changed during the report.");
+        finalSchema.hoursPrecision !== nativeSchema.hoursPrecision ||
+        JSON.stringify(supportReadIdentityPolicy(finalSchema,erpSite))!==JSON.stringify(identityPolicy)) {
+      fail("Native time schema changed during the report.");
+    }
+    const finalEmployees=await providers.listEmployees(scope,{userIds:auth.users});
+    if(finalEmployees?.complete!==true||supportEmployeeFingerprint(supportTimeEmployeeMap(finalEmployees.employees,auth.users))!==
+        supportEmployeeFingerprint(employees))fail("Native Employee ownership changed during the report.");
+    const finalCoverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identityPolicy);
+    if(JSON.stringify(finalCoverage)!==JSON.stringify(coverage))fail("Native legacy ownership coverage changed during the report.");
     const publicFilters = { ...filters }; delete publicFilters.startMs; delete publicFilters.endMs;
     const report = { complete: true, erpSite, erpUser: scope.erpUser, reportScope: filters.scope,
       generatedAt: new Date(clock()).toISOString(), timeZone: "Asia/Dubai",
@@ -259,7 +277,8 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
       reconciliation: { nativeDocuments: nativeRows.size, cancelledDuringRead, nativeRows: rows.filter(row => row.timesheetId).length,
         pendingAllocations: rows.filter(row => row.intentId).length, nativeCoveredPendingIntents: [...resolvedPending].sort(),
         unknownApplicationRows: rows.filter(row => row.application.id === "system:unclassified").length,
-        unvalidatedManualRequests: exceptions.length },
+        unvalidatedManualRequests: exceptions.length,
+        ...(identityPolicy?{ownership:"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",identityCoverage:coverage}:{}) },
       secondsSource: "Verified UTC intervals; ERP decimal hours are separately reconciled presentation values" };
     report.reportHash = hash(report);
     return report;

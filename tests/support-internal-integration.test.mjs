@@ -85,14 +85,28 @@ async function withFixture(run, config = {}) {
   const files = [], timesheets = [];
   const employees = [STAFF, OTHER, ADMIN].map((user_id, index) => ({ name: "EMP-FIXTURE-" + index, user_id, company: COMPANY, status: "Active" }));
   const activities = [{ name: "Development" }, { name: "Support" }];
-  let timerStore, timeMs = Date.UTC(2026, 11, 2, 7, 0, 0);
+  const docTypes = [{ name: "Timesheet Detail", fields: [{ fieldname: "hours", fieldtype: "Float" },
+    { fieldname: "from_time", fieldtype: "Datetime" }, { fieldname: "to_time", fieldtype: "Datetime" }] },
+    { name: "Timesheet", fields: [{ fieldname: "user", fieldtype: "Link", options: "User", reqd: 0, read_only: 1 },
+      { fieldname: "employee", fieldtype: "Link", options: "Employee", reqd: 0, read_only: 0 },
+      { fieldname: "company", fieldtype: "Link", options: "Company", reqd: 0, read_only: 0 }] }];
+  const propertySetters = [], customFields = [];
+  const nativeSheet = doc => ({ ...doc, time_logs: doc.time_logs.map((line,index) => ({ ...line,
+    name: line.name || doc.name + "-DETAIL-" + index })) });
+  let timerStore, nativeProviders, timeMs = Date.UTC(2026, 11, 2, 7, 0, 0);
   const events = [], timerEvents = [], pendingAssignments = [], relayEvents = [];
   const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null, timesheetMode: "success" };
   let service, inspectDb, workItems, applications, app, otherApp, createdCount = 0;
-  const matches = (row, filters) => filters.every(([field, operator, value]) =>
-    operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) :
+  const matches = (row, filters) => filters.every(filter => {
+    if (filter.length === 4) {
+      const [doctype,field,operator,value] = filter;
+      return doctype === "Timesheet Detail" && Array.isArray(row.time_logs) && row.time_logs.some(line => matches(line, [[field,operator,value]]));
+    }
+    const [field,operator,value] = filter;
+    return operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) :
       operator === "!=" ? row[field] !== value : operator === "<=" ? row[field] <= value :
-      operator === ">=" ? row[field] >= value : operator === "like" ? true : false);
+      operator === ">=" ? row[field] >= value : operator === "like" ? true : false;
+  });
   const page = (rows, url) => rows.slice(Number(url.searchParams.get("limit_start") || 0),
     Number(url.searchParams.get("limit_start") || 0) + Number(url.searchParams.get("limit_page_length") || 500));
   globalThis.fetch = async (input, options = {}) => {
@@ -148,6 +162,8 @@ async function withFixture(run, config = {}) {
         start_date: body.time_logs.map(row => row.from_time.slice(0,10)).sort()[0],
         end_date: body.time_logs.map(row => row.to_time.slice(0,10)).sort().at(-1),
         time_logs: body.time_logs.map((row,index) => ({ ...row, name: name + "-DETAIL-" + index })) };
+      if (controls.timesheetMode === "wrong_user") doc.user = OTHER;
+      if (controls.timesheetMode === "drop_user") delete doc.user;
       timesheets.push(doc);
       if (controls.timesheetMode === "lost") throw new Error("Synthetic lost native time response");
       return json(200, { data: doc });
@@ -171,11 +187,10 @@ async function withFixture(run, config = {}) {
       const rows = type === "User" ? Object.values(users) : type === "Company" ? companies :
         type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files :
         type === "System Settings" ? [{ name: "System Settings", time_zone: "America/Adak", float_precision: "3" }] :
-        type === "DocType" ? [{ name: "Timesheet Detail", fields: [{ fieldname: "hours", fieldtype: "Float" },
-          { fieldname: "from_time", fieldtype: "Datetime" }, { fieldname: "to_time", fieldtype: "Datetime" }] }] :
-        type === "Property Setter" ? [] : type === "Employee" ? employees : type === "Activity Type" ? activities : type === "Timesheet" ? timesheets :
-        type === "Timesheet Detail" ? timesheets.flatMap(doc => doc.time_logs.map((row, index) => ({ ...row,
-          name: doc.name + "-" + index, parent: doc.name, parenttype: "Timesheet" }))) : null;
+        type === "DocType" ? docTypes : type === "Custom Field" ? customFields :
+        type === "Property Setter" ? propertySetters : type === "Employee" ? employees : type === "Activity Type" ? activities : type === "Timesheet" ? timesheets.map(nativeSheet) :
+        type === "Timesheet Detail" ? timesheets.map(nativeSheet).flatMap(doc => doc.time_logs.map(row => ({ ...row,
+          parent: doc.name, parenttype: "Timesheet" }))) : null;
       if (rows) {
         if (id) {
           const row = rows.find(value => value.name === id);
@@ -201,6 +216,7 @@ async function withFixture(run, config = {}) {
     if (config.nativeTimer) {
       timerStore = new TimeSessionStore(join(directory, "authoritative-timer-fixture.sqlite"), { now: () => timeMs });
       serviceOptions.timerFactory = ({ erpSite, providers }) => {
+        nativeProviders = providers;
         const scopedProviders = { ...providers, assertWriter: async () => ({ verified: true, erpSite, ledgerId: "isolated-synthetic-ledger",
           writerId: "synthetic-only", exclusive: true, previousWriterFenced: true }) };
         const timer = createSupportDevPulseTimer({ erpSite, store: timerStore, ledgerId: "isolated-synthetic-ledger",
@@ -268,7 +284,8 @@ async function withFixture(run, config = {}) {
       event.path === "/api/method/frappe.desk.form.assign_to.add");
     await run({ service, login, route, payload, taskWrites, assignmentWrites, events, timerEvents, relayEvents,
       controls, users, projects, tasks, todos, files, app, otherApp, applications, workItems,
-      inspectDb, manifest, enrollmentPath, pendingAssignments, timesheets, employees, timerStore, advance: seconds => { timeMs += seconds * 1000; } });
+      inspectDb, manifest, enrollmentPath, pendingAssignments, timesheets, employees, timerStore, nativeProviders,
+      docTypes, propertySetters, customFields, advance: seconds => { timeMs += seconds * 1000; } });
   } finally {
     service?.close();
     inspectDb?.close();
@@ -946,7 +963,7 @@ test("W10 native lost response reconciles by exact marker without another POST",
   }, { nativeTimer: true });
 });
 
-test("W10 rejects Client, unassigned user, missing Employee and native Pending Review", async () => {
+test("W10 rejects Client, unassigned user, inactive Employee and native Pending Review", async () => {
   await withFixture(async f => {
     const client = await f.login(CLIENT), staff = await f.login(STAFF), other = await f.login(OTHER);
     assert.equal((await f.route("/api/support/time", client.request)).status, 403);
@@ -1291,4 +1308,180 @@ test("Shared native reassignment freezes the full selection and delayed Stop sav
     assert.equal(f.taskWrites().length, 0);
     assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 1);
   }, { nativeTimer: true, assignment: true });
+});
+
+
+const removeStaffEmployee = f => {
+  const index = f.employees.findIndex(row => row.user_id === STAFF);
+  if (index >= 0) f.employees.splice(index, 1);
+};
+const nativeOwnershipSheet = (name, patch = {}) => ({
+  name, doctype: "Timesheet", user: STAFF, employee: null, company: COMPANY, docstatus: 0,
+  time_logs: [{ name: name + "-ROW-1", task: OWN_TASK, project: PROJECT,
+    from_time: "2026-12-01 21:00:00", to_time: "2026-12-01 21:01:00",
+    hours: 1 / 60, is_billable: 0, billable_hours: 0, activity_type: "Development" }],
+  ...patch,
+});
+
+test("optional native Employee supports internal create/assignment/My Tasks/Start/Stop and exact User-owned Draft readback", async () => {
+  await withFixture(async f => {
+    removeStaffEmployee(f);
+    const staff = await f.login(STAFF);
+    const created = await create(f, staff.request, f.payload({ requestId: "optional-employee-internal-001" }));
+    assert.equal(created.status, 201, created.text);
+    const taskId = outcome(created).taskId;
+    assert.equal(outcome(created).assignment.status, "CONFIRMED");
+    const before = await f.route("/api/support/my-tasks", staff.request);
+    assert.equal(before.status, 200, before.text);
+    assert.equal(before.value.catalog.tasks.find(row => row.id === taskId).ownTimeStatus, "verified");
+    const started = await f.service.startTime(staff.request, { requestId: "optional-employee-timer-001",
+      taskId, applicationId: f.app.id, activity: "Development", description: "Canonical User without a fabricated Employee" });
+    f.advance(120);
+    const stopped = await f.service.timeAction(staff.request, started.id, "stop", {});
+    assert.equal(stopped.verified, true);
+    assert.equal(stopped.saveState, "VERIFIED");
+    assert.equal(f.timesheets.length, 1);
+    assert.equal(f.timesheets[0].user, STAFF);
+    assert.equal(f.timesheets[0].employee || null, null);
+    assert.equal(f.timesheets[0].company, COMPANY);
+    assert.equal(f.timesheets[0].docstatus, 0);
+    assert.ok(f.timesheets[0].time_logs.every(row => row.task === taskId && row.is_billable === 0 && row.billable_hours === 0));
+    assert.equal((await f.service.timeAction(staff.request, started.id, "stop", {})).timesheet, stopped.timesheet);
+    const report = await queryReport(f, staff.request, { taskIds: [taskId], projectIds: [PROJECT] });
+    assert.equal(report.status, 200, report.text);
+    assert.equal(report.value.totals.seconds, 120);
+    const after = await f.route("/api/support/my-tasks", staff.request);
+    assert.equal(after.value.catalog.tasks.find(row => row.id === taskId).ownTimeStatus, "verified");
+    assert.equal(after.value.catalog.tasks.find(row => row.id === taskId).ownTimeSeconds, 120);
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 1);
+    assert.ok(f.events.some(row => row.path === "/api/resource/Timesheet" &&
+      row.filters.some(filter => filter[0] === "user" && filter[2] === STAFF)));
+    assert.equal(f.events.some(row => /\/api\/resource\/Timesheet%20Detail(?:\?|$)/.test(row.path)), false);
+  }, { nativeTimer: true });
+});
+
+test("optional Employee cannot replace an existing wrong-Company, inactive or ambiguous mapping", async () => {
+  for (const mode of ["wrong-company", "inactive", "duplicate"]) {
+    await withFixture(async f => {
+      const staff = await f.login(STAFF), employee = f.employees.find(row => row.user_id === STAFF);
+      if (mode === "wrong-company") employee.company = OTHER_COMPANY;
+      if (mode === "inactive") employee.status = "Inactive";
+      if (mode === "duplicate") f.employees.push({ ...employee, name: "EMP-DUPLICATE" });
+      await assert.rejects(f.service.startTime(staff.request, { requestId: "optional-employee-denial-001",
+        taskId: OWN_TASK, applicationId: f.app.id, activity: "Development", description: "Reject ambiguous canonical mapping" }),
+        error => error.status === 422);
+      assert.equal(f.timerStore.actives(STAFF).length, 0);
+      assert.equal(f.timesheets.length, 0);
+    }, { nativeTimer: true });
+  }
+});
+
+test("effective mandatory Employee and unreviewed User metadata overrides fail before timer creation", async () => {
+  for (const mode of ["employee-required", "user-fetch", "user-type", "duplicate-field"]) {
+    await withFixture(async f => {
+      removeStaffEmployee(f);
+      const staff = await f.login(STAFF);
+      if (mode === "employee-required") f.propertySetters.push({ name: "Timesheet-employee-reqd",
+        doc_type: "Timesheet", field_name: "employee", property: "reqd", value: "1", property_type: "Check" });
+      if (mode === "user-fetch") f.propertySetters.push({ name: "Timesheet-user-fetch_from",
+        doc_type: "Timesheet", field_name: "user", property: "fetch_from", value: "employee.user_id", property_type: "Data" });
+      if (mode === "user-type") f.docTypes.find(row => row.name === "Timesheet").fields.find(row => row.fieldname === "user").fieldtype = "Data";
+      if (mode === "duplicate-field") f.customFields.push({ name: "Timesheet-user-custom", dt: "Timesheet",
+        fieldname: "user", fieldtype: "Link", options: "User", reqd: 0 });
+      await assert.rejects(f.service.startTime(staff.request, { requestId: "optional-employee-metadata-001",
+        taskId: OWN_TASK, applicationId: f.app.id, activity: "Development", description: "Require effective native metadata" }),
+        error => [422,503].includes(error.status));
+      assert.equal(f.timerStore.actives(STAFF).length, 0);
+      assert.equal(f.timesheets.length, 0);
+    }, { nativeTimer: true });
+  }
+});
+
+test("native controller override or removal of canonical User cannot be acknowledged as saved time", async () => {
+  for (const mode of ["wrong_user", "drop_user"]) {
+    await withFixture(async f => {
+      removeStaffEmployee(f);
+      const staff = await f.login(STAFF);
+      const started = await f.service.startTime(staff.request, { requestId: "native-user-readback-guard-001",
+        taskId: OWN_TASK, applicationId: f.app.id, activity: "Development", description: "Exact native User readback" });
+      f.advance(60); f.controls.timesheetMode = mode;
+      const stopped = await f.service.timeAction(staff.request, started.id, "stop", {});
+      assert.equal(stopped.verified, false);
+      assert.equal(stopped.status, "needs_review");
+      assert.equal(f.timesheets.length, 1);
+      const frozen = f.timerStore.db.prepare("SELECT body_json FROM support_timer_saves WHERE session_id=?").get(started.id);
+      assert.equal(JSON.parse(frozen.body_json).user, STAFF);
+      const replay = await f.service.timeAction(staff.request, started.id, "reconcile", {});
+      assert.equal(replay.verified, false);
+      assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 1);
+    }, { nativeTimer: true });
+  }
+});
+
+test("native create provider denies another User or missing User without immutable legacy intent evidence", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), scope = { erpSite: SITE, erpUser: STAFF, request: staff.request };
+    const body = nativeOwnershipSheet("IGNORED", { employee: "EMP-FIXTURE-0", user: OTHER });
+    delete body.name;
+    await assert.rejects(f.nativeProviders.createTimesheet(scope, body), { status: 403 });
+    delete body.user;
+    await assert.rejects(f.nativeProviders.createTimesheet(scope, body), { status: 403 });
+    await assert.rejects(f.nativeProviders.createTimesheet(scope, body, { legacyEmployeeIntent: true,
+      originalErpUser: STAFF, originalEmployee: body.employee, sessionId: "fake-context", intentHash: "wrong" }), { status: 403 });
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+  }, { nativeTimer: true });
+});
+
+test("native overlap reads union canonical User and linked Employee paths exactly once via parent resources", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), scope = { erpSite: SITE, erpUser: STAFF, request: staff.request };
+    f.timesheets.push(nativeOwnershipSheet("NATIVE-BOTH-PATHS", { employee: "EMP-FIXTURE-0" }));
+    f.timesheets.push(nativeOwnershipSheet("NATIVE-USER-ONLY", { time_logs: [{ name: "USER-ONLY-ROW", task: OWN_TASK,
+      project: PROJECT, from_time: "2026-12-01 21:03:00", to_time: "2026-12-01 21:04:00", hours: 1 / 60 }] }));
+    f.timesheets.push(nativeOwnershipSheet("NATIVE-OTHER-USER", { user: OTHER, employee: "EMP-FIXTURE-1" }));
+    const result = await f.nativeProviders.readOverlaps(scope, { fromMs: Date.UTC(2026,11,2,7,0), toMs: Date.UTC(2026,11,2,7,10) });
+    assert.equal(result.complete, true);
+    assert.equal(result.intervals.length, 2);
+    assert.equal(new Set(result.intervals.map(row => row.id)).size, 2);
+    assert.ok(result.intervals.every(row => !row.id.includes("OTHER-USER")));
+    assert.equal(f.events.some(row => /\/api\/resource\/Timesheet%20Detail(?:\?|$)/.test(row.path)), false);
+  }, { nativeTimer: true });
+});
+
+test("unattributed legacy, mismatched Company and missing interval endpoints cannot produce a verified report zero", async () => {
+  for (const mode of ["unattributed", "wrong-company", "missing-endpoint"]) {
+    await withFixture(async f => {
+      removeStaffEmployee(f);
+      const staff = await f.login(STAFF), sheet = nativeOwnershipSheet("NATIVE-UNRESOLVED");
+      if (mode === "unattributed") { delete sheet.user; sheet.owner = STAFF; sheet.time_logs[0].description = "For " + STAFF; }
+      if (mode === "wrong-company") sheet.company = OTHER_COMPANY;
+      if (mode === "missing-endpoint") delete sheet.time_logs[0].to_time;
+      f.timesheets.push(sheet);
+      const result = await queryReport(f, staff.request, { taskIds: [OWN_TASK], projectIds: [PROJECT] });
+      assert.equal(result.status, 503, result.text);
+      assert.notEqual(result.value.complete, true);
+      await assert.rejects(f.nativeProviders.readOverlaps({ erpSite: SITE, erpUser: STAFF, request: staff.request },
+        { fromMs: Date.UTC(2026,11,2,7,0), toMs: Date.UTC(2026,11,2,7,10) }),
+        error => error.status === 503);
+      assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+    }, { nativeTimer: true });
+  }
+});
+
+test("Employee-free lost native response reconciles through a child-filtered parent query without another POST", async () => {
+  await withFixture(async f => {
+    removeStaffEmployee(f);
+    const staff = await f.login(STAFF);
+    const started = await f.service.startTime(staff.request, { requestId: "optional-user-parent-recovery-001",
+      taskId: OWN_TASK, applicationId: f.app.id, activity: "Development", description: "Parent resource native reconciliation" });
+    f.advance(60); f.controls.timesheetMode = "lost";
+    assert.equal((await f.service.timeAction(staff.request, started.id, "stop", {})).verified, false);
+    const result = await f.service.timeAction(staff.request, started.id, "reconcile", {});
+    assert.equal(result.verified, true);
+    assert.equal(f.timesheets.length, 1);
+    assert.equal(f.timesheets[0].user, STAFF);
+    assert.ok(f.events.some(row => row.path === "/api/resource/Timesheet" && row.filters.some(filter =>
+      filter.length === 4 && filter[0] === "Timesheet Detail" && filter[1] === "description")));
+    assert.equal(f.events.some(row => /\/api\/resource\/Timesheet%20Detail(?:\?|$)/.test(row.path)), false);
+  }, { nativeTimer: true });
 });

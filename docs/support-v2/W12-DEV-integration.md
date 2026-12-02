@@ -23,7 +23,7 @@ The providers must supply:
 - authorize(scope, filters): verified canonical site/user, current isAdmin and complete allowedUsers.
 - listEmployees(scope, {userIds}): complete native Employee identities including exact user_id and company. Multiple Employee/company mappings per selected user are supported; a missing mapping is an explicit unavailable result.
 - readNativeTimeSchema(scope): current reviewed native timeZone, hoursPrecision and schema revision.
-- listTimesheetsPage(scope, {employeeIds, offset, limit, fromNativeDate, toNativeDate, docstatuses:[0,1], orderBy:"name asc"}): real native rows and optional actual total. Query native start_date <= toNativeDate and end_date >= fromNativeDate.
+- listTimesheetsPage(scope, {employeeIds OR userIds, offset, limit, fromNativeDate, toNativeDate, docstatuses:[0,1], orderBy:"name asc"}): real native rows and optional actual total. Query native start_date <= toNativeDate and end_date >= fromNativeDate.
 - readTimesheet(scope, id): complete native document and child time_logs.
 - readPending(scope, {userIds, startMs, endMs}): complete immutable local SaveIntent allocations and separate unvalidated manual exceptions.
 - resolveAttribution(scope, {sheet, line}): optional exact immutable application/UTC proof, or null for Unclassified.

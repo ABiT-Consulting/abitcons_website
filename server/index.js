@@ -60,7 +60,8 @@ if (devRuntime) {
   process.env.SUPPORT_SESSION_DB = devRuntime.sessionDbPath;
 }
 const erpSupport = createErpSupportService({ rootDir, timerFactory: devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW"
-  ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity }),
+  ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity,
+    ...(devRuntime ? { requiredOwnershipMode: "ISOLATED_DEV" } : {}) }),
   assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
   platformConfiguration: readSupportPlatformConfiguration(),
   platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,

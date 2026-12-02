@@ -1,3 +1,4 @@
+import { normalizeSupportTimeIdentityPolicy } from "./support-time-identity.js";
 import { DatabaseSync } from "node:sqlite";
 import { createSupportTimeLedgerReports } from "./support-time-ledger-reports.js";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -49,6 +50,11 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
     };
     try {
       const config = readJson(configFile);
+      if (checks.requiredOwnershipMode !== undefined &&
+          (checks.requiredOwnershipMode !== "ISOLATED_DEV" || config.ownershipMode !== "ISOLATED_DEV")) {
+        throw Object.assign(unavailable("This DEV entrypoint requires its own isolated ledger ownership mode."),
+          { code: "ISOLATED_DEV_MODE_REQUIRED" });
+      }
       if (config.version !== 1 || config.environment !== "DEV" || config.erpSite !== erpSite ||
           !validId(config.ledgerId) || !validId(config.writerId) ||
           !Array.isArray(config.approvedDevProjectIds) || !config.approvedDevProjectIds.length ||
@@ -137,7 +143,9 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
           if (schema?.verified !== true || schema.reviewed !== true || schema.erpSite !== erpSite ||
               schema.timeZone !== config.nativeTimeSchema.timeZone ||
               schema.hoursPrecision !== config.nativeTimeSchema.hoursPrecision ||
-              schema.revision !== config.nativeTimeSchema.revision) {
+              schema.revision !== config.nativeTimeSchema.revision ||
+              JSON.stringify(normalizeSupportTimeIdentityPolicy(schema.identity)) !==
+                JSON.stringify(normalizeSupportTimeIdentityPolicy(config.nativeTimeSchema.identity))) {
             throw unavailable("Native time schema changed or is not pinned to the reviewed DEV writer.");
           }
           return schema;
@@ -154,14 +162,14 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
         },
       };
       if (ownership && typeof providers.createTimesheet === "function") {
-        scopedProviders.createTimesheet = async (scope, body) => {
+        scopedProviders.createTimesheet = async (scope, body, evidence) => {
           await assertWriter(scope);
           if (!config.approvedDevCompanyIds.includes(body?.company) ||
               !Array.isArray(body.time_logs) || !body.time_logs.length ||
               body.time_logs.some(row => !config.approvedDevProjectIds.includes(row.project))) {
             throw unavailable("This native time write is outside the reviewed DEV record scope.");
           }
-          return providers.createTimesheet(scope, body);
+          return providers.createTimesheet(scope, body, evidence);
         };
       }
       const timer = createSupportDevPulseTimer({ erpSite, store, ledgerId: config.ledgerId, writerId: config.writerId,

@@ -43,6 +43,10 @@ Run only in the authorized Azure pipeline:
 
 The fixtures are explicitly synthetic and contain no business records. They are renderer evidence; they do not establish native ERP/device/report workflow acceptance. Production release remains separately approved.
 
+## First Azure checkpoint
+
+Azure build 10763 validated source commit 587be31852ff4aff56d23ded8138de6e5907224b. The integration owner verified TestRun 1001884: 775/775 passed, including the eight focused Unicode PDF cases and the updated report export regression. The overall build failed at fixture tooling because the hosted image lacked pdftoppm/pdftotext. No visual artifact acceptance is claimed from that run. The pipeline owner added conditional installation of official poppler-utils for the next run. Renderer fixture generation, extraction and every-page visual inspection remain pending that run.
+
 ## Acceptance still open
 
 Azure test/render results and inspection outcome must be recorded by the integration owner. Installed authorized on-screen/CSV/PDF parity and real report data/device behavior remain W12 acceptance, alongside its separate voice/text/native-report requirements. No package completion follows from font files, source presence or successful build alone.

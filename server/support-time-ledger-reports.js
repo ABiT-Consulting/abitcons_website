@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { verifySupportTimesheet } from "./support-time-writer.js";
+import {normalizeSupportTimeIdentityPolicy,matchesSupportTimesheetOwner} from "./support-time-identity.js";
 const fail = message => { throw Object.assign(new Error(message), { status:503,complete:false,code:"TIME_LEDGER_INCOMPLETE" }); };
 const parse = value => {
   try { return JSON.parse(value); } catch { fail("Frozen time ledger evidence is unreadable."); }
@@ -31,12 +32,13 @@ export function createSupportTimeLedgerReports({ erpSite, store, nativeWriter, a
       const one=db.prepare("SELECT * FROM support_timer_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
         .get(intent.session_id,erpSite,intent.erp_user);
       if(one)return {company:one.company,employee:one.employee,mode:one.mode||"SINGLE",
-        tasks:[{taskId:one.task_id,projectId:one.project_id,application:parse(one.application_json)}]};
+        identity:one.identity_json?parse(one.identity_json):null,tasks:[{taskId:one.task_id,projectId:one.project_id,application:parse(one.application_json)}]};
     }
     if(hasTable("support_multi_time_bindings")) {
       const multi=db.prepare("SELECT * FROM support_multi_time_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
         .get(intent.session_id,erpSite,intent.erp_user);
-      if(multi)return {company:multi.company,employee:multi.employee,mode:multi.mode,tasks:parse(multi.tasks_json)};
+      if(multi)return {company:multi.company,employee:multi.employee,mode:multi.mode,
+        identity:multi.identity_json?parse(multi.identity_json):null,tasks:parse(multi.tasks_json)};
     }
     fail("A native time intent has no immutable Support owner/application binding.");
   };
@@ -45,7 +47,16 @@ export function createSupportTimeLedgerReports({ erpSite, store, nativeWriter, a
     const frozen=binding(intent),body=parse(intent.body_json);
     if(!intent.native_schema_json||!intent.segments_json)fail("This timer predates reviewed native timezone evidence.");
     const nativeSchema=parse(intent.native_schema_json),segments=parse(intent.segments_json);
-    if(body.company!==frozen.company||body.employee!==frozen.employee||!Array.isArray(body.time_logs)||
+    const identityPolicy=normalizeSupportTimeIdentityPolicy(nativeSchema.identity);
+    if(identityPolicy&&!frozen.identity)fail("Frozen canonical User identity is missing from the timer binding.");
+    if(frozen.identity&&(frozen.identity.version!==1||frozen.identity.erpSite!==erpSite||frozen.identity.user!==intent.erp_user||
+        frozen.identity.company!==body.company||(frozen.identity.employee||null)!==(frozen.employee||null)||
+        frozen.identity.mode!==(identityPolicy?"USER":"EMPLOYEE_LEGACY")||
+        frozen.identity.policyRevision!==(identityPolicy?.revision||null)))fail("Frozen native identity does not match its timer binding.");
+    if(identityPolicy&&body.user!==intent.erp_user||body.user&&body.user!==intent.erp_user||
+        !identityPolicy&&!(body.employee&&frozen.employee)||
+        identityPolicy?.employeeRequired===true&&!body.employee)fail("Frozen native User/Employee attribution is inconsistent.");
+    if(body.company!==frozen.company||(body.employee||null)!==(frozen.employee||null)||!Array.isArray(body.time_logs)||
         !Array.isArray(segments)||segments.length!==body.time_logs.length||
         nativeSchema.erpSite!==erpSite||!Array.isArray(frozen.tasks))fail("Native time intent identity is inconsistent.");
     const tasks=new Map(frozen.tasks.map(task=>[task.taskId,task]));
@@ -62,7 +73,7 @@ export function createSupportTimeLedgerReports({ erpSite, store, nativeWriter, a
           code:task.application.code||task.application.id||task.application.applicationId,category:task.application.category}};
     });
     if(total!==intent.seconds)fail("Frozen allocation does not conserve exact elapsed seconds.");
-    return {frozen,body,nativeSchema,segments,lines};
+    return {frozen,body,nativeSchema,identityPolicy,segments,lines};
   };
   const readPending = async (scope,{userIds,startMs,endMs}) => {
     await auth(scope,userIds);
@@ -137,7 +148,9 @@ export function createSupportTimeLedgerReports({ erpSite, store, nativeWriter, a
     // Reports permit native Draft and Submitted lifecycle. The shared matcher
     // compares every immutable field; this read-only normalization is NOT a
     // Draft write proof and never changes native/local state.
-    if(!verifySupportTimesheet({...sheet,docstatus:0},{body:value.body,nativeSchema:value.nativeSchema},sheet.name))return null;
+    if(!matchesSupportTimesheetOwner(sheet,{user:intent.erp_user,company:value.frozen.company,
+      employee:value.frozen.employee||null,identityPolicy:value.identityPolicy,allowLegacyEmployee:!value.identityPolicy&&Boolean(value.frozen.employee)})||
+      !verifySupportTimesheet({...sheet,docstatus:0},{body:value.body,nativeSchema:value.nativeSchema,erpUser:intent.erp_user},sheet.name))return null;
     let names=observed.get(scope);if(!names){names=new Map();observed.set(scope,names);}
     if(names.has(intent.session_id)&&names.get(intent.session_id)!==sheet.name)fail("The same time intent has multiple native Timesheets.");
     names.set(intent.session_id,sheet.name);

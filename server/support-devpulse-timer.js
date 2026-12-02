@@ -1,3 +1,4 @@
+import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./support-time-identity.js";
 import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 import { TimeSessionService } from "./vendor/devpulse/time-session-service.mjs";
@@ -41,7 +42,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     CREATE TABLE IF NOT EXISTS support_timer_bindings(
       session_id TEXT PRIMARY KEY,erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,company TEXT NOT NULL,
       task_id TEXT NOT NULL,project_id TEXT NOT NULL,application_id TEXT NOT NULL,application_json TEXT NOT NULL,
-      employee TEXT NOT NULL,activity TEXT NOT NULL,description TEXT NOT NULL,
+      employee TEXT,activity TEXT NOT NULL,description TEXT NOT NULL,
       assignment_json TEXT NOT NULL,created_ms INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS support_timer_saves(
       session_id TEXT PRIMARY KEY,erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,body_json TEXT NOT NULL,
@@ -73,6 +74,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   if (!db.prepare("PRAGMA table_info(support_timer_bindings)").all().some(column => column.name === "native_schema_json")) {
     db.exec("ALTER TABLE support_timer_bindings ADD COLUMN native_schema_json TEXT");
   }
+  if (!db.prepare("PRAGMA table_info(support_timer_bindings)").all().some(column => column.name === "identity_json")) {
+    db.exec("ALTER TABLE support_timer_bindings ADD COLUMN identity_json TEXT");
+  }
+  allowNullableSupportEmployee(db, "support_timer_bindings");
   db.prepare("INSERT OR IGNORE INTO support_devpulse_ledger_identity VALUES(1,?,?,?)").run(erpSite, ledgerId, writerId);
   const identity = db.prepare("SELECT * FROM support_devpulse_ledger_identity WHERE singleton=1").get();
   if (identity.erp_site !== erpSite || identity.ledger_id !== ledgerId || identity.writer_id !== writerId) {
@@ -116,13 +121,12 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
           ["pending review", "completed", "cancelled", "on hold"].includes(String(result.taskStatus || "").toLowerCase())) {
         fail(403, "Only an approved unfinished Task with your verified open native assignment can start or resume.");
       }
-      if (!result.employee?.name || result.employee.user_id !== scope.erpUser || result.employee.company !== result.company) {
-        fail(422, "Link exactly one authorized Employee and ERP Company before starting this timer.");
-      }
       if (!result.application?.applicationId || result.application.applicationId !== values.applicationId ||
           !result.application.name || !result.application.category || !result.company) {
         fail(422, "A verified application and company mapping is required.");
       }
+      const nativeSchema = values.nativeSchema || parseJson(values.binding?.native_schema_json);
+      return { ...result, timeIdentity: resolveSupportTimeIdentity(scope, result, nativeSchema) };
     }
     return result;
   };
@@ -388,7 +392,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     if (!activity || !activities.activities.some(x => x.name === activity)) fail(422, "Choose an existing ERP activity.");
     const nativeSchema = await nativeWriter.readSchema(scope);
     await assertWriter(scope);
-    const proof = await validate(scope, "start", { ...input, activity });
+    const proof = await validate(scope, "start", { ...input, activity, nativeSchema });
     const app = { applicationId: proof.application.applicationId, name: proof.application.name,
       code: proof.application.code || null, category: proof.application.category, revision: proof.application.revision ?? null };
     const currentStore = facade();
@@ -412,9 +416,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
         .get(scope.erpUser)) fail(409, "Finish the shared timer before starting a single timer.");
       const result = callback();
       if (result.conflict) fail(409, "An unsettled timer already exists.");
-      db.prepare("INSERT INTO support_timer_bindings(session_id,erp_site,erp_user,company,task_id,project_id,application_id,application_json,employee,activity,description,assignment_json,created_ms,mode,native_schema_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      db.prepare("INSERT INTO support_timer_bindings(session_id,erp_site,erp_user,company,task_id,project_id,application_id,application_json,employee,activity,description,assignment_json,created_ms,mode,native_schema_json,identity_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
         result.session.id, erpSite, scope.erpUser, proof.company, input.taskId, input.projectId, input.applicationId,
-        JSON.stringify(app), proof.employee.name, activity, input.description, JSON.stringify(proof.assignment), now(), input.mode, JSON.stringify(nativeSchema));
+        JSON.stringify(app), proof.timeIdentity.employee, activity, input.description, JSON.stringify(proof.assignment), now(), input.mode,
+        JSON.stringify(nativeSchema), JSON.stringify(proof.timeIdentity));
       db.prepare("INSERT INTO support_timer_requests VALUES(?,?,?,?,?,?)").run(
         erpSite, scope.erpUser, input.requestId, requestHash, result.session.id, now());
       audit(scope, result.session.id, "STARTED", requestHash);
@@ -436,9 +441,16 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   const resume = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id);
     await assertWriter(scope);
+    const frozenSchema = parseJson(b.native_schema_json), freshSchema = await nativeWriter.readSchema(scope);
+    if (frozenSchema?.identity && JSON.stringify(frozenSchema) !== JSON.stringify(freshSchema)) {
+      fail(409, "The frozen native identity policy changed; retained time requires review.");
+    }
     const proof = await validate(scope, "resume", { binding: b, taskId: b.task_id, projectId: b.project_id,
       applicationId: b.application_id, activity: b.activity });
-    if (proof.company !== b.company || proof.employee.name !== b.employee) fail(409, "The timer's company or Employee mapping changed.");
+    if (proof.timeIdentity.company !== b.company || proof.timeIdentity.employee !== b.employee ||
+        b.identity_json && JSON.stringify(proof.timeIdentity) !== b.identity_json) {
+      fail(409, "The timer's frozen User, Company or Employee mapping changed.");
+    }
     const row = store.get(id, scope.erpUser);
     if (row.status === "running") return dto(scope, row);
     const lastSegment = store.segments(id).at(-1);

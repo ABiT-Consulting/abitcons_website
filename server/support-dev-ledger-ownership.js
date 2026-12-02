@@ -1,3 +1,4 @@
+import { normalizeSupportTimeIdentityPolicy } from "./support-time-identity.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, openSync,
@@ -152,7 +153,8 @@ export function acquireIsolatedDevLedger({ config, runtimeIdentity, now = Date.n
     approvedDevUserIds: [...config.approvedDevUserIds].sort(),
     approvedDevCompanyIds: [...config.approvedDevCompanyIds].sort(),
     nativeTimeSchema: { timeZone: config.nativeTimeSchema.timeZone,
-      hoursPrecision: config.nativeTimeSchema.hoursPrecision, revision: config.nativeTimeSchema.revision } };
+      hoursPrecision: config.nativeTimeSchema.hoursPrecision, revision: config.nativeTimeSchema.revision,
+      ...(config.nativeTimeSchema.identity ? { identity: normalizeSupportTimeIdentityPolicy(config.nativeTimeSchema.identity) } : {}) } };
   const scopeJson = JSON.stringify(scope), scopeHash = hash(scopeJson);
   const runtime = Object.freeze({ ...runtimeIdentity });
   let lock = null, attachedDb = null, closed = false, marker, ownerStat, ledgerStat;

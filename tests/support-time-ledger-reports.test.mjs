@@ -6,18 +6,23 @@ import { createSupportMultiTime } from "../server/support-multi-time.js";
 import { createSupportTimeLedgerReports } from "../server/support-time-ledger-reports.js";
 const SITE="https://erp.fixture.test",USER="engineer@example.test",CTX={erpSite:SITE,erpUser:USER};
 const START=Date.UTC(2026,11,2,5),range={userIds:[USER],startMs:Date.UTC(2026,11,1,20),endMs:Date.UTC(2026,11,2,20)};
-function fixture(t) {
+const userIdentity={version:1,revision:"ledger-identity-fixture",doctype:"Timesheet",userField:"user",userFieldType:"Link",
+  userOptions:"User",userReadOnly:true,employeeField:"employee",employeeFieldType:"Link",employeeOptions:"Employee",
+  employeeRequired:false,companyField:"company",companyFieldType:"Link",companyOptions:"Company"};
+function fixture(t,{employeeFree=false}={}) {
   let now=START;
   const state={fail:false,allowed:true,docs:new Map()};
   const store=new TimeSessionStore(":memory:",{now:()=>now});t.after(()=>store.db.close());
   const validate=async(scope,meta)=>({verified:true,erpSite:SITE,erpUser:scope.erpUser,approved:true,taskStatus:"Working",
     taskId:meta.taskId,projectId:meta.projectId,company:"Fixture Company",
-    employee:{name:"EMP-1",user_id:scope.erpUser,company:"Fixture Company"},
+    employee:employeeFree?null:{name:"EMP-1",user_id:scope.erpUser,company:"Fixture Company"},
+    ...(employeeFree?{employeeLookup:{verified:true,complete:true,matches:[]}}:{}),
     assignment:{name:"TODO-"+meta.taskId,reference_type:"Task",reference_name:meta.taskId,allocated_to:scope.erpUser,status:"Open"},
     application:{applicationId:meta.applicationId,name:"Frozen application",code:"APP",category:"WEB",revision:1}});
   const providers={validate,
     assertWriter:async()=>({verified:true,exclusive:true,previousWriterFenced:true,erpSite:SITE,ledgerId:"ledger-fixture",writerId:"support-v2"}),
-    readNativeTimeSchema:async()=>({verified:true,reviewed:true,erpSite:SITE,timeZone:"America/Adak",hoursPrecision:3,revision:"schema-v1"}),
+    readNativeTimeSchema:async()=>({verified:true,reviewed:true,erpSite:SITE,timeZone:"America/Adak",hoursPrecision:3,revision:"schema-v1",
+      ...(employeeFree?{identity:userIdentity}:{})}),
     listActivities:async()=>({complete:true,activities:[{name:"Development"}]}),
     createTimesheet:async(_scope,body)=>{
       const name="TS-"+(state.docs.size+1);
@@ -125,4 +130,33 @@ test("W12 manual lost acknowledgement resolves the exact manual-prefixed correla
   const proof=await f.ledger.resolveAttribution(CTX,{sheet,line:sheet.time_logs[0]});
   assert.equal(proof.verified,true);assert.equal(proof.intentId,result.id);assert.equal(proof.seconds,60);
   assert.equal(f.store.db.prepare("SELECT state FROM support_timer_saves WHERE session_id=?").get(result.id).state,"UNCERTAIN");
+});
+
+
+test("W12 Employee-free ledger attribution preserves the frozen exact native User",async t=>{
+  const f=fixture(t,{employeeFree:true}),timer=await f.timer.start(f.input);
+  f.advance(61000);await f.timer.stop(CTX,timer.id);
+  const before=f.store.db.prepare("SELECT * FROM support_timer_saves").get();
+  const body=JSON.parse(before.body_json);assert.equal(body.user,USER);assert.equal(body.employee||null,null);
+  const sheet=structuredClone(f.state.docs.get("TS-1"));
+  const proof=await f.ledger.resolveAttribution(CTX,{sheet,line:sheet.time_logs[0]});
+  assert.equal(proof.verified,true);assert.equal(proof.erpUser,USER);assert.equal(proof.seconds,61);
+  assert.deepEqual(f.store.db.prepare("SELECT * FROM support_timer_saves").get(),before);
+  for(const altered of [{...structuredClone(sheet),user:"foreign@example.test"},{...structuredClone(sheet),user:null}]) {
+    assert.equal(await f.ledger.resolveAttribution(CTX,{sheet:altered,line:altered.time_logs[0]}),null);
+  }
+});
+test("W12 Employee-free uncertain save remains visible without native success or inferred identity",async t=>{
+  const f=fixture(t,{employeeFree:true}),timer=await f.timer.start(f.input);
+  f.advance(61000);f.state.fail=true;await f.timer.stop(CTX,timer.id);
+  const pending=await f.ledger.readPending(CTX,range);
+  assert.equal(pending.entries.length,1);assert.equal(pending.entries[0].erpUser,USER);
+  assert.equal(pending.entries[0].seconds,61);assert.equal(pending.entries[0].state,"NEEDS_REVIEW");
+});
+test("W12 legacy Employee binding accepts exact persisted User and rejects a conflicting native User",async t=>{
+  const f=fixture(t),timer=await f.timer.start(f.input);f.advance(61000);await f.timer.stop(CTX,timer.id);
+  const sheet=structuredClone(f.state.docs.get("TS-1"));sheet.user=USER;
+  assert.equal((await f.ledger.resolveAttribution(CTX,{sheet,line:sheet.time_logs[0]})).verified,true);
+  sheet.user="foreign@example.test";
+  assert.equal(await f.ledger.resolveAttribution(CTX,{sheet,line:sheet.time_logs[0]}),null);
 });

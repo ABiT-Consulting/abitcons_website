@@ -1,3 +1,4 @@
+import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./support-time-identity.js";
 import { createHash } from "node:crypto";
 import { SharedTimeService, allocateSharedTime } from "./vendor/devpulse/shared-time.mjs";
 
@@ -56,7 +57,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     "CREATE TABLE IF NOT EXISTS support_multi_time_bindings(",
     " session_id TEXT PRIMARY KEY,erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,request_id TEXT NOT NULL,",
     " mode TEXT NOT NULL CHECK(mode IN ('SHARED','MANUAL')),payload_hash TEXT NOT NULL,payload_json TEXT NOT NULL,",
-    " company TEXT NOT NULL,employee TEXT NOT NULL,activity TEXT NOT NULL,description TEXT NOT NULL,",
+    " company TEXT NOT NULL,employee TEXT,activity TEXT NOT NULL,description TEXT NOT NULL,",
     " tasks_json TEXT NOT NULL,proof_json TEXT NOT NULL,native_schema_json TEXT NOT NULL,from_ms INTEGER,to_ms INTEGER,created_ms INTEGER NOT NULL,",
     " UNIQUE(erp_site,erp_user,request_id)",
     ");",
@@ -76,6 +77,10 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     " OR OLD.description!=NEW.description OR OLD.started_ms!=NEW.started_ms)",
     " BEGIN SELECT RAISE(ABORT,'Running shared selection and attribution are frozen'); END;",
   ].join("\n"));
+  if (!db.prepare("PRAGMA table_info(support_multi_time_bindings)").all().some(column => column.name === "identity_json")) {
+    db.exec("ALTER TABLE support_multi_time_bindings ADD COLUMN identity_json TEXT");
+  }
+  allowNullableSupportEmployee(db, "support_multi_time_bindings");
   const scopeOf = raw => {
     if (!raw || raw.erpSite !== erpSite) fail(401, "A current site-bound staff identity is required.");
     canonical(raw.erpUser, "ERP user");
@@ -108,8 +113,6 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         proof.taskId !== task.taskId || proof.projectId !== task.projectId) {
       fail(403, "Exact current task scope was not verified.");
     }
-    if (!proof.company || !proof.employee?.name || proof.employee.user_id !== scope.erpUser ||
-        proof.employee.company !== proof.company) fail(422, "Exactly one Employee in the task Company is required.");
     if (proof.application?.applicationId !== task.applicationId || !proof.application.name || !proof.application.category) {
       fail(422, "Exact application attribution was not verified.");
     }
@@ -180,7 +183,11 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     return result;
   };
   const validateSelection = async (scope, input, stage, frozen = null) => {
-    const proofs = [];
+    const nativeSchema = frozen ? parse(frozen.native_schema_json) : await writer.readSchema(scope);
+    if (frozen?.identity_json && JSON.stringify(nativeSchema) !== JSON.stringify(await writer.readSchema(scope))) {
+      fail(409, "The frozen native identity policy changed; retained time requires review.");
+    }
+    const proofs = [], identities = [];
     for (const task of input.tasks) {
       const originalAssignment = frozen?.mode === "SHARED" ?
         parse(frozen.proof_json).find(value => value.taskId === task.taskId)?.assignment || null : null;
@@ -189,23 +196,24 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         ...(frozen?.mode === "SHARED" ? { originalAssignment, sessionId: frozen.session_id,
           assignmentCutoff: timer.assignmentCutoffFor(scope, frozen.session_id, task.taskId, originalAssignment) } : {}) });
       assignmentProof(proof, scope, task, stage, input);
+      identities.push(resolveSupportTimeIdentity(scope, proof, nativeSchema));
       proofs.push(proof);
     }
-    if (new Set(proofs.map(proof => proof.company)).size !== 1 ||
-        new Set(proofs.map(proof => proof.employee.name)).size !== 1) {
-      fail(422, "All selected tasks must belong to one ERP Company and the same exact Employee.");
+    if (new Set(identities.map(value => value.company)).size !== 1 ||
+        new Set(identities.map(value => value.employee)).size !== 1) {
+      fail(422, "All selected tasks must have one exact User, Company and consistent optional Employee.");
     }
-    const company = proofs[0].company, employee = proofs[0].employee.name;
-    if (frozen && (frozen.company !== company || frozen.employee !== employee)) {
-      fail(409, "The frozen Company or Employee mapping changed; retained time requires review.");
+    const identity = identities[0], company = identity.company, employee = identity.employee;
+    if (frozen && (frozen.company !== company || frozen.employee !== employee ||
+        frozen.identity_json && frozen.identity_json !== JSON.stringify(identity))) {
+      fail(409, "The frozen User, Company or Employee mapping changed; retained time requires review.");
     }
     const activities = await timer.listActivities(scope);
     if (activities.complete !== true || !activities.activities.some(item => item.name === input.activity)) {
       fail(422, "Choose an existing ERP activity.");
     }
-    const nativeSchema = frozen ? parse(frozen.native_schema_json) : await writer.readSchema(scope);
     return {
-      company, employee, nativeSchema, tasks: input.tasks.map((task, index) => ({
+      company, employee, identity, nativeSchema, tasks: input.tasks.map((task, index) => ({
         ...task, application: {
           applicationId: proofs[index].application.applicationId,
           name: proofs[index].application.name, code: proofs[index].application.code || null,
@@ -217,10 +225,10 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     };
   };
   const insertBinding = (scope, sessionId, mode, input, details) => db.prepare(
-    "INSERT INTO support_multi_time_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+    "INSERT INTO support_multi_time_bindings(session_id,erp_site,erp_user,request_id,mode,payload_hash,payload_json,company,employee,activity,description,tasks_json,proof_json,native_schema_json,from_ms,to_ms,created_ms,identity_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
       sessionId, erpSite, scope.erpUser, input.requestId, mode, sha(input), JSON.stringify(input),
       details.company, details.employee, input.activity, input.description,
-      JSON.stringify(details.tasks), JSON.stringify(details.proof), JSON.stringify(details.nativeSchema), input.fromMs ?? null, input.toMs ?? null, now());
+      JSON.stringify(details.tasks), JSON.stringify(details.proof), JSON.stringify(details.nativeSchema), input.fromMs ?? null, input.toMs ?? null, now(), JSON.stringify(details.identity));
   const taskSelection = b => parse(b.tasks_json).map(item => ({ task: item.taskId, project: item.projectId, weight: item.weight }));
   const save = (scope, id) => {
     try { return writer.get(scope, id); }

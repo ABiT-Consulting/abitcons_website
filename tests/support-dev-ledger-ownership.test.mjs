@@ -280,3 +280,46 @@ test("legacy handoff mode cannot open a provenance-bound isolated ledger", async
   assert.equal(attempt.configurationFailureCode, "ISOLATED_DEV_MODE_REQUIRED");
   assert.equal(verifiedSupportWriterOwnership(await timer.nativeWriter.assertOwnership(CTX)), true);
 });
+
+const identityPolicy = { version: 1, revision: "installed-identity-v1", doctype: "Timesheet",
+  userField: "user", userFieldType: "Link", userOptions: "User", userReadOnly: true,
+  employeeField: "employee", employeeFieldType: "Link", employeeOptions: "Employee", employeeRequired: false,
+  companyField: "company", companyFieldType: "Link", companyOptions: "Company" };
+test("isolated factory rechecks the exact installed identity revision and Employee requirement", async t => {
+  const f = fixture(t); f.config.nativeTimeSchema.identity = identityPolicy; f.writeConfig();
+  const nativeSchema = structuredClone(f.config.nativeTimeSchema);
+  const providers = providersFor(f.config);
+  providers.readNativeTimeSchema = async () => ({ verified: true, reviewed: true, erpSite: SITE, ...nativeSchema });
+  const timer = configuredDevPulseFactory(f.configPath, { runtimeIdentity: f.runtimeIdentity, now: () => NOW })({ erpSite: SITE, providers });
+  f.handles.push(timer); assert.equal(timer.available, true, timer.configurationFailureCode);
+  assert.equal((await timer.nativeWriter.readSchema(CTX)).identity.revision, identityPolicy.revision);
+  nativeSchema.identity.revision = "unreviewed-new-identity";
+  await assert.rejects(() => timer.nativeWriter.readSchema(CTX), { status: 503 });
+  nativeSchema.identity.revision = identityPolicy.revision; nativeSchema.identity.employeeRequired = true;
+  await assert.rejects(() => timer.nativeWriter.readSchema(CTX), { status: 503 });
+});
+test("isolated ledger provenance binds the reviewed native identity policy independently of timezone revision", t => {
+  const f = fixture(t); f.config.nativeTimeSchema.identity = identityPolicy;
+  const first = f.acquire(); first.close();
+  const changed = structuredClone(f.config); changed.nativeTimeSchema.identity.revision = "another-installed-identity";
+  assert.throws(() => f.acquire({ config: changed }), { code: "ISOLATED_DEV_SCOPE_CHANGED" });
+});
+
+test("loopback DEV required ownership mode rejects legacy config before path or supervisor access", t => {
+  const f = fixture(t);
+  for (const mode of [undefined, "EXISTING_LEDGER_HANDOFF"]) {
+    const config = { ...f.config, ownershipMode: mode, ledgerPath: join(f.root, "unavailable-existing-ledger.sqlite"),
+      fenceReceiptFile: join(f.root, "must-not-read-fence.json") };
+    const reads = [];
+    const timer = configuredDevPulseFactory(f.configPath, { requiredOwnershipMode: "ISOLATED_DEV",
+      runtimeIdentity: f.runtimeIdentity, now: () => NOW,
+      readJson: path => { reads.push(path); assert.equal(path, f.configPath); return config; },
+      pidStopped: () => assert.fail("A loopback DEV entrypoint must not inspect a legacy writer PID."),
+      serviceStopped: () => assert.fail("A loopback DEV entrypoint must not inspect a legacy supervisor."),
+    })({ erpSite: SITE, providers: providersFor(f.config) });
+    assert.equal(timer.available, false);
+    assert.equal(timer.configurationFailureCode, "ISOLATED_DEV_MODE_REQUIRED");
+    assert.deepEqual(reads, [f.configPath]);
+    assert.deepEqual(readdirSync(f.storageRoot), []);
+  }
+});

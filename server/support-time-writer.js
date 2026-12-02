@@ -1,3 +1,4 @@
+import { normalizeSupportTimeIdentityPolicy, matchesSupportTimesheetOwner } from "./support-time-identity.js";
 import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 
@@ -28,6 +29,13 @@ export function verifySupportTimesheet(doc, intent, expectedId) {
   if (!body || !doc || doc.name !== expectedId || num(doc.docstatus) !== 0 ||
       doc.company !== body.company || (doc.employee || null) !== (body.employee || null) ||
       !Array.isArray(doc.time_logs) || doc.time_logs.length !== body.time_logs.length) return false;
+  const canonicalUser = Object.hasOwn(body, "user") ? body.user : intent.erpUser;
+  if (Object.hasOwn(body, "user") && !valid(body.user)) return false;
+  if (valid(canonicalUser)) {
+    if (!matchesSupportTimesheetOwner(doc, { user: canonicalUser, company: body.company,
+      employee: body.employee || null, identityPolicy: intent.nativeSchema?.identity || null,
+      allowLegacyEmployee: !Object.hasOwn(body, "user") })) return false;
+  } else if (doc.user || !valid(body.employee)) return false;
   if (doc.total_billable_hours != null && num(doc.total_billable_hours) !== 0) return false;
   const used = new Set();
   for (const wanted of body.time_logs) {
@@ -80,7 +88,9 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     }
     try { new Intl.DateTimeFormat("sv-SE", { timeZone: proof.timeZone }).format(new Date(0)); }
     catch { fail(503, "The native time zone is invalid."); }
-    return { erpSite, timeZone: proof.timeZone, hoursPrecision: proof.hoursPrecision, revision: proof.revision };
+    const identity = normalizeSupportTimeIdentityPolicy(proof.identity);
+    return { erpSite, timeZone: proof.timeZone, hoursPrecision: proof.hoursPrecision, revision: proof.revision,
+      ...(identity ? { identity } : {}) };
   };
   const formatNative = (ms, schema) => new Intl.DateTimeFormat("sv-SE", { timeZone: schema.timeZone,
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
@@ -114,9 +124,11 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     return schemaValue(proof);
   };
   const prepareIntent = (raw, input) => {
-    scopeOf(raw);
+    const scope = scopeOf(raw);
     const nativeSchema = schemaValue(input?.nativeSchema);
-    if (!valid(input?.company) || !valid(input.employee) || !valid(input.correlation) || !Array.isArray(input.rows)) {
+    const employee = input?.employee == null ? null : input.employee;
+    if (!valid(input?.company) || (employee === null ? nativeSchema.identity?.employeeRequired !== false : !valid(employee)) ||
+        !valid(input.correlation) || !Array.isArray(input.rows)) {
       fail(422, "Invalid native time allocation.");
     }
     const segments = input.rows.map(row => ({ fromMs: row.fromMs, toMs: row.toMs }));
@@ -133,7 +145,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     });
     return { nativeSchema, segments, correlation: input.correlation,
       seconds: segments.reduce((sum, row) => sum + (row.toMs - row.fromMs) / 1000, 0),
-      body: { doctype: "Timesheet", docstatus: 0, company: input.company, employee: input.employee, time_logs: lines } };
+      body: { doctype: "Timesheet", docstatus: 0, company: input.company, user: scope.erpUser, employee, time_logs: lines } };
   };
   const checkIdentity = async (scope, stage, hooks, intent) => {
     const proof = await providers.validate(scope, { stage: "identity" });
@@ -151,11 +163,12 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     if (!input || !valid(input.sessionId) || !valid(input.correlation) ||
         !Number.isSafeInteger(input.seconds) || input.seconds < 0) fail(422, "Invalid frozen native time intent.");
     const body = input.body;
-    if (!body || body.doctype !== "Timesheet" || body.docstatus !== 0 || !valid(body.company) ||
-        !valid(body.employee) || !Array.isArray(body.time_logs) || body.time_logs.length > 2048) {
-      fail(422, "Only an attributed Draft Timesheet intent may be recorded.");
-    }
     const nativeSchema = schemaValue(input.nativeSchema);
+    if (!body || body.doctype !== "Timesheet" || body.docstatus !== 0 || !valid(body.company) ||
+        body.user !== scope.erpUser || (body.employee === null ? nativeSchema.identity?.employeeRequired !== false : !valid(body.employee)) ||
+        !Array.isArray(body.time_logs) || body.time_logs.length > 2048) {
+      fail(422, "Only a canonically attributed Draft Timesheet intent may be recorded.");
+    }
     if (!Array.isArray(input.segments) || input.segments.length !== body.time_logs.length) fail(422, "Native UTC segment proof is required.");
     let seconds = 0;
     for (const [index, line] of body.time_logs.entries()) {
@@ -209,7 +222,8 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
   };
   const confirm = (scope, id, name, doc, hooks) => {
     const intent = row(scope, id);
-    if (!verifySupportTimesheet(doc, { body: JSON.parse(intent.body_json), nativeSchema: intent.native_schema_json ? JSON.parse(intent.native_schema_json) : null }, name)) return null;
+    if (!verifySupportTimesheet(doc, { body: JSON.parse(intent.body_json), erpUser: intent.erp_user,
+      nativeSchema: intent.native_schema_json ? JSON.parse(intent.native_schema_json) : null }, name)) return null;
     return atomic(db, () => {
       const current = row(scope, id);
       if (current.state === "VERIFIED" && current.timesheet !== name) fail(409, "Native time proof conflicts with an already verified result.");
@@ -248,10 +262,18 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     // safely retry after the writer/mapping issue is resolved.
     await assertOwnership(scope);
     const freshSchema = await readSchema(scope);
-    if (!intent.native_schema_json || JSON.stringify(freshSchema) !== intent.native_schema_json) {
-      fail(503, "The frozen native time mapping changed or requires review; no native write was dispatched.");
+    const body = JSON.parse(intent.body_json), frozenSchema = intent.native_schema_json ? JSON.parse(intent.native_schema_json) : null;
+    // Historical Employee-only intents retain their original byte-for-byte body.
+    // A newly verified identity policy may be additive; timezone/precision and
+    // their revision must still match exactly. No new intent can omit user.
+    const comparableSchema = { ...freshSchema };
+    if (!Object.hasOwn(body, "user") && valid(body.employee) && !frozenSchema?.identity) delete comparableSchema.identity;
+    if (!frozenSchema || JSON.stringify(comparableSchema) !== intent.native_schema_json ||
+        Object.hasOwn(body, "user") && body.user !== scope.erpUser ||
+        !Object.hasOwn(body, "user") && !valid(body.employee)) {
+      fail(503, "The frozen native time mapping or canonical User changed; no native write was dispatched.");
     }
-    const body = JSON.parse(intent.body_json), segments = intent.segments_json ? JSON.parse(intent.segments_json) : null;
+    const segments = intent.segments_json ? JSON.parse(intent.segments_json) : null;
     if (!segments || segments.length !== body.time_logs.length || body.time_logs.some((line, index) => {
       const nativeSeconds = (Date.parse(line.to_time.replace(" ", "T") + "Z") - Date.parse(line.from_time.replace(" ", "T") + "Z")) / 1000;
       return nativeSeconds !== (segments[index].toMs - segments[index].fromMs) / 1000;
@@ -265,7 +287,11 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     });
     if (!claimed) return reconcile(scope, id, hooks);
     try {
-      const created = await providers.createTimesheet(scope, JSON.parse(intent.body_json));
+      const created = await providers.createTimesheet(scope, JSON.parse(intent.body_json), Object.freeze({
+        sessionId: id, intentHash: intent.body_hash,
+        legacyEmployeeIntent: !Object.hasOwn(body, "user") && !frozenSchema.identity && valid(body.employee),
+        originalErpUser: intent.erp_user, originalEmployee: body.employee || null,
+      }));
       if (!valid(created?.name)) throw new Error("Native Timesheet identity was not returned.");
       db.prepare("UPDATE support_timer_saves SET timesheet=?,updated_ms=? WHERE session_id=? AND state<>'VERIFIED'")
         .run(created.name, now(), id);
