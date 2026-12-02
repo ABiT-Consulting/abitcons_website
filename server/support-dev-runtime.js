@@ -67,6 +67,12 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
         fail("The sealed DEV HTML entry is invalid or already marked.");
       return html.replace("</head>", '<meta name="abit-support-dev-runtime" content="verified-loopback">\n</head>');
     },
+    assertNativeMutationAdmission({ stopping = false } = {}) {
+      const code = Date.parse(config.expiresAt) <= now() ? "SUPPORT_DEV_RUNTIME_EXPIRED" :
+        stopping ? "SUPPORT_DEV_RUNTIME_STOPPING" :
+        config.mode === "READ_ONLY_PREVIEW" ? "SUPPORT_DEV_PREVIEW_READ_ONLY" : null;
+      if (code) throw Object.assign(new Error("This DEV runtime cannot dispatch a native mutation."), { status: 503, code });
+    },
     checkRequest(request, pathname) {
       if (Date.parse(config.expiresAt) <= now()) return { status: 503, code: "SUPPORT_DEV_RUNTIME_EXPIRED",
         error: "The reviewed DEV runtime has expired." };

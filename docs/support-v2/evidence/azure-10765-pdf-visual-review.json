@@ -1,0 +1,239 @@
+{
+  "azureBuildId": 10765,
+  "azureArtifactId": 5966,
+  "artifactDirectory": "/srv/abit-dev-linux/tmp/support-portal-native-dev-20261202/ci-10765-pdf-fixtures",
+  "artifactFiles": 19,
+  "artifactBytes": 4076457,
+  "fixtureManifestSha256": "542502777e3bee3f1e0d03279ad4d19faf710844211d171cdf836b915d45f070",
+  "reviewDate": "2026-12-02",
+  "syntheticOnly": true,
+  "installedNativeErpAcceptance": false,
+  "productionDeployment": false,
+  "allRenderedPagesInspected": true,
+  "visualResult": "PASS",
+  "logicalPdfContentResult": "PASS",
+  "popplerRawTextResult": "COMPATIBILITY_LIMITATION",
+  "fixtures": [
+    {
+      "id": "english",
+      "pdf": "english.pdf",
+      "sha256": "62707a54bed922b7374f3eb4b144a177dd6bd90a89f6ca5f26d2c0f5e392e03a",
+      "matchesAzureManifest": true,
+      "renderedPages": [
+        {
+          "file": "english-page-1.png",
+          "sha256": "caf4497511dbf922fd3cc0ee31edb45b4f5b89aabc112bef624dbda84b49ff2a",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        }
+      ],
+      "visualNotes": [
+        "Clear English labels, exact numeric totals, visible filters and unvalidated exception separation.",
+        "One intact card; report hash and complete footer visible."
+      ],
+      "logicalSpans": 34,
+      "logicalChecks": {
+        "exactLabels": [
+          true,
+          true
+        ],
+        "exactSnapshotAttachment": true,
+        "metadataTotals": true,
+        "metadataFilters": true,
+        "metadataHash": true,
+        "allTaskIds": true,
+        "nativeTotalLabel": true
+      },
+      "popplerRawText": {
+        "file": "english.txt",
+        "exactLabels": [
+          true,
+          true
+        ],
+        "hasRleOrPdfControls": false,
+        "nativeTotalLabel": true,
+        "result": "PASS"
+      },
+      "fixtureNativeSeconds": 180
+    },
+    {
+      "id": "urdu",
+      "pdf": "urdu.pdf",
+      "sha256": "3ea3171751c2f3da35361c2d700008a3502c6b55fd899b5016a0332385536f26",
+      "matchesAzureManifest": true,
+      "renderedPages": [
+        {
+          "file": "urdu-page-1.png",
+          "sha256": "febc746d24a2a65e171f495060aef505a3d13310b611f2f9093752d06106a323",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        }
+      ],
+      "visualNotes": [
+        "Joined Urdu letters and visible diacritics in the application label.",
+        "RTL application paragraph aligns right; bilingual company line and separators stay inside the card."
+      ],
+      "logicalSpans": 34,
+      "logicalChecks": {
+        "exactLabels": [
+          true,
+          true
+        ],
+        "exactSnapshotAttachment": true,
+        "metadataTotals": true,
+        "metadataFilters": true,
+        "metadataHash": true,
+        "allTaskIds": true,
+        "nativeTotalLabel": true
+      },
+      "popplerRawText": {
+        "file": "urdu.txt",
+        "exactLabels": [
+          false,
+          false
+        ],
+        "hasRleOrPdfControls": true,
+        "nativeTotalLabel": true,
+        "result": "REORDERED_RTL_RUNS_NOT_LOGICAL_TEXT"
+      },
+      "fixtureNativeSeconds": 180
+    },
+    {
+      "id": "mixed",
+      "pdf": "mixed.pdf",
+      "sha256": "e07e2e2dab515b5b149d246c29d8ab4985511e0f0a1a461f5a564ee3d5737f0e",
+      "matchesAzureManifest": true,
+      "renderedPages": [
+        {
+          "file": "mixed-page-1.png",
+          "sha256": "8e5a989affda51679fca4b16265cac0d09ed0235c3228fe7994f8dffc2705db4",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        },
+        {
+          "file": "mixed-page-2.png",
+          "sha256": "ff7f36e9a2d181e233cb4970be9b0eff65925bb16cef6add3babb0cea2fbcee3",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        }
+      ],
+      "visualNotes": [
+        "Task identifier TASK-2026-06509, decimal 45.125 and Urdu numerals ۱۲۳ retain their visible order.",
+        "Four intact cards across two pages; repeated page headers, page numbers and final evidence area are visible."
+      ],
+      "logicalSpans": 57,
+      "logicalChecks": {
+        "exactLabels": [
+          true,
+          true
+        ],
+        "exactSnapshotAttachment": true,
+        "metadataTotals": true,
+        "metadataFilters": true,
+        "metadataHash": true,
+        "allTaskIds": true,
+        "nativeTotalLabel": true
+      },
+      "popplerRawText": {
+        "file": "mixed.txt",
+        "exactLabels": [
+          false,
+          false
+        ],
+        "hasRleOrPdfControls": true,
+        "nativeTotalLabel": true,
+        "result": "REORDERED_RTL_RUNS_NOT_LOGICAL_TEXT"
+      },
+      "fixtureNativeSeconds": 720
+    },
+    {
+      "id": "wrapped",
+      "pdf": "wrapped.pdf",
+      "sha256": "5fb33853d1f43d7ff80182b8e3df608420373b54c0e5f2271733b7fb645e4dab",
+      "matchesAzureManifest": true,
+      "renderedPages": [
+        {
+          "file": "wrapped-page-1.png",
+          "sha256": "289bc3d1df1105c5f8ccd4aabbb671f208c5f7acc99296650b2ad9e644fb0505",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        },
+        {
+          "file": "wrapped-page-2.png",
+          "sha256": "fe224667c7cecba9007113438a5df9df05b413ff029e45a8b03c8de7f2b901aa",
+          "width": 910,
+          "height": 1287,
+          "visuallyInspected": true,
+          "result": "PASS"
+        }
+      ],
+      "visualNotes": [
+        "Repeated long Urdu label wraps into four lines per card without clipping or overlapping totals.",
+        "END-OF-LABEL-۱۲۳ remains visible for both cards; two-page continuation preserves both task IDs."
+      ],
+      "logicalSpans": 51,
+      "logicalChecks": {
+        "exactLabels": [
+          true,
+          true
+        ],
+        "exactSnapshotAttachment": true,
+        "metadataTotals": true,
+        "metadataFilters": true,
+        "metadataHash": true,
+        "allTaskIds": true,
+        "nativeTotalLabel": true
+      },
+      "popplerRawText": {
+        "file": "wrapped.txt",
+        "exactLabels": [
+          true,
+          false
+        ],
+        "hasRleOrPdfControls": true,
+        "nativeTotalLabel": true,
+        "result": "REORDERED_RTL_RUNS_NOT_LOGICAL_TEXT"
+      },
+      "fixtureNativeSeconds": 360
+    }
+  ],
+  "visualDefects": [],
+  "remainingAcceptance": [
+    "Installed authorized on-screen/CSV/PDF parity using native ERP records.",
+    "Text selection/copy and downloaded PDF behavior in supported desktop/mobile PDF viewers.",
+    "Full W12 voice/text/report and device acceptance."
+  ],
+  "notes": [
+    "All six Azure-rendered PNG pages were viewed individually at their original 910x1287 resolution.",
+    "Independent read-only Python standard-library inspection decompressed Azure-produced PDF streams and decoded UTF-16 ActualText; it did not import or execute application rendering code.",
+    "The inspection parser is deliberately scoped to the generated PDF format without object streams; it is not a general PDF validation or PDF/UA certification.",
+    "No production or real-recipient operation was performed."
+  ],
+  "references": [
+    {
+      "url": "https://skia.googlesource.com/third_party/poppler/+/541f0e8aa157f52cedec99bb25b9c2234a6adbb2/poppler/TextOutputDev.cc",
+      "finding": "Poppler dumpFragment invokes reorderText for Unicode output; reorderText reverses RTL runs and emits U+202B/U+202C. This explains the observed pdftotext output, despite correct logical ActualText."
+    },
+    {
+      "url": "https://pdfa.org/understanding-pdf-accessibility-techniques/",
+      "finding": "ActualText on Span marked content is an established Unicode extraction mechanism. This review does not claim a tagged PDF/PDF-UA conformance result."
+    }
+  ],
+  "renderedPageCount": 6,
+  "fixtureCount": 4,
+  "sourceCommit": "911b045a68a703f1804423b0562a94cd8e8bb348",
+  "sourceCommitEvidence": {
+    "basis": "Root integration owner verified native Azure build 10765 metadata",
+    "artifactManifestContainsSourceCommit": false
+  }
+}

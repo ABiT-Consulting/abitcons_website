@@ -1,6 +1,7 @@
 import {supportReadIdentityPolicy,supportTimeEmployeeMap,supportReadTimesheetOwner,
   supportNativeTimeRowFingerprint,supportEmployeeFingerprint,supportOwnershipCoverageOptions,
-  verifySupportOwnershipCoverage} from "./support-time-read-identity.js";
+  verifySupportOwnershipCoverage,verifySupportLegacyReadStability,
+  supportLegacyChronologyDiagnostic} from "./support-time-read-identity.js";
 const fail = (message, status = 503) => { throw Object.assign(new Error(message), { status,complete:false }); };
 const docstatus = value => (typeof value === "number" || typeof value === "string" && value.trim() !== "") ? Number(value) : NaN;
 const exact = value => typeof value === "string" && value && value === value.trim() && value.length <= 180 &&
@@ -22,7 +23,7 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
     return {employees,policy,schema:proof.nativeSchema};
   };
   const fingerprint=identity=>JSON.stringify([supportEmployeeFingerprint(identity.employees),identity.policy,
-    identity.schema?.revision||null]);
+    identity.schema?.revision||null,identity.schema?.timeZone||null]);
   return async scope => {
     if (scope?.erpSite !== erpSite || !exact(scope.erpUser) || !Array.isArray(scope.taskIds) ||
         scope.taskIds.length > 10000 || scope.taskIds.some(id => !exact(id)) ||
@@ -30,13 +31,16 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
     const identity=identityOf(await providers.authorize(scope),scope);
     const coverageOptions=supportOwnershipCoverageOptions({userIds:[scope.erpUser],taskIds:scope.taskIds});
     const coverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identity.policy);
+    const legacyReadEnabled=Boolean(identity.policy && providers.legacyReadEnabled===true);
     const queries=[...(identity.policy?[{user:scope.erpUser}]:[]),
-      ...[...identity.employees.keys()].sort().map(employee=>({employee}))];
+      ...[...identity.employees.keys()].sort().map(employee=>({employee})),
+      ...(legacyReadEnabled?[{legacyUser:scope.erpUser}]:[])];
     const records=new Map();
     for (const query of queries) {
       let finished=false,total=null; const seen=new Set();
       for(let page=0;page<maxPages;page++) {
         const result=await providers.listTimesheetsPage(scope,{...query,offset:page*pageSize,limit:pageSize,
+          ...(query.legacyUser?{taskIds:coverageOptions.taskIds,projectIds:coverageOptions.projectIds}:{}),
           docstatuses:[0,1],orderBy:"name asc"});
         if(!Array.isArray(result?.rows)||result.rows.length>pageSize) fail("Native own-time page is incomplete.");
         if(result.total!=null) {
@@ -50,7 +54,11 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
               query.employee&&row.employee!==query.employee||![0,1].includes(docstatus(row.docstatus))) {
             fail("Native own-time page returned inconsistent identity or duplicate records.");
           }
-          supportReadTimesheetOwner(row,{users:[scope.erpUser],employees:identity.employees,identityPolicy:identity.policy});
+          const owner=supportReadTimesheetOwner(row,{users:[scope.erpUser],employees:identity.employees,
+            identityPolicy:identity.policy,erpSite});
+          if(query.legacyUser&&owner.mode!=="DEVPULSE_LEDGER_LEGACY") {
+            fail("Legacy own-time query returned an unverified provenance record.");
+          }
           seen.add(row.name);
           const previous=records.get(row.name);
           if(previous&&supportNativeTimeRowFingerprint(previous)!==supportNativeTimeRowFingerprint(row)) {
@@ -63,14 +71,18 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
       if(!finished||total!==null&&seen.size!==total) fail("Native own-time pagination is incomplete.");
     }
     const values=new Map(scope.taskIds.map(id=>[id,0]));
-    let drafts=0,submitted=0,cancelledDuringRead=0;
+    const legacyChronologyProofs=[];
+    let drafts=0,submitted=0,cancelledDuringRead=0,verifiedLegacyDocuments=0;
     for(const row of records.values()) {
       const doc=await providers.readTimesheet(scope,row.name);
       if(doc?.name!==row.name||emptyLink(doc.employee)!==emptyLink(row.employee)||emptyLink(doc.user)!==emptyLink(row.user)||
           doc.company!==row.company||![0,1,2].includes(docstatus(doc.docstatus))||!Array.isArray(doc.time_logs)) {
         fail("Native own-time record could not be verified.");
       }
-      supportReadTimesheetOwner(doc,{users:[scope.erpUser],employees:identity.employees,identityPolicy:identity.policy});
+      const owner=supportReadTimesheetOwner(doc,{users:[scope.erpUser],employees:identity.employees,
+        identityPolicy:identity.policy,erpSite});
+      verifySupportLegacyReadStability(row,doc,owner);
+      if(owner.mode==="DEVPULSE_LEDGER_LEGACY"){verifiedLegacyDocuments++;legacyChronologyProofs.push(doc.legacyOwnership);}
       if(docstatus(doc.docstatus)===2){cancelledDuringRead++;continue;}
       if(docstatus(doc.docstatus)===0)drafts++;else submitted++;
       const childIds=new Set();
@@ -89,9 +101,12 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
     if(fingerprint(final)!==fingerprint(identity))fail("Native own-time ownership mapping changed during the read.",403);
     const finalCoverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,final.policy);
     if(JSON.stringify(finalCoverage)!==JSON.stringify(coverage))fail("Native own-time legacy coverage changed during the read.");
+    const legacyChronology=supportLegacyChronologyDiagnostic(legacyChronologyProofs,identity.schema?.timeZone);
     return {erpSite,erpUser:scope.erpUser,complete:true,
       entries:[...values].map(([erpTaskId,seconds])=>({erpTaskId,seconds})),
       native:{documents:records.size,drafts,submitted,cancelledDuringRead,
-        ...(identity.policy?{ownership:"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",coverage}: {})}};
+        ...(identity.policy?{ownership:verifiedLegacyDocuments?
+          "CANONICAL_USER_VERIFIED_EMPLOYEE_AND_READ_ONLY_DEVPULSE_LEGACY":"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",
+          verifiedLegacyDocuments,coverage,...(legacyChronology?{legacyChronology}:{})}: {})}};
   };
 }

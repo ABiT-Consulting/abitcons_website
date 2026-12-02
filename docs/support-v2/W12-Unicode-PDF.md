@@ -47,6 +47,12 @@ The fixtures are explicitly synthetic and contain no business records. They are 
 
 Azure build 10763 validated source commit 587be31852ff4aff56d23ded8138de6e5907224b. The integration owner verified TestRun 1001884: 775/775 passed, including the eight focused Unicode PDF cases and the updated report export regression. The overall build failed at fixture tooling because the hosted image lacked pdftoppm/pdftotext. No visual artifact acceptance is claimed from that run. The pipeline owner added conditional installation of official poppler-utils for the next run. Renderer fixture generation, extraction and every-page visual inspection remain pending that run.
 
+## Azure 10765 rendered fixture review
+
+Native Azure build metadata, verified by the root integration owner, binds build 10765 to source commit `911b045a68a703f1804423b0562a94cd8e8bb348`. Artifact 5966 contains all four PDFs and six rendered pages. All six pages were inspected individually: English1, Urdu1, mixed2 and wrapped2. No clipping, overlapping text, missing suffixes or visible joining defects were found. Independent read-only inspection of the produced PDF streams verified exact logical ActualText labels, metadata filters/totals/hash and attached report snapshots for4/4 fixtures. See evidence/azure-10765-pdf-visual-review.json and its Markdown review.
+
+The raw Poppler TXT output reorders RTL runs and adds directional controls, so exact logical label matching fails for3/4 TXT files. The stored PDF ActualText is correct; no silent reversal or normalization was applied. This remains an explicit extraction interoperability limitation, with supported-viewer selection/copy and installed native snapshot parity open. The PDF artifact step succeeded; three unrelated tests in the overall run are tracked separately by the integration owner.
+
 ## Acceptance still open
 
-Azure test/render results and inspection outcome must be recorded by the integration owner. Installed authorized on-screen/CSV/PDF parity and real report data/device behavior remain W12 acceptance, alongside its separate voice/text/native-report requirements. No package completion follows from font files, source presence or successful build alone.
+The recorded Azure renderer/visual evidence does not close the package. Installed authorized on-screen/CSV/PDF parity and real report data/device behavior remain W12 acceptance, alongside its separate voice/text/native-report requirements. No package completion follows from font files, source presence or successful build alone.

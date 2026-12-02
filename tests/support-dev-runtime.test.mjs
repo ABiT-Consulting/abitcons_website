@@ -80,3 +80,13 @@ test("W16 only a verified runtime marks sealed HTML for the visible loopback ent
   assert.throws(()=>r.renderIndex('<body>invalid entry</body>'),/entry is invalid/);
   assert.equal(r.expiresAtMs,Date.parse('2026-12-03T00:00:00Z'));
 });
+
+test("W16 final native dispatch admission rechecks preview mode expiry and shutdown independently of ingress",t=>{
+  const preview=fixture(t).open();
+  assert.throws(()=>preview.assertNativeMutationAdmission(),{code:"SUPPORT_DEV_PREVIEW_READ_ONLY"});
+  const f=fixture(t);f.write({mode:"NATIVE_DEV"});let current=now();const r=f.open({now:()=>current});
+  assert.equal(r.assertNativeMutationAdmission(),undefined);
+  assert.throws(()=>r.assertNativeMutationAdmission({stopping:true}),{code:"SUPPORT_DEV_RUNTIME_STOPPING"});
+  current=Date.parse("2026-12-04T00:00:00Z");
+  assert.throws(()=>r.assertNativeMutationAdmission(),{code:"SUPPORT_DEV_RUNTIME_EXPIRED"});
+});

@@ -98,6 +98,16 @@ jobs:
           version: $(node_version)
         displayName: Use Node 24 with built-in SQLite support
 
+      - bash: |
+          python3 - <<'PYCOLLECTOR'
+          import ast
+          from pathlib import Path
+          path = Path("scripts/collect-support-native-todo-hooks.py")
+          ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          print("Owner-only native hook collector syntax verified; no Frappe code executed")
+          PYCOLLECTOR
+        displayName: Parse read-only owner collector without executing native code
+
       - bash: npm ci --ignore-scripts
         displayName: Install locked build dependencies
 

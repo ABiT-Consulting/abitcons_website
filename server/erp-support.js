@@ -19,6 +19,8 @@ import { parseNativeDateTime, formatNativeDateTime } from "./support-native-time
 import { normalizeSupportTimeIdentityPolicy, resolveSupportTimeIdentity, matchesSupportTimesheetOwner } from "./support-time-identity.js";
 import { createSupportMessagingService } from "./support-messaging-service.js";
 import { validSupportAssignmentContract } from "./support-assignment-config.js";
+import { createDevPulseLegacyReadAdapter, isVerifiedDevPulseLegacyReadProof,
+  readVerifiedDevPulseLegacyIntervals } from "./support-devpulse-legacy-read.js";
 import { createAssignmentWorkflow } from "./support-assignment-workflow.js";
 import { createTicketNotificationOutbox } from "./support-ticket-outbox.js";
 
@@ -49,6 +51,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
   assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1", assignmentContract = null,
   historicalAssignments = null, messagingTransport = null, relayFactory = null,
+  legacyTimeProvenanceConfiguration = null, assertNativeMutationAdmission = null,
   platformConfiguration = null, platformAssetRoot = null, assignmentClock = Date.now,
   speechConfiguration = null, speechExecutor = undefined, speechReferenceVerifier = undefined }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
@@ -58,6 +61,21 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (!baseUrl || !apiKey || !apiSecret) {
     return { enabled: false };
   }
+
+  if (assertNativeMutationAdmission !== null && typeof assertNativeMutationAdmission !== "function") {
+    throw Object.assign(new Error("The DEV native mutation admission gate must be a synchronous server callback."),
+      { status: 503, code: "SUPPORT_DEV_MUTATION_GATE_INVALID" });
+  }
+  const admitNativeMutation = (method, path) => {
+    if (assertNativeMutationAdmission === null) return;
+    const result = assertNativeMutationAdmission({ method, path });
+    if (result && typeof result.then === "function") {
+      // An asynchronous guard cannot authorize the immediate dispatch boundary.
+      Promise.resolve(result).catch(() => {});
+      throw Object.assign(new Error("The DEV native mutation admission gate must be synchronous."),
+        { status: 503, code: "SUPPORT_DEV_MUTATION_GATE_INVALID" });
+    }
+  };
 
   const dbPath = resolve(rootDir, process.env.SUPPORT_SESSION_DB || "data/support-erp.sqlite");
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -128,6 +146,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     };
     for (let attempt = 0; attempt < (method === "GET" ? 2 : 1); attempt++) {
       try {
+        // Optional DEV-only final dispatch gate. Reads and exact native
+        // readback may drain after shutdown; no new business mutation may start.
+        if (!["GET", "HEAD", "OPTIONS"].includes(method)) admitNativeMutation(method, path);
         const response = await fetch(baseUrl + path, {
           ...options,
           signal: AbortSignal.timeout(30000),
@@ -189,6 +210,30 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       throw Object.assign(new Error("ERP returned an invalid assignment page."), { status: 503 });
     }
     return response.data;
+  };
+  const readNativeDocument = async (doctype, id) =>
+    (await erpRequest("GET", "/api/resource/" + encodeURIComponent(doctype) + "/" + encodeURIComponent(id))).data;
+  const legacyTimeRead = legacyTimeProvenanceConfiguration === null ? null : createDevPulseLegacyReadAdapter({
+    configuration: legacyTimeProvenanceConfiguration,
+    providers: {
+      readTimesheet: id => readNativeDocument("Timesheet", id),
+      readUser: id => readNativeDocument("User", id),
+      readTask: id => readNativeDocument("Task", id),
+      readProject: id => readNativeDocument("Project", id),
+    },
+  });
+  if (legacyTimeRead && legacyTimeRead.erpSite !== erpSite) throw new Error("Reviewed legacy time source belongs to another ERP site.");
+  const readTimeDocumentForReports = async id => {
+    const doc = await readNativeDocument("Timesheet", id);
+    if (!legacyTimeRead || doc?.user || doc?.employee) return doc;
+    return await legacyTimeRead.read(id, doc) || doc;
+  };
+  const readPool = async (items, operation) => {
+    const results = new Array(items.length); let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
+      while (next < items.length) { const index = next++; results[index] = await operation(items[index]); }
+    }));
+    return results;
   };
   let assignmentWorkflow = null;
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
@@ -886,6 +931,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     form.append("is_private", "1");
     form.append("file", new Blob([bytes], { type: trim(attachment.contentType) || "application/octet-stream" }), name);
 
+    admitNativeMutation("POST", "/api/method/upload_file");
     const response = await fetch(baseUrl + "/api/method/upload_file", {
       method: "POST",
       headers: { ...adminHeaders },
@@ -1327,8 +1373,18 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const nativeOwnTime = createSupportOwnTimeReader({ erpSite, providers: {
     authorize: authorizeOwnTime,
+    legacyReadEnabled: legacyTimeRead !== null,
     readOwnershipCoverage: (scope, options) => nativeOwnershipCoverage(scope, options),
     listTimesheetsPage: async (scope, options) => {
+      if (options.legacyUser !== undefined) {
+        if (!legacyTimeRead || options.legacyUser !== scope.erpUser || scope.erpSite !== erpSite ||
+            options.user !== undefined || options.employee !== undefined) {
+          throw applicationError("Exact authorized original-ledger own-time scope is required.", 403);
+        }
+        const actor = await validateMappedUser(scope.erpUser);
+        requireCapability(actor, "staff:tasks:read");
+        return legacyTimeRead.list({ ...options, userIds: [actor.erpUser], taskIds: options.taskIds || scope.taskIds });
+      }
       const byUser = typeof options.user === "string", byEmployee = typeof options.employee === "string";
       if (byUser === byEmployee || byUser && options.user !== scope.erpUser) {
         throw applicationError("Exact native own-time query scope is required.", 403);
@@ -1337,7 +1393,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         filters: [[byUser ? "user" : "employee", "=", byUser ? options.user : options.employee], ["docstatus", "in", options.docstatuses]],
         orderBy: options.orderBy, start: options.offset, limit: options.limit }) };
     },
-    readTimesheet: async (_scope, id) => (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(id))).data,
+    readTimesheet: async (_scope, id) => readTimeDocumentForReports(id),
   } });
   const internalProjectRows = async (session, catalog) => {
     if (!session.isSupportAdmin) return catalog.status === "complete" && !catalog.readOnly
@@ -1540,7 +1596,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       taskStatus: task.status, assignment: own[0],
       application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision } };
   };
-  const nativeOwnershipCoverage = async (scope, supplied) => {
+  const nativeOwnershipCoverage = async (scope, supplied, { includeOriginalUtc = false } = {}) => {
     const list = (value, label) => {
       if (!Array.isArray(value) || value.length > 10000) throw applicationError("Invalid ownership coverage " + label + ".", 422);
       const values = value.map(item => exactIdentifier(item, label));
@@ -1604,8 +1660,23 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       await collect([["docstatus", "in", [0, 1]]]);
     }
     const linkedEmployees = new Map(), projects = new Map(), unresolved = new Set(), observations = [];
+    const documents = legacyTimeRead ? await readPool([...parents.values()], row => readNativeDocument("Timesheet", row.name)) : null;
+    const documentMap = new Map(documents?.filter(Boolean).map(doc => [doc.name, doc]) || []);
+    if (legacyTimeRead) {
+      const relevant = doc => !doc.user && !doc.employee && Array.isArray(doc.time_logs) && doc.time_logs.some(row =>
+        (!options.taskIds.length || options.taskIds.includes(row.task)) &&
+        (!options.projectIds.length || options.projectIds.includes(row.project)) &&
+        (includeOriginalUtc || options.fromNativeDate === null || typeof row.from_time !== "string" || typeof row.to_time !== "string" ||
+          row.from_time <= options.toNativeDate + " 23:59:59.999999" && row.to_time >= options.fromNativeDate + " 00:00:00"));
+      const proven = await legacyTimeRead.readMany(documents.filter(doc => doc && relevant(doc)));
+      for (const doc of proven) if (doc) documentMap.set(doc.name, doc);
+    }
+    const originalUtcCoverage = includeOriginalUtc ? [...documentMap.values()]
+      .filter(doc => doc.legacyOwnership && options.userIds.includes(doc.legacyOwnership.user))
+      .map(doc => [doc.name, doc.legacyOwnership.sourceId, doc.legacyOwnership.revision])
+      .sort((a,b) => a[0].localeCompare(b[0])) : [];
     for (const metadata of parents.values()) {
-      const doc = (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(metadata.name))).data;
+      const doc = documents ? documentMap.get(metadata.name) : await readNativeDocument("Timesheet", metadata.name);
       if (!doc || parentIdentity(doc) !== parentIdentity(metadata) || !Array.isArray(doc.time_logs)) {
         throw applicationError("Native time ownership parent changed during the read.", 503);
       }
@@ -1622,6 +1693,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
             nativeUser && employee.user_id !== nativeUser) identityUnresolved = true;
         else owner = exactIdentifier(employee.user_id, "native linked User");
       }
+      if (!nativeUser && !employeeId && isVerifiedDevPulseLegacyReadProof(doc.legacyOwnership, doc,
+        { erpSite, users: [doc.legacyOwnership?.user] })) owner = doc.legacyOwnership.user;
       if (!owner || typeof doc.company !== "string" || !doc.company) identityUnresolved = true;
       const childIds = new Set();
       let scopedRows = 0;
@@ -1650,14 +1723,16 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
             row.hours == null || row.hours === "" || !Number.isFinite(Number(row.hours)) || Number(row.hours) < 0) unresolved.add(doc.name);
         observations.push([detailId, doc.name, row.task || null, row.project || null, row.from_time || null, row.to_time || null,
           Number(row.hours), nativeUser, employeeId, doc.company || null, Number(doc.docstatus), doc.modified || null,
-          employee?.user_id || null, employee?.company || null, project?.company || null, unresolved.has(doc.name)]);
+          employee?.user_id || null, employee?.company || null, project?.company || null, unresolved.has(doc.name),
+          doc.legacyOwnership?.revision || null, doc.legacyOwnership?.sourceId || null, owner]);
       }
       if (grouping && !scopedRows && doc.time_logs.length === 0) throw applicationError("Native scoped Timesheet has no verifiable details.", 503);
     }
     await authorize();
     return { verified: true, complete: unresolved.size === 0, erpSite, userIds: options.userIds,
       unattributedCount: unresolved.size, revision: "native-ownership-v1:" + createHash("sha256")
-        .update(JSON.stringify({ scope: coverageScope, observations: observations.sort((a, b) => a[0].localeCompare(b[0])) })).digest("hex"),
+        .update(JSON.stringify({ scope: coverageScope, observations: observations.sort((a, b) => a[0].localeCompare(b[0])),
+          originalUtcCoverage })).digest("hex"),
       scope: coverageScope };
   };
   const nativeTimeProviders = {
@@ -1756,7 +1831,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         const schema = await readInstalledNativeTimeSchema();
         const coverage = await nativeOwnershipCoverage(scope, { userIds: [current.erpUser], taskIds: [], projectIds: [],
           fromNativeDate: formatNativeDateTime(interval.fromMs, schema.timeZone).slice(0, 10),
-          toNativeDate: formatNativeDateTime(interval.toMs - 1, schema.timeZone).slice(0, 10) });
+          toNativeDate: formatNativeDateTime(interval.toMs - 1, schema.timeZone).slice(0, 10) }, { includeOriginalUtc: true });
         if (!coverage.complete || coverage.unattributedCount !== 0) throw Object.assign(applicationError(
           "Legacy native time ownership in this interval requires reconciliation before overlap verification.", 503), { code: "TIME_OWNERSHIP_INCOMPLETE" });
         const queries = [["user", current.erpUser], ...employees.map(row => ["employee", row.name])], sheets = new Map();
@@ -1770,34 +1845,76 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
             sheets.set(row.name, row);
           }
         }
+        if (legacyTimeRead) {
+          let finished = false, total = null; const seen = new Set();
+          for (let offset = 0; offset < 20000; offset += 500) {
+            const page = await legacyTimeRead.list({ userIds: [current.erpUser], taskIds: [], projectIds: [],
+              // The source formats Dubai wall time while the installed ERP may
+              // interpret native fields in another zone. Read the complete exact
+              // original-user set, then intersect both proven UTC interpretations.
+              fromNativeDate: null, toNativeDate: null,
+              docstatuses: [0, 1], offset, limit: 500 });
+            if (total !== null && total !== page.total) throw applicationError("Original-ledger overlap candidate coverage changed.", 503);
+            total = page.total;
+            for (const row of page.rows) {
+              if (seen.has(row.name) || !isVerifiedDevPulseLegacyReadProof(row.legacyOwnership, row, { erpSite, users: [current.erpUser] }) ||
+                  sheets.has(row.name) && identityOf(sheets.get(row.name)) !== identityOf(row)) {
+                throw applicationError("Original-ledger overlap ownership conflicts with the native result.", 503);
+              }
+              seen.add(row.name);
+              if (!sheets.has(row.name)) sheets.set(row.name, row);
+            }
+            if (page.rows.length < 500) { finished = true; break; }
+          }
+          if (!finished || seen.size !== total) throw applicationError("Original-ledger overlap pagination is incomplete.", 503);
+        }
         const intervals = [];
         for (const row of sheets.values()) {
           const employee = row.employee ? employees.find(item => item.name === row.employee) : null;
-          if (row.employee && !employee || employee && row.company !== employee.company ||
+          const legacy = isVerifiedDevPulseLegacyReadProof(row.legacyOwnership, row, { erpSite, users: [current.erpUser] });
+          if (!legacy && (row.employee && !employee || employee && row.company !== employee.company ||
               !matchesSupportTimesheetOwner(row, { user: current.erpUser, company: row.company, employee: employee?.name || null,
-                identityPolicy: schema.identity, allowLegacyEmployee: Boolean(employee) })) {
+                identityPolicy: schema.identity, allowLegacyEmployee: Boolean(employee) }))) {
             throw applicationError("Native overlap User, Employee or Company conflicts with canonical ownership.", 503);
           }
-          const doc = (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(row.name))).data;
-          if (!doc || identityOf(doc) !== identityOf(row) || !Array.isArray(doc.time_logs) ||
-              !matchesSupportTimesheetOwner(doc, { user: current.erpUser, company: row.company, employee: employee?.name || null,
-                identityPolicy: schema.identity, allowLegacyEmployee: Boolean(employee) })) {
+          const doc = legacy ? await readTimeDocumentForReports(row.name) : await readNativeDocument("Timesheet", row.name);
+          const validOwner = legacy ? isVerifiedDevPulseLegacyReadProof(doc?.legacyOwnership, doc, { erpSite, users: [current.erpUser] }) &&
+            doc.legacyOwnership.revision === row.legacyOwnership.revision :
+            matchesSupportTimesheetOwner(doc, { user: current.erpUser, company: row.company, employee: employee?.name || null,
+              identityPolicy: schema.identity, allowLegacyEmployee: Boolean(employee) });
+          if (!doc || identityOf(doc) !== identityOf(row) || !Array.isArray(doc.time_logs) || !validOwner) {
             throw applicationError("Native overlap document could not be verified.", 503);
           }
-          const details = new Set();
+          const details = new Set(), windows = new Set();
+          const original = legacy ? readVerifiedDevPulseLegacyIntervals(doc.legacyOwnership, doc,
+            { erpSite, users: [current.erpUser] }) : null;
+          const chronologyDiverges = original && original.sourceTimeZone !== schema.timeZone;
           for (const [index, line] of doc.time_logs.entries()) {
             if (line.name && details.has(line.name)) throw applicationError("Duplicate native overlap details.", 503);
             if (line.name) details.add(line.name);
             const fromMs = parseNativeDateTime(line.from_time, schema.timeZone), toMs = parseNativeDateTime(line.to_time, schema.timeZone);
             if (toMs <= fromMs) throw applicationError("Native overlap interval requires review.", 503);
+            windows.add(JSON.stringify([line.name, fromMs, toMs]));
             if (fromMs < interval.toMs && toMs > interval.fromMs) intervals.push({ id: row.name + ":" + (line.name || index),
-              fromMs, toMs, docstatus: Number(doc.docstatus) });
+              fromMs, toMs, docstatus: Number(doc.docstatus),
+              ...(legacy ? { chronology: "CURRENT_NATIVE_TIMEZONE", sourceTimeZone: original.sourceTimeZone,
+                nativeTimeZone: schema.timeZone, chronologyReviewRequired: Boolean(chronologyDiverges) } : {}) });
+          }
+          for (const source of original?.intervals || []) {
+            if (windows.has(JSON.stringify([source.nativeDetailId, source.fromMs, source.toMs]))) continue;
+            if (source.fromMs < interval.toMs && source.toMs > interval.fromMs) intervals.push({
+              id: row.name + ":" + source.nativeDetailId + ":original-utc",
+              fromMs: source.fromMs, toMs: source.toMs, docstatus: Number(doc.docstatus),
+              chronology: "ORIGINAL_DEVPULSE_UTC", sourceTimeZone: original.sourceTimeZone,
+              nativeTimeZone: schema.timeZone, chronologyReviewRequired: true,
+            });
           }
         }
-        const freshCoverage = await nativeOwnershipCoverage(scope, { userIds: [current.erpUser], ...coverage.scope });
+        const freshCoverage = await nativeOwnershipCoverage(scope, { userIds: [current.erpUser], ...coverage.scope }, { includeOriginalUtc: true });
         if (!freshCoverage.complete || freshCoverage.revision !== coverage.revision) throw applicationError("Native overlap ownership changed during the read.", 503);
         await timeIdentity(scope);
-        return { complete: true, erpSite, erpUser: current.erpUser, intervals };
+        return { complete: true, erpSite, erpUser: current.erpUser, intervals,
+          chronologyReviewRequired: intervals.some(row => row.chronologyReviewRequired === true) };
       },
       resolveSaveIntent: async (scope, intent) => {
         await timeIdentity(scope);
@@ -1848,6 +1965,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const reportService = createSupportReportService({ erpSite, providers: {
     authorize: reportAuthorization,
+    legacyReadEnabled: legacyTimeRead !== null,
     readNativeTimeSchema: nativeTimeProviders.readNativeTimeSchema,
     readOwnershipCoverage: nativeOwnershipCoverage,
     listEmployees: async (scope, { userIds }) => {
@@ -1862,6 +1980,17 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     },
     listTimesheetsPage: async (scope, options) => {
       await timeIdentity(scope);
+      if (options.legacyUserIds !== undefined) {
+        if (!legacyTimeRead || !Array.isArray(options.legacyUserIds) || !options.legacyUserIds.length ||
+            options.userIds !== undefined || options.employeeIds !== undefined) {
+          throw applicationError("Exact authorized original-ledger report scope is required.", 403);
+        }
+        const auth = await reportAuthorization(scope, {
+          scope: options.legacyUserIds.some(id => id !== scope.erpUser) ? "TEAM" : "OWN",
+        });
+        if (options.legacyUserIds.some(id => !auth.allowedUsers.includes(id))) throw applicationError("Legacy time is outside the authorized User scope.", 403);
+        return legacyTimeRead.list({ ...options, userIds: options.legacyUserIds });
+      }
       const byUser = Array.isArray(options.userIds), byEmployee = Array.isArray(options.employeeIds);
       if (byUser === byEmployee || !(byUser ? options.userIds : options.employeeIds).length) {
         throw applicationError("Exact native report ownership query is required.", 403);
@@ -1871,7 +2000,12 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         orderBy: options.orderBy, start: options.offset, limit: options.limit });
       return { rows };
     },
-    readTimesheet: nativeTimeProviders.readTimesheet,
+    readTimesheet: async (scope, id) => {
+      await timeIdentity(scope);
+      const doc = await readTimeDocumentForReports(exactIdentifier(id, "Timesheet ID"));
+      await timeIdentity(scope);
+      return doc;
+    },
     readPending: async (scope, filters) => {
       await timeIdentity(scope);
       if (typeof internalTaskTimer?.reportLedger?.readPending !== "function") {

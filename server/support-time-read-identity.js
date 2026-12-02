@@ -1,3 +1,4 @@
+import { isVerifiedDevPulseLegacyReadProof } from "./support-devpulse-legacy-read.js";
 import { normalizeSupportTimeIdentityPolicy, matchesSupportTimesheetOwner } from "./support-time-identity.js";
 
 const exact = value => typeof value === "string" && value.length > 0 && value === value.trim() && value.length <= 180 &&
@@ -23,11 +24,19 @@ export function supportTimeEmployeeMap(rows, users) {
   }
   return map;
 }
-/** Source authority is a native User link or exact verified Employee link, never owner/text/assignment. */
-export function supportReadTimesheetOwner(doc, { users, employees, identityPolicy }) {
+/** Read authority is native identity or a branded, exact read-only original DevPulse provenance proof. */
+export function supportReadTimesheetOwner(doc, { users, employees, identityPolicy, erpSite }) {
   if (!doc || !exact(doc.company)) fail("Native Timesheet Company is unavailable.");
   const nativeUser = nullable(doc.user), employee = nullable(doc.employee);
   if (nativeUser !== null && !exact(nativeUser) || employee !== null && !exact(employee)) fail("Native Timesheet owner fields are malformed.");
+  if (nativeUser === null && employee === null && identityPolicy &&
+      isVerifiedDevPulseLegacyReadProof(doc.legacyOwnership, doc, {erpSite, users})) {
+    const proof=doc.legacyOwnership;
+    if (!exact(proof.user) || !users.includes(proof.user) || proof.company !== doc.company) {
+      fail("Original DevPulse read-only ownership proof is outside the authorized scope.");
+    }
+    return {user:proof.user,company:doc.company,employee:null,mode:"DEVPULSE_LEDGER_LEGACY"};
+  }
   const mapped = employee === null ? null : employees.get(employee);
   if (employee !== null && (!mapped || mapped.company !== doc.company)) fail("Native Timesheet Employee/Company is outside the verified scope.");
   if (nativeUser !== null && (!users.includes(nativeUser) || mapped && mapped.user_id !== nativeUser)) {
@@ -42,7 +51,33 @@ export function supportReadTimesheetOwner(doc, { users, employees, identityPolic
 }
 export const supportNativeTimeRowFingerprint = row => JSON.stringify([
   row.name, nullable(row.user), nullable(row.employee), row.company, Number(row.docstatus),
+  nullable(row.user) === null && nullable(row.employee) === null ? [
+    row.legacyOwnership?.user, row.legacyOwnership?.sourceId, row.legacyOwnership?.revision,
+    row.legacyOwnership?.nativeFingerprint,
+  ] : null,
 ]);
+export function verifySupportLegacyReadStability(metadata, document, owner) {
+  if (owner.mode !== "DEVPULSE_LEDGER_LEGACY") return;
+  const before=metadata?.legacyOwnership,after=document?.legacyOwnership;
+  if (!before || !after || before.user !== after.user || before.company !== after.company ||
+      before.sourceId !== after.sourceId || before.revision !== after.revision ||
+      before.nativeFingerprint !== after.nativeFingerprint) {
+    fail("Original DevPulse provenance or native record changed during the read.");
+  }
+}
+export function supportLegacyChronologyDiagnostic(proofs, nativeTimeZone) {
+  if (!proofs.length) return null;
+  const validZone = zone => {
+    try { return exact(zone) && Boolean(new Intl.DateTimeFormat("en",{timeZone:zone})); }
+    catch { return false; }
+  };
+  if (!validZone(nativeTimeZone) || proofs.some(proof=>!validZone(proof.sourceTimeZone))) {
+    fail("Verified legacy source/native chronology metadata is unavailable.");
+  }
+  return {sourceTimeZones:[...new Set(proofs.map(proof=>proof.sourceTimeZone))].sort(),nativeTimeZone,
+    sourceNativeZoneDifferenceDocuments:proofs.filter(proof=>proof.sourceTimeZone!==nativeTimeZone).length,
+    timestampInterpretation:"CURRENT_VERIFIED_NATIVE_SCHEMA"};
+}
 export const supportEmployeeFingerprint = map => JSON.stringify([...map.values()].sort((a,b)=>a.name.localeCompare(b.name))
   .map(row=>[row.name,row.user_id,row.company]));
 

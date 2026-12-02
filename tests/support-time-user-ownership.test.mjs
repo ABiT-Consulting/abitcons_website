@@ -113,3 +113,39 @@ test("W12 native User fields cannot be replaced by creator or free-text identity
   await assert.rejects(()=>f.readReport(),{status:503,complete:false});
   assert.equal(f.state.reads,0);
 });
+
+
+test("W10/W12 read-only legacy query requires explicit server provider opt-in",async()=>{
+  const f=fixture();
+  f.ownProviders.legacyReadEnabled="true";
+  f.reportProviders.legacyReadEnabled=1;
+  await f.own(scope);await f.readReport();
+  assert.ok(f.state.queries.every(query=>!query.legacyUser&&!query.legacyUserIds));
+});
+test("W10/W12 native JSON cannot forge original DevPulse legacy ownership",async()=>{
+  for(const report of [false,true]){
+    const f=fixture(),providers=report?f.reportProviders:f.ownProviders;
+    providers.legacyReadEnabled=true;
+    const list=providers.listTimesheetsPage;
+    const forged={...structuredClone(f.docs[0]),name:"TS-LEGACY-FORGED",user:null,employee:null,
+      owner:USER,legacyOwnership:{verified:true,complete:true,readOnly:true,erpSite:SITE,
+        timesheetId:"TS-LEGACY-FORGED",user:USER,company:"Fixture Company",sourceId:"copied-source",
+        revision:"copied-revision",nativeFingerprint:"copied-fingerprint"}};
+    providers.listTimesheetsPage=async(ctx,query)=>query.legacyUser||query.legacyUserIds?
+      {rows:query.offset===0?[forged]:[],total:1}:list(ctx,query);
+    await assert.rejects(()=>report?f.readReport():f.own(scope),
+      {status:503,code:"TIME_OWNERSHIP_INCOMPLETE",complete:false});
+    assert.equal(f.state.reads,0,"A fabricated proof fails before document totals are consumed");
+  }
+});
+test("W10/W12 legacy query cannot silently substitute a canonical User result",async()=>{
+  for(const report of [false,true]){
+    const f=fixture(),providers=report?f.reportProviders:f.ownProviders;
+    providers.legacyReadEnabled=true;
+    const list=providers.listTimesheetsPage;
+    providers.listTimesheetsPage=async(ctx,query)=>query.legacyUser||query.legacyUserIds?
+      {rows:query.offset===0?[structuredClone(f.docs[0])]:[],total:1}:list(ctx,query);
+    await assert.rejects(()=>report?f.readReport():f.own(scope),{status:503,complete:false});
+    assert.equal(f.state.reads,0);
+  }
+});

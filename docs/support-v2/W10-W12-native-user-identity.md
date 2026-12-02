@@ -61,3 +61,19 @@ Prepared Azure-only reader tests:
 - Existing own-time, report, immutable snapshot and ledger tests remain regression gates.
 
 The integration owner records Azure test IDs/results, approved native DEV Company/Project/User scope and exact native Task/ToDo/Timesheet readbacks. Passing synthetic tests is not evidence that the native controller persisted User or that global legacy history is reconciled.
+
+## Original DevPulse provenance for read-only legacy records
+
+An explicitly reviewed original DevPulse ledger/source adapter may establish historical ownership for a native Timesheet whose User and Employee are both blank. This is a separate read-only evidence path. It does not change the Timesheet, assign an Employee, create time, loosen the shared writer identity policy or infer ownership from current assignment, creator, personal names or text markers.
+
+Own Time and reports query this path only when the server provider explicitly exposes `legacyReadEnabled === true` and reviewed native identity metadata is present. They use `legacyUser` / `legacyUserIds` queries with the selected Task/Project/date scope, alongside the existing canonical User and exact Employee queries. The original DevPulse adapter supplies full native documents and a module-branded `legacyOwnership` proof only after checking its configured site, pinned source files, read-only ledger identity/schema, exact completed-session/native-document correlation and current native references. Client JSON or copied `verified: true` flags cannot mint that proof.
+
+The reader validates the proof for the exact selected canonical user and full native fingerprint during page collection and again after a fresh full document read. Proof user, Company, source identity, revision and native fingerprint must remain stable. A nonblank native identity always follows the strict native User/Employee path; the legacy proof cannot override a conflict. Query IDs and counts remain checked, duplicate documents are counted once and final scoped ownership coverage is rechecked before a complete total or zero is returned. Missing or unknown legacy provenance remains incomplete.
+
+Public reconciliation exposes the number of verified legacy documents and distinguishes this read-only source. It does not expose ledger paths or claim that absent historical mode/application metadata is known. Native time values and UTC interval/precision reconciliation remain unchanged. The original ledger and native records remain untouched. Timer overlap/writer paths are not authorized by this reader opt-in; their separate strict ownership and interval requirements remain in force.
+
+Focused reader tests are prepared for Azure execution: `tests/support-legacy-time-readers.test.mjs` adds eight cases using the production adapter against temporary SQLite/source fixtures, and `tests/support-time-user-ownership.test.mjs` adds three opt-in/forgery/query-boundary cases. Source changes and synthetic proof tests do not establish installed native historical coverage or W12 completion.
+
+### Legacy source/native timezone diagnostic
+
+The original DevPulse source pins Asia/Dubai. Current installed native metadata can specify a different zone, observed as America/Adak in this DEV investigation. Exact original ownership and clock-field correlation do not establish the historical ERP timezone. Own Time and reports expose `legacyChronology` with the verified source zone set, current verified native zone, document mismatch count and `CURRENT_VERIFIED_NATIVE_SCHEMA` interpretation. They retain native timestamps, native stored hours and the existing report interval parsing; no historical timestamp is relabeled or backfilled. The focused December fixture records the resulting fourteen-hour UTC difference and verifies that report-day inclusion follows current native metadata, with the discrepancy explicit. This diagnostic does not certify historical chronology.

@@ -73,3 +73,22 @@ cover the final dispatch callback after awaited validations.
 
 This source checkpoint awaits Azure CI results. No local test/build was run, no
 native record was created, and no live ledger or live writer was changed.
+
+## Final native business-mutation gate
+
+The optional service parameter `assertNativeMutationAdmission({method,path})`
+is a synchronous, server-only callback installed by the explicit DEV runtime.
+Every mutating ERP resource/method dispatch and direct private-file upload
+checks it immediately before fetch. Native GET/readback and the separate
+password-login authentication path continue to operate. Absent this opt-in
+callback, existing hosting behavior is unchanged. Invalid or asynchronous
+callbacks fail before business dispatch.
+
+This closes the request-admitted-before-shutdown race for internal Task
+creation and assignment add/remove, as well as native time. A partially
+executed reassignment retains the actual native ToDo set and its durable
+uncertainty; shutdown never restores an old assignment or retries a native
+operation blindly. Six additional synthetic native-adapter regressions in
+`support-internal-integration.test.mjs` cover delayed create, delayed add,
+partial reassign, authentication/readback exemption, asynchronous gate denial
+and the final Timesheet dispatch callback. Azure validation remains required.

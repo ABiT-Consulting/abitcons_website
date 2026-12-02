@@ -4,7 +4,8 @@ import { formatNativeDateTime, parseNativeDateTime } from "./support-native-time
 import { renderSupportReportPdf } from "./support-report-pdf.js";
 import {supportReadIdentityPolicy,supportTimeEmployeeMap,supportReadTimesheetOwner,
   supportNativeTimeRowFingerprint,supportEmployeeFingerprint,supportOwnershipCoverageOptions,
-  verifySupportOwnershipCoverage} from "./support-time-read-identity.js";
+  verifySupportOwnershipCoverage,verifySupportLegacyReadStability,
+  supportLegacyChronologyDiagnostic} from "./support-time-read-identity.js";
 
 const fail = (message, status = 503, code = "REPORT_INCOMPLETE") => {
   throw Object.assign(new Error(message), { status, code, complete: false });
@@ -108,15 +109,19 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     const coverageOptions=supportOwnershipCoverageOptions({userIds:auth.users,taskIds:filters.taskIds,
       projectIds:filters.projectIds,fromNativeDate,toNativeDate});
     const coverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identityPolicy);
+    const legacyReadEnabled=Boolean(identityPolicy && providers.legacyReadEnabled===true);
     const queries=[],employeeIds=[...employees.keys()].sort();
     if(identityPolicy)for(let offset=0;offset<auth.users.length;offset+=40)queries.push({userIds:auth.users.slice(offset,offset+40)});
     for(let offset=0;offset<employeeIds.length;offset+=40)queries.push({employeeIds:employeeIds.slice(offset,offset+40)});
+    if(legacyReadEnabled)for(let offset=0;offset<auth.users.length;offset+=40)queries.push({legacyUserIds:auth.users.slice(offset,offset+40)});
     const nativeRows=new Map();
     for(const query of queries) {
       const ids=new Set();let done=false,total=null;
       for(let page=0;page<maxPages;page++) {
         const result=await providers.listTimesheetsPage(scope,{...query,offset:page*pageSize,limit:pageSize,
-          fromNativeDate,toNativeDate,docstatuses:[0,1],orderBy:"name asc"});
+          fromNativeDate,toNativeDate,
+          ...(query.legacyUserIds?{taskIds:coverageOptions.taskIds,projectIds:coverageOptions.projectIds}:{}),
+          docstatuses:[0,1],orderBy:"name asc"});
         if(!Array.isArray(result?.rows)||result.rows.length>pageSize)fail("Native Timesheet pagination is incomplete.");
         if(result.total!==undefined&&result.total!==null) {
           if(!Number.isSafeInteger(result.total)||result.total<0||total!==null&&total!==result.total) {
@@ -129,7 +134,10 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
               query.employeeIds&&!query.employeeIds.includes(row.employee)||![0,1].includes(num(row.docstatus))||ids.has(row.name)) {
             fail("Native Timesheet identity or pagination is inconsistent.");
           }
-          supportReadTimesheetOwner(row,{users:auth.users,employees,identityPolicy});
+          const owner=supportReadTimesheetOwner(row,{users:query.legacyUserIds||auth.users,employees,identityPolicy,erpSite});
+          if(query.legacyUserIds&&owner.mode!=="DEVPULSE_LEDGER_LEGACY") {
+            fail("Legacy Timesheet query returned an unverified provenance record.");
+          }
           ids.add(row.name);
           const previous=nativeRows.get(row.name);
           if(previous&&supportNativeTimeRowFingerprint(previous)!==supportNativeTimeRowFingerprint(row)) {
@@ -147,14 +155,17 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
       (!filters.applicationIds.length || filters.applicationIds.includes(row.application.id)) &&
       (!filters.categories.length || filters.categories.includes(row.application.category)) &&
       (!filters.states.length || filters.states.includes(row.state));
-    let cancelledDuringRead = 0;
+    const legacyChronologyProofs=[];
+    let cancelledDuringRead = 0, verifiedLegacyDocuments = 0;
     for (const [name, metadata] of nativeRows) {
       const sheet = await providers.readTimesheet(scope, name);
       if(sheet?.name!==name||(sheet.employee||null)!==(metadata.employee||null)||(sheet.user||null)!==(metadata.user||null)||
           sheet.company!==metadata.company||![0,1,2].includes(num(sheet.docstatus))||!Array.isArray(sheet.time_logs)) {
         fail("Native Timesheet readback is incomplete.");
       }
-      const owner=supportReadTimesheetOwner(sheet,{users:auth.users,employees,identityPolicy});
+      const owner=supportReadTimesheetOwner(sheet,{users:auth.users,employees,identityPolicy,erpSite});
+      verifySupportLegacyReadStability(metadata,sheet,owner);
+      if(owner.mode==="DEVPULSE_LEDGER_LEGACY"){verifiedLegacyDocuments++;legacyChronologyProofs.push(sheet.legacyOwnership);}
       if(num(sheet.docstatus)===2){cancelledDuringRead++;continue;}
       const seen = new Set();
       for (const line of sheet.time_logs) {
@@ -269,6 +280,7 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
         supportEmployeeFingerprint(employees))fail("Native Employee ownership changed during the report.");
     const finalCoverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identityPolicy);
     if(JSON.stringify(finalCoverage)!==JSON.stringify(coverage))fail("Native legacy ownership coverage changed during the report.");
+    const legacyChronology=supportLegacyChronologyDiagnostic(legacyChronologyProofs,nativeSchema.timeZone);
     const publicFilters = { ...filters }; delete publicFilters.startMs; delete publicFilters.endMs;
     const report = { complete: true, erpSite, erpUser: scope.erpUser, reportScope: filters.scope,
       generatedAt: new Date(clock()).toISOString(), timeZone: "Asia/Dubai",
@@ -278,7 +290,9 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
         pendingAllocations: rows.filter(row => row.intentId).length, nativeCoveredPendingIntents: [...resolvedPending].sort(),
         unknownApplicationRows: rows.filter(row => row.application.id === "system:unclassified").length,
         unvalidatedManualRequests: exceptions.length,
-        ...(identityPolicy?{ownership:"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",identityCoverage:coverage}:{}) },
+        ...(identityPolicy?{ownership:verifiedLegacyDocuments?
+          "CANONICAL_USER_VERIFIED_EMPLOYEE_AND_READ_ONLY_DEVPULSE_LEGACY":"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",
+          verifiedLegacyDocuments,identityCoverage:coverage,...(legacyChronology?{legacyChronology}:{})}:{}) },
       secondsSource: "Verified UTC intervals; ERP decimal hours are separately reconciled presentation values" };
     report.reportHash = hash(report);
     return report;

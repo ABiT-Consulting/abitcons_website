@@ -1,3 +1,4 @@
+import { readDevPulseLegacyReadConfiguration } from "./support-devpulse-legacy-read.js";
 import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycle.js";
 import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportSpeechConfiguration } from "./support-speech.js";
@@ -56,6 +57,7 @@ const loadEnvironment = () => {
 
 loadEnvironment();
 const devRuntime = readSupportDevRuntime({ rootDir });
+let devLifecycle = null;
 if (devRuntime) {
   process.env.SQLITE_PATH = devRuntime.applicationDbPath;
   process.env.SUPPORT_SESSION_DB = devRuntime.sessionDbPath;
@@ -63,6 +65,11 @@ if (devRuntime) {
 const erpSupport = createErpSupportService({ rootDir, timerFactory: devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW"
   ? null : configuredDevPulseFactory(undefined, { runtimeIdentity: devRuntime?.runtimeIdentity,
     ...(devRuntime ? { requiredOwnershipMode: "ISOLATED_DEV" } : {}) }),
+  legacyTimeProvenanceConfiguration: readDevPulseLegacyReadConfiguration(),
+  assertNativeMutationAdmission: devRuntime ? () => {
+    if (Date.now() >= devRuntime.expiresAtMs) devLifecycle?.stop("EXPIRY");
+    devRuntime.assertNativeMutationAdmission({ stopping: devLifecycle?.stopping === true });
+  } : null,
   assignmentContract: readSupportAssignmentContract(), relayFactory: configuredSupportRelayFactory(),
   platformConfiguration: readSupportPlatformConfiguration(),
   platformAssetRoot: process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || null,
@@ -1369,7 +1376,6 @@ const serveStatic = (request, response, requestUrl) => {
 
 const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
 
-let devLifecycle = null;
 const server = createServer(async (request, response) => {
   if (devLifecycle && !devLifecycle.beginRequest()) {
     sendJson(response, 503, { error: "The DEV runtime is stopping or expired.", code: "SUPPORT_DEV_RUNTIME_STOPPING" });

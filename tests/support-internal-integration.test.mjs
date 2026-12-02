@@ -15,6 +15,7 @@ import { createSupportMultiTime } from "../server/support-multi-time.js";
 import { createSupportDevPulseTimer } from "../server/support-devpulse-timer.js";
 import { TimeSessionStore } from "../server/vendor/devpulse/time-session-store.mjs";
 import { createApplicationRegistry } from "../server/support-applications.js";
+import { makeLegacyDevPulseFixture } from "./fixtures/support-legacy-devpulse.mjs";
 
 const SITE = "https://internal-erp.test";
 const ADMIN = "admin@internal.test";
@@ -212,6 +213,8 @@ async function withFixture(run, config = {}) {
       assignmentContract: config.contractMissing !== true ? { version: 1, environment: "DEV", verified: true, erpSite: SITE,
         nativeNotificationsSuppressed: true, assignmentApi: "frappe.desk.form.assign_to", reviewId: "synthetic-contract",
         reviewedBy: "fixture-only", expiresAt: "2099-01-01T00:00:00Z", approvedDevProjectIds: config.approvedDevProjectIds || [PROJECT, OTHER_PROJECT] } : null };
+    serviceOptions.assertNativeMutationAdmission = config.assertNativeMutationAdmission ?? null;
+    serviceOptions.legacyTimeProvenanceConfiguration = config.legacyTimeProvenanceConfiguration || null;
     if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
     if (config.nativeTimer) {
       timerStore = new TimeSessionStore(join(directory, "authoritative-timer-fixture.sqlite"), { now: () => timeMs });
@@ -1484,4 +1487,204 @@ test("Employee-free lost native response reconciles through a child-filtered par
       filter.length === 4 && filter[0] === "Timesheet Detail" && filter[1] === "description")));
     assert.equal(f.events.some(row => /\/api\/resource\/Timesheet%20Detail(?:\?|$)/.test(row.path)), false);
   }, { nativeTimer: true });
+});
+
+const nativeGateHold = (f, ready) => {
+  let entered, release;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const continued = new Promise(resolve => { release = resolve; });
+  f.controls.onGet = async () => {
+    if (!ready()) return;
+    f.controls.onGet = null;
+    entered();
+    await continued;
+  };
+  return { waiting, release };
+};
+const closedNativeGate = () => { throw Object.assign(Error("Synthetic DEV runtime is stopping"), {
+  status: 503, code: "SUPPORT_DEV_RUNTIME_STOPPING",
+}); };
+
+test("DEV native mutation gate blocks Task creation whose native validation crosses shutdown", async () => {
+  let admissionOpen = true;
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF), requestId = "dev-gate-delayed-create-001";
+    const hold = nativeGateHold(f, () => f.inspectDb.prepare(
+      "SELECT creation_status FROM support_internal_create_requests WHERE request_id=?").get(requestId)?.creation_status === "CREATING");
+    const pending = create(f, request, f.payload({ requestId }));
+    await hold.waiting; admissionOpen = false; hold.release();
+    const response = await pending;
+    assert.equal(outcome(response).creation.status, "UNCERTAIN");
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+    const retained = await requestStatus(f, request, requestId);
+    assert.equal(outcome(retained).creation.status, "UNCERTAIN");
+    assert.equal(outcome(retained).taskId, null);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_internal_create_requests WHERE request_id=?").get(requestId).n, 1);
+  }, { assertNativeMutationAdmission: () => { if (!admissionOpen) closedNativeGate(); } });
+});
+
+test("DEV native mutation gate blocks an assignment after awaited native pre-dispatch readback", async () => {
+  let admissionOpen = true;
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN), requestId = "dev-gate-delayed-assignment-001";
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    const before = JSON.stringify(f.todos);
+    const hold = nativeGateHold(f, () => f.inspectDb.prepare(
+      "SELECT add_dispatched FROM support_assignment_commands WHERE request_id=?").get(requestId)?.add_dispatched === 1);
+    const pending = f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request, { method: "POST",
+      body: { requestId, action: "ASSIGN", assignee: STAFF, expectedVersion: state.version } });
+    await hold.waiting; admissionOpen = false; hold.release();
+    const response = await pending;
+    assert.equal(response.status, 503, response.text);
+    assert.equal(response.value.assignment.verified, false);
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(JSON.stringify(f.todos), before);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 0);
+    await assert.rejects(f.service.getAssignmentRequest(request, requestId),
+      error => error.status === 503 && error.assignment?.verified === false);
+  }, { assignment: true, assertNativeMutationAdmission: () => { if (!admissionOpen) closedNativeGate(); } });
+});
+
+test("DEV shutdown between reassignment add and remove preserves the exact partial native outcome", async () => {
+  let admissionOpen = true;
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN), requestId = "dev-gate-delayed-remove-001";
+    const state = await f.service.getAssignmentState(request, OWN_TASK);
+    const hold = nativeGateHold(f, () => f.inspectDb.prepare(
+      "SELECT remove_dispatched FROM support_assignment_commands WHERE request_id=?").get(requestId)?.remove_dispatched === 1);
+    const pending = f.route("/api/support/tasks/" + OWN_TASK + "/assignment", request, { method: "POST",
+      body: { requestId, action: "REASSIGN", assignee: OTHER, expectedVersion: state.version,
+        reason: "Synthetic shutdown during a reviewed handoff" } });
+    await hold.waiting; admissionOpen = false; hold.release();
+    const response = await pending;
+    assert.equal(response.status, 503, response.text);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.events.filter(row => row.method === "POST" &&
+      row.path === "/api/method/frappe.desk.form.assign_to.remove").length, 0);
+    assert.deepEqual(new Set(f.todos.filter(row => row.reference_name === OWN_TASK && row.status === "Open")
+      .map(row => row.allocated_to)), new Set([STAFF, OTHER]));
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 0);
+    let retained;
+    await assert.rejects(f.service.getAssignmentRequest(request, requestId), error => {
+      retained = error.assignment;
+      return error.status === 503 && retained?.verified === false;
+    });
+    assert.equal(retained.recovery.nativeReadbackVerified, true);
+    assert.deepEqual(new Set(retained.recovery.nativeAssignments.map(row => row.assignee)), new Set([STAFF, OTHER]));
+  }, { nativeTimer: true, assignment: true, assertNativeMutationAdmission: () => { if (!admissionOpen) closedNativeGate(); } });
+});
+
+test("DEV mutation admission does not intercept password login or native readback", async () => {
+  let gateCalls = 0;
+  await withFixture(async f => {
+    const { request, identity } = await f.login(STAFF);
+    assert.equal(identity.erpUser, STAFF);
+    const result = await f.route("/api/support/my-tasks", request);
+    assert.equal(result.status, 200, result.text);
+    assert.equal(gateCalls, 0);
+    assert.ok(f.events.some(row => row.path === "/api/method/login" && row.method === "POST"));
+    assert.ok(f.events.some(row => row.path === "/api/resource/Task" && row.method === "GET"));
+  }, { assertNativeMutationAdmission: () => { gateCalls++; closedNativeGate(); } });
+});
+
+test("an asynchronous DEV dispatch gate fails closed before any native business write", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const result = await create(f, request, f.payload({ requestId: "dev-gate-async-invalid-001" }));
+    assert.equal(outcome(result).creation.status, "UNCERTAIN");
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+  }, { assertNativeMutationAdmission: async () => undefined });
+});
+
+test("native Timesheet adapter rechecks its trusted dispatch callback after awaited validation", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), scope = { erpSite: SITE, erpUser: STAFF, request: staff.request };
+    const body = nativeOwnershipSheet("UNSENT-NATIVE-GATE", { employee: "EMP-FIXTURE-0" });
+    delete body.name;
+    const hold = nativeGateHold(f, () => true);
+    let open = true, calls = 0;
+    const pending = f.nativeProviders.createTimesheet(scope, body, {
+      assertDispatch: () => { calls++; if (!open) closedNativeGate(); },
+    });
+    await hold.waiting; open = false; hold.release();
+    await assert.rejects(pending, { code: "SUPPORT_DEV_RUNTIME_STOPPING" });
+    assert.equal(calls, 1);
+    assert.equal(f.timesheets.length, 0);
+    assert.equal(f.events.filter(row => row.path === "/api/resource/Timesheet" && row.method === "POST").length, 0);
+    await assert.rejects(f.nativeProviders.createTimesheet(scope, body, { assertDispatch: true }), { status: 503 });
+  }, { nativeTimer: true });
+});
+
+test("native adapter original-ledger own/report history stays single-counted while overlap conservatively covers both timezones", async () => {
+  const legacy = makeLegacyDevPulseFixture({ erpSite: SITE, user: STAFF, company: COMPANY,
+    projectId: PROJECT, taskId: OWN_TASK });
+  try {
+    await withFixture(async f => {
+      removeStaffEmployee(f);
+      f.timesheets.push(structuredClone(legacy.doc));
+      const staff = await f.login(STAFF), client = await f.login(CLIENT);
+      const scope = { erpSite: SITE, erpUser: STAFF, request: staff.request };
+      const mine = await f.route("/api/support/my-tasks", staff.request);
+      assert.equal(mine.status, 200, mine.text);
+      const task = mine.value.catalog.tasks.find(row => row.id === OWN_TASK);
+      assert.equal(task.ownTimeStatus, "verified");
+      assert.ok(Math.abs(task.ownTimeSeconds - 60.012) < 1e-9);
+      const sourceDay = await queryReport(f, staff.request, { taskIds: [OWN_TASK], projectIds: [PROJECT] });
+      assert.equal(sourceDay.status, 200, sourceDay.text);
+      assert.equal(sourceDay.value.totals.seconds, 0);
+      const report = await queryReport(f, staff.request, { from: "2026-12-03", to: "2026-12-03",
+        taskIds: [OWN_TASK], projectIds: [PROJECT] });
+      assert.equal(report.status, 200, report.text);
+      assert.equal(report.value.totals.seconds, 60);
+      assert.equal(report.value.reconciliation.verifiedLegacyDocuments, 1);
+      assert.equal(report.value.reconciliation.legacyChronology.nativeTimeZone, "America/Adak");
+      assert.deepEqual(report.value.reconciliation.legacyChronology.sourceTimeZones, ["Asia/Dubai"]);
+      assert.equal(report.value.reconciliation.legacyChronology.sourceNativeZoneDifferenceDocuments, 1);
+      const sourceWindow = await f.nativeProviders.readOverlaps(scope, { fromMs: legacy.start, toMs: legacy.end });
+      assert.equal(sourceWindow.complete, true);
+      assert.equal(sourceWindow.intervals.length, 1);
+      assert.equal(sourceWindow.intervals[0].chronology, "ORIGINAL_DEVPULSE_UTC");
+      assert.equal(sourceWindow.chronologyReviewRequired, true);
+      const nativeStart = legacy.start + 14 * 3600000, nativeEnd = legacy.end + 14 * 3600000;
+      const nativeWindow = await f.nativeProviders.readOverlaps(scope, { fromMs: nativeStart, toMs: nativeEnd });
+      assert.equal(nativeWindow.intervals.length, 1);
+      assert.equal(nativeWindow.intervals[0].chronology, "CURRENT_NATIVE_TIMEZONE");
+      assert.equal(nativeWindow.chronologyReviewRequired, true);
+      const union = await f.nativeProviders.readOverlaps(scope, { fromMs: legacy.start, toMs: nativeEnd });
+      assert.equal(union.intervals.length, 2);
+      assert.equal(new Set(union.intervals.map(row => row.id)).size, 2);
+      assert.equal((await f.route("/api/support/my-tasks", client.request)).status, 403);
+      const forWriter = await f.nativeProviders.readTimesheet(scope, legacy.id);
+      assert.equal(forWriter.user, "");
+      assert.equal(Object.hasOwn(forWriter, "legacyOwnership"), false);
+      const body = structuredClone(legacy.doc);delete body.name;
+      await assert.rejects(f.nativeProviders.createTimesheet(scope, body), { status: 403 });
+      assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+      assert.equal(f.events.some(row => /\/api\/resource\/Timesheet%20Detail(?:\?|$)/.test(row.path)), false);
+      assert.equal(legacy.db.prepare("SELECT status FROM sessions WHERE id=?").get(legacy.sessionId).status, "completed");
+      assert.equal(f.timesheets.length, 1);
+    }, { nativeTimer: true, legacyTimeProvenanceConfiguration: legacy.configuration });
+  } finally { legacy.close(); }
+});
+
+test("reviewed original ledger cannot hide another unattributed native row or imply assignment history", async () => {
+  const legacy = makeLegacyDevPulseFixture({ erpSite: SITE, user: STAFF, company: COMPANY,
+    projectId: PROJECT, taskId: OWN_TASK });
+  try {
+    await withFixture(async f => {
+      removeStaffEmployee(f);
+      f.timesheets.push(structuredClone(legacy.doc));
+      f.timesheets.push(nativeOwnershipSheet("UNATTRIBUTED-NATIVE-WITHOUT-ORIGINAL-LINK", { user: "" }));
+      const staff = await f.login(STAFF), scope = { erpSite: SITE, erpUser: STAFF, request: staff.request };
+      const report = await queryReport(f, staff.request, { taskIds: [OWN_TASK], projectIds: [PROJECT] });
+      assert.equal(report.status, 503, report.text);
+      await assert.rejects(f.nativeProviders.readOverlaps(scope, {
+        fromMs: Date.UTC(2026,11,2,7), toMs: Date.UTC(2026,11,2,7,10),
+      }), { status: 503, code: "TIME_OWNERSHIP_INCOMPLETE" });
+      assert.equal(f.nativeProviders.historicalAssignmentsAvailable, false);
+      assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+    }, { nativeTimer: true, legacyTimeProvenanceConfiguration: legacy.configuration });
+  } finally { legacy.close(); }
 });
