@@ -548,3 +548,237 @@ test("external removal before the controlled boundary cannot be replaced by obse
   assert.equal(f.state.calls.freeze.length, 0); assert.equal(f.state.calls.add.length, 0);
   assert.equal(f.workflow.events().length, 0);
 });
+
+// Recovery fixtures model a reviewed native operation journal. They do not claim
+// that standard ERPNext ToDo records provide this final-operation interface.
+async function rejectedReassignment(t) {
+  const f = fixture(t);
+  await f.workflow.execute(ADMIN, await f.input({ assignee: OLD }));
+  const input = await f.input({ requestId: "rejected-reassignment-0002", assignee: TARGET,
+    action: "REASSIGN", reason: "Reviewed owner handoff" });
+  f.state.onAdd = async () => { throw new Error("Native operation outcome is unknown to the caller."); };
+  await assert.rejects(f.workflow.execute(ADMIN, input), pending);
+  return { f, input };
+}
+function installFinalOutcome(f, patch = {}) {
+  f.providers.assignmentOutcomesReviewed = true;
+  f.providers.readAssignmentOutcome = async (_ctx, args) => ({
+    verified: true, complete: true, final: true, noFurtherWrites: true,
+    erpSite: SITE, requestId: args.requestId, taskId: args.taskId, actor: args.actor,
+    intentHash: args.intentHash, baselineHash: args.baselineHash,
+    outcome: "REJECTED", sourceId: "NATIVE-OUTCOME-1", revision: "revision-1",
+    operations: args.operations.map(item => ({ ...item, final: true, outcome: "REJECTED",
+      effect: "NONE", sourceId: "NATIVE-OP-" + item.stage })), ...patch,
+  });
+}
+
+test("pending original Admin recovers immutable intent after restart, with dispatched stage and exact native readback", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  f.reopen();
+  const result = await f.workflow.status(ADMIN, TASK);
+  assert.equal(result.pendingCommand.requestId, input.requestId);
+  assert.equal(result.pendingCommand.intent.expectedVersion, input.expectedVersion);
+  assert.equal(result.pendingCommand.intent.reason, input.reason);
+  assert.equal(result.pendingCommand.recovery.actor, ADMIN.erpUser);
+  assert.deepEqual(result.pendingCommand.recovery.dispatchedStages, ["add"]);
+  assert.equal(result.pendingCommand.recovery.canResume, false);
+  assert.equal(result.pendingCommand.recovery.outcomeSourceAvailable, false);
+  assert.equal(result.pendingCommand.recovery.nativeReadbackVerified, true);
+  assert.deepEqual(result.pendingCommand.recovery.nativeAssignments, [{ id: "TODO-1", assignee: OLD }]);
+  assert.equal(result.pendingCommand.recovery.timeBoundary.oldAssignmentRemainsFenced, true);
+  const other = await f.workflow.status({ ...ADMIN, erpUser: "admin2@example.test" }, TASK);
+  assert.equal(other.pendingCommand, undefined);
+  assert.equal(other.recoveryOwner, ADMIN.erpUser);
+  await assert.rejects(f.workflow.commandStatus({ ...ADMIN, erpUser: "admin2@example.test" }, input.requestId), { status: 404 });
+});
+
+test("missing or unreviewed native outcome source keeps the original lock and never infers rejection from unchanged ToDo", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  let journalReads = 0;
+  f.providers.readAssignmentOutcome = async () => { journalReads++; throw new Error("not reviewed"); };
+  await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), error => {
+    assert.equal(error.assignment.recovery.outcomeSourceAvailable, false);
+    assert.equal(error.assignment.recovery.nativeReadbackVerified, true);
+    assert.match(error.assignment.recovery.requiredEvidence.join(" "), /unable to run later/);
+    return pending(error);
+  });
+  assert.equal(journalReads, 0);
+  assert.equal(f.row(input.requestId).state, "PENDING");
+  assert.equal((await f.workflow.status(ADMIN, TASK)).pendingRequestId, input.requestId);
+  assert.equal(f.state.calls.add.length, 2); // Original assignment and one rejected dispatch only.
+  assert.equal(f.state.calls.remove.length, 0);
+});
+
+test("exact final rejected native journal releases only the command lock, retaining immutable cutoff and approval gate", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  const before = f.db.prepare("SELECT * FROM support_assignment_time_boundaries WHERE request_id=?").get(input.requestId);
+  const dispatched = { add: f.row(input.requestId).add_dispatched, remove: f.row(input.requestId).remove_dispatched };
+  installFinalOutcome(f);
+  const result = await f.workflow.commandStatus(ADMIN, input.requestId);
+  assert.equal(result.state, "CANCELLED");
+  assert.equal(result.verified, false);
+  assert.equal(result.outcomeVerified, true);
+  assert.equal(result.nativeOutcome, "REJECTED");
+  assert.equal(result.oldAssignmentRemainsFenced, true);
+  assert.equal(result.frozenIntervalsRetained, true);
+  assert.deepEqual(result.nativeAssignments, [{ id: "TODO-1", assignee: OLD }]);
+  assert.equal(f.row(input.requestId).state, "CONFLICT");
+  assert.equal(f.row(input.requestId).add_dispatched, dispatched.add);
+  assert.equal(f.row(input.requestId).remove_dispatched, dispatched.remove);
+  assert.equal((await f.workflow.status(ADMIN, TASK)).pendingRequestId, null);
+  assert.equal(f.workflow.isTaskPending(TASK), true);
+  assert.equal(f.ticket().approval_state, "PENDING_REVIEW");
+  assert.equal(f.workflow.events().length, 1);
+  assert.deepEqual(f.db.prepare("SELECT * FROM support_assignment_time_boundaries WHERE request_id=?").get(input.requestId), before);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 1);
+  assert.throws(() => f.db.prepare("DELETE FROM support_assignment_recoveries").run(), /retained/);
+  assert.throws(() => f.db.prepare("UPDATE support_assignment_recoveries SET source_revision='changed'").run(), /immutable/);
+  f.reopen();
+  const replay = await f.workflow.execute(ADMIN, input);
+  assert.deepEqual(replay, result);
+  assert.equal(f.state.calls.add.length, 2);
+  assert.equal(f.state.calls.remove.length, 0);
+});
+
+test("verified cancelled request permits a fresh explicit handoff without changing prior intent, flags or outcome", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f, { outcome: "CANCELLED" });
+  await f.workflow.commandStatus(ADMIN, input.requestId);
+  const original = { ...f.row(input.requestId) };
+  f.state.onAdd = null;
+  const fresh = await f.input({ requestId: "fresh-reassignment-0003", action: "REASSIGN", reason: "New reviewed native handoff" });
+  const result = await f.workflow.execute(ADMIN, fresh);
+  assert.equal(result.verified, true);
+  assert.notEqual(result.nativeToDoId, "TODO-1");
+  assert.equal(f.workflow.events().length, 2);
+  const oldReplay = await f.workflow.commandStatus(ADMIN, input.requestId);
+  assert.equal(oldReplay.state, "CANCELLED");
+  assert.equal(oldReplay.verified, false);
+  assert.deepEqual({ ...f.row(input.requestId) }, original);
+  assert.equal((await f.workflow.status(ADMIN, TASK)).state, "VERIFIED");
+});
+
+test("incomplete, foreign, nonfinal, effectful or mismatched native outcome cannot unlock a rejected command", async t => {
+  for (const patch of [
+    { complete: false }, { final: false }, { noFurtherWrites: false }, { erpSite: "https://other.fixture.test" },
+    { requestId: "unrelated-request-0000" }, { taskId: "TASK-OTHER" }, { actor: "admin2@example.test" },
+    { intentHash: "f".repeat(64) }, { baselineHash: "f".repeat(64) }, { outcome: "UNKNOWN" },
+    { sourceId: "" }, { revision: "" }, { operations: [] },
+    { operations: [{ stage: "add", idempotencyKey: "wrong", final: true, outcome: "REJECTED", effect: "NONE", sourceId: "OP-1" }] },
+  ]) {
+    const { f, input } = await rejectedReassignment(t);
+    installFinalOutcome(f, patch);
+    await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), error =>
+      pending(error) && error.assignment.errorCode === "NATIVE_OUTCOME_UNVERIFIED");
+    assert.equal((await f.workflow.status(ADMIN, TASK)).pendingRequestId, input.requestId);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
+    assert.equal(f.workflow.events().length, 1);
+  }
+});
+
+test("changed native journal revision between reads keeps recovery pending", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  const read = f.providers.readAssignmentOutcome;
+  let n = 0;
+  f.providers.readAssignmentOutcome = async (...args) => ({ ...await read(...args), revision: "revision-" + (++n) });
+  await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), pending);
+  assert.equal(f.row(input.requestId).error_code, "NATIVE_OUTCOME_UNVERIFIED");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
+});
+
+test("native assignment changing during outcome read cannot be cancelled or blindly restored", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  const read = f.providers.readAssignmentOutcome;
+  f.providers.readAssignmentOutcome = async (...args) => {
+    const proof = await read(...args);
+    f.state.rows = [native("TODO-EXTERNAL-OLD", OLD)];
+    return proof;
+  };
+  await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), pending);
+  assert.equal(f.row(input.requestId).state, "PENDING");
+  assert.deepEqual(f.state.rows.map(row => row.name), ["TODO-EXTERNAL-OLD"]);
+  assert.equal(f.state.calls.remove.length, 0);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
+});
+
+test("Admin authority is rechecked after native outcome read and before releasing the command lock", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  f.state.onAuthorize = async (_ctx, args) => {
+    if (args.stage === "native-outcome-commit") throw denied();
+  };
+  await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), { status: 403 });
+  assert.equal(f.row(input.requestId).state, "PENDING");
+  assert.equal(f.row(input.requestId).lease_token, null);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
+});
+
+test("concurrent outcome reconciliation shares the original task lock and creates one immutable recovery", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  const entered = deferred(), release = deferred(), read = f.providers.readAssignmentOutcome;
+  let count = 0;
+  f.providers.readAssignmentOutcome = async (...args) => {
+    if (++count === 1) { entered.resolve(); await release.promise; }
+    return read(...args);
+  };
+  const other = f.make(f.open());
+  const first = f.workflow.commandStatus(ADMIN, input.requestId);
+  await entered.promise;
+  await assert.rejects(other.commandStatus(ADMIN, input.requestId), pending);
+  release.resolve();
+  assert.equal((await first).state, "CANCELLED");
+  assert.equal((await other.commandStatus(ADMIN, input.requestId)).outcomeVerified, true);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 1);
+  assert.equal(f.state.calls.add.length, 2);
+});
+
+test("partially successful reassignment stays pending until exact forward native outcome, not cancellation", async t => {
+  const f = fixture(t);
+  await f.workflow.execute(ADMIN, await f.input({ assignee: OLD }));
+  const input = await f.input({ requestId: "partial-reassignment-0002", action: "REASSIGN", reason: "Owner handoff" });
+  f.state.onRemove = async () => { throw new Error("Native removal response lost."); };
+  await assert.rejects(f.workflow.execute(ADMIN, input), pending);
+  installFinalOutcome(f);
+  let reads = 0;
+  const read = f.providers.readAssignmentOutcome;
+  f.providers.readAssignmentOutcome = async (...args) => { reads++; return read(...args); };
+  await assert.rejects(f.workflow.commandStatus(ADMIN, input.requestId), pending);
+  assert.equal(reads, 0); // Two owners differ from the exact original native baseline.
+  assert.equal(f.state.rows.length, 2);
+  assert.equal(f.state.calls.remove.length, 1);
+  f.state.rows = f.state.rows.filter(row => row.allocated_to === TARGET); // Synthetic authorized native forward completion.
+  const result = await f.workflow.commandStatus(ADMIN, input.requestId);
+  assert.equal(result.verified, true);
+  assert.equal(f.workflow.events().length, 2);
+  assert.equal(f.state.calls.add.length, 2);
+  assert.equal(f.state.calls.remove.length, 1);
+});
+
+test("a now-ineligible target cannot block verified no-effect recovery by the current original Admin", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  f.state.eligible = false;
+  const result = await f.workflow.commandStatus(ADMIN, input.requestId);
+  assert.equal(result.state, "CANCELLED");
+  assert.equal(result.verified, false);
+  assert.equal(f.state.calls.add.length, 2);
+  assert.equal(f.workflow.events().length, 1);
+  assert.equal(f.ticket().approval_state, "PENDING_REVIEW");
+});
+
+test("native outcome lookup cannot swap the original Admin identity before committing recovery", async t => {
+  const { f, input } = await rejectedReassignment(t);
+  installFinalOutcome(f);
+  const ctx = { ...ADMIN }, read = f.providers.readAssignmentOutcome;
+  f.providers.readAssignmentOutcome = async (...args) => {
+    const proof = await read(...args);
+    ctx.erpUser = "admin2@example.test";
+    return proof;
+  };
+  await assert.rejects(f.workflow.commandStatus(ctx, input.requestId), { status: 403 });
+  assert.equal(f.row(input.requestId).state, "PENDING");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
+});

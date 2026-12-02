@@ -89,4 +89,62 @@ Reviewed at Azure10750/commit5544a51554a7e3e9613f76b2cf729d1efb28ae49. If curren
 
 The supported forward path is reviewed native reconciliation of the original desired assignment, followed by the original Admin's read-only command status/readback. Only exact verified native state completes the command. If ownership must subsequently return, use a fresh explicit reassignment that creates a genuinely new eligible native ToDo.
 
-There is currently no cancellation/restore-original-owner operation for a dispatched pending request. Resetting dispatch flags, deleting fences, merely restoring permissions, or inferring that a timed-out write never occurred is not supported. A safe automated alternative needs an authoritative native operation/outcome contract; that deployed adapter/schema is not yet verified. Keep this operational acceptance gap open. No actual native recovery was executed by the synthetic tests.
+A dispatched request cannot be blindly restored or retried. Resetting dispatch flags, deleting fences, merely restoring permissions, or inferring that a timed-out write never occurred is not supported. The candidate recovery extension below provides safe read-only reconciliation and a deliberately gated final-outcome interface. The deployed native operation journal remains unverified; automated cancellation is unavailable until its adapter and actual evidence are reviewed. No actual native recovery is established by synthetic tests.
+
+
+## Admin recovery candidate — restart, rejected dispatch and exact native outcomes
+
+The existing task-assignment GET now returns `pendingCommand` only to the original currently authorized Admin. It contains the original immutable request ID, desired target, action, reason, channel, version, dispatch stages, exact original ToDo identities, latest complete native readback and retained time-boundary state. Another Admin receives the recovery owner's canonical User, without the other actor's command payload. An Admin can reload the page, choose the same ERP Task and recover the original pending command without creating another request.
+
+The existing **Check native result** control invokes `commandStatus` and never dispatches native add/remove calls. It retains fresh pending readback, displays the original/current ToDo IDs and identifies the exact required operator evidence. **Resume same command** is offered only before a durable dispatch and only for a Portal-origin request. Messaging-origin commands keep their original channel and cannot be resubmitted as Portal requests. A dispatched or uncertain command remains pending when no reviewed operation journal exists; the screen explicitly explains this limitation.
+
+The supported forward resolution is unchanged: the original desired assignment must be the complete exact native open-ToDo result, the timer cutoff must remain verified, and the current Admin and target must pass fresh checks before approval and one AssignmentVerified event. A partially successful reassignment with both original and new owners remains pending. An authorized native operator may complete the original desired operation; the portal's next readback can then verify it. The portal does not silently remove or restore native assignments during recovery.
+
+### Optional final no-effect outcome provider
+
+Enable only when `providers.assignmentOutcomesReviewed === true` and `providers.readAssignmentOutcome` is the reviewed authoritative native journal adapter. Standard ToDo state, a method response, an HTTP error, a browser claim, or local audit flags cannot supply this proof. No installed ERP journal is assumed by the candidate.
+
+The read-only provider receives original `erpSite`, `actor`, `requestId`, `taskId`, target/action/channel/reason, immutable `intentHash`, `baselineHash`, and every dispatched `operations:[{stage,idempotencyKey}]`. Each idempotency key is the exact original `assignment:<erpSite>:<requestId>:<stage>`.
+
+Required response:
+
+```js
+{
+  verified: true, complete: true, final: true, noFurtherWrites: true,
+  erpSite, requestId, taskId, actor, intentHash, baselineHash,
+  outcome: "REJECTED" /* or "CANCELLED" */,
+  sourceId, revision,
+  operations: [{
+    stage: "add" /* or "remove" */, idempotencyKey,
+    final: true, outcome: "REJECTED" /* or "CANCELLED" */,
+    effect: "NONE", sourceId
+  }]
+}
+```
+
+The provider must prove every dispatched operation is terminal, had no effect, cannot execute or retry later, and is correlated with the original intent. There can be no missing, duplicate, unrelated, successful, uncertain or still-running operation. Two identical complete journal reads and two exact original native-assignment readbacks are required. Fresh original Admin authority and the same task lease are checked before the local atomic commit. A now-disabled target does not prevent reading its rejected operation; assignment success still requires current eligible-target proof.
+
+Only after those checks, the local command becomes terminal `CONFLICT` with `NATIVE_REJECTED` or `NATIVE_CANCELLED` and one immutable `support_assignment_recoveries` receipt. The public result is `state:"CANCELLED", verified:false, outcomeVerified:true`; this explicitly is not assignment success. The task lock is released but its state remains LOST/Pending Review, and no AssignmentVerified event or notification is emitted. Existing immutable request, dispatch flags, native receipts, cutoff, captured time, timer fences and original assignee history remain intact. Recovery receipts cannot be updated or deleted. Replay reads current native state without creating another receipt or modifying a later command.
+
+This operation does not restore the prior owner or resume the frozen interval. The Admin must read current native assignment and issue a fresh reviewed command. The old ToDo remains ineligible for new timer intervals; a genuinely new eligible native ToDo is required. Old captured time can still be stopped/saved using its existing immutable boundary evidence. A successful add followed by rejected removal cannot be cancelled using this no-effect path; its original forward outcome requires native operator reconciliation.
+
+### Candidate verification and remaining native acceptance
+
+Prepared Azure cases cover restart recovery, original-actor binding, absent/unreviewed journal, complete final rejected/cancelled proof, immutable recovery receipts and cutoff, safe fresh handoff, malformed/foreign/nonfinal/mismatched evidence, changing revision/native readback, revoked Admin, concurrency, target deactivation and partial-success forward recovery. UI cases cover reload restoration, owner identification, no resubmission after dispatch, retained readback, exact cancellation receipts, missing proof and channel preservation. Run results belong to the integration owner's Azure evidence; these source changes alone are not a test pass or native acceptance.
+
+Remaining required native input: an authorized final operation journal with original command correlation and terminal no-future-effect semantics. If unavailable, keep automated cancellation disabled and use the visible reviewed forward-resolution path. Production/message approval gates and Client screens remain unchanged.
+
+## Manual-time historical assignment adapter contract
+
+The current multi-time kernel accepts `historicalAssignment:{verified:true,complete:true,taskId,erpUser,intervals:[{sourceId,fromMs,toMs}]}` only when one authoritative interval covers the entire requested manual `fromMs..toMs`. `toMs:null` is valid only when the source proves that assignment remained active through the requested interval end. The ERP adapter must additionally validate exact `erpSite`, current task/project/company/user/Employee scope, requested bounds, authoritative timezone conversion, complete pagination and source provenance before supplying that proof.
+
+Native minimum source fields are immutable ToDo identity, exact Task reference, exact allocated-to User, authoritative activation time, ordered close/cancel/reopen/allocation changes, an auditable source ID/revision for each lifecycle transition, and a completeness boundary covering the requested interval. Creation time plus the current Open ToDo is insufficient: historical closure, reassignment, reopening, deletion or gaps may be invisible. A partial Version page or `modified` timestamp cannot establish continuous ownership. Missing lifecycle history leaves the immutable manual request PENDING_VALIDATION and sends no ERP time entry. No adapter should infer historical eligibility from today's assignment.
+
+
+### Read-only native history findings — 2026-12-02 11:24 UTC
+
+The authorized `erp.abit.ai` metadata GET confirms current ToDo `track_changes=1` with Open/Closed/Cancelled statuses, User allocation and Task references. Task `track_changes=0`. All 16 W01–W16 task IDs were verified under PROJ-0189. Complete scoped resource pages contained 17 ToDos (all Open), zero ToDo Version rows and zero Task Version rows. No business row content or credentials were included in the sanitized evidence.
+
+These findings establish current metadata and list coverage. They do not establish assignment activation/closure/reopening continuity, historical tracking/retention guarantees, deleted ToDo identities, or terminal operation correlation. Keep manual history and native cancellation adapters unreviewed. Required input is an authoritative complete lifecycle source with original identities, transitions, UTC conversion and coverage bounds; final no-effect operation proof additionally needs original request/intent correlation and a guarantee no in-flight or future operation can alter it.
+
+Protected source evidence: `/srv/abit-dev-linux/tmp/support-portal-native-dev-20261202/assignment-history-metadata.json` and `assignment-history-coverage.json`. These are read-only native inspection results, not successful manual-time or cancellation acceptance.

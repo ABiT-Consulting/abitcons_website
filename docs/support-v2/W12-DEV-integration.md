@@ -70,7 +70,7 @@ Both exports consume the same complete authorized report object and retain its r
 
 CSV is UTF-8 and quotes every text value; leading spreadsheet formula characters are escaped. PDF uses the unchanged existing pdf-lib bundle, paginates the rows, shows all four recording states and includes the exact authorized report JSON as an attachment. Its metadata contains the exact totals, filters and exceptions.
 
-The current standard PDF font cannot encode every extended-character label. Such a report returns PDF_EXPORT_UNAVAILABLE with a clear reason; UTF-8 CSV remains available. An approved embedded font and visual artifact/device evidence are still required before universal PDF-language acceptance. Silent transliteration or a misleading empty export is not used.
+The Unicode PDF candidate uses pinned Noto Sans/Noto Naskh Arabic, fontkit shaping and bidi layout with logical ActualText, grapheme wrapping and exact snapshot attachment. See W12-Unicode-PDF.md and its Azure fixture evidence. Unsupported font coverage and hidden direction controls remain explicit PDF_EXPORT_UNAVAILABLE outcomes; UTF-8 CSV remains available. Azure visual review and installed multilingual parity/device evidence remain required; source presence is not acceptance.
 
 ## Voice/text command boundary
 

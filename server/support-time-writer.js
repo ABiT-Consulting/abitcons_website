@@ -1,3 +1,4 @@
+import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -101,7 +102,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     timesheet: value.state === "VERIFIED" ? value.timesheet : null, seconds: value.seconds });
   const assertOwnership = async raw => {
     const scope = scopeOf(raw), fence = await providers.assertWriter(scope);
-    if (fence?.verified !== true || fence.exclusive !== true || fence.previousWriterFenced !== true ||
+    if (!verifiedSupportWriterOwnership(fence) ||
         fence.erpSite !== erpSite || !valid(fence.ledgerId) || !valid(fence.writerId)) {
       fail(503, "The sole native time writer has not been verified.");
     }

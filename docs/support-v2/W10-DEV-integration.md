@@ -6,7 +6,7 @@ Package: W10 / TASK-2026-06507. Relevant acceptance: T21, T22. This is a DEV imp
 
 The existing DevPulse timer state machine is reused from the unchanged sources in `server/vendor/devpulse/`. `PROVENANCE.json` records their exact source paths and SHA-256 hashes. Original files, the active DevPulse process, and its live ledger are unchanged.
 
-The adapter accepts an already selected `TimeSessionStore`; it does not open a database or create a timer service. Its request, attribution, SaveIntent and audit tables live in that same store. Native ERP Timesheets remain the business ledger. Its configuration must explicitly prove an exclusive writer, ledger/site identity, and fencing of the previous writer. Running the adapter against the live DevPulse database concurrently with the existing service is forbidden. Any actual writer handoff requires W14 reconciliation and rollback evidence.
+The adapter accepts an already selected `TimeSessionStore`; it does not open a database or create a timer service. Its request, attribution, SaveIntent and audit tables live in that same store. Native ERP Timesheets remain the business ledger. Its configuration must explicitly prove an exclusive writer and ledger/site identity. Existing-ledger handoff additionally requires independently verified fencing of the previous writer. The explicit isolated DEV mode below creates its own new private ledger and never claims that a live previous writer was fenced. Running the adapter against the live DevPulse database concurrently with the existing service is forbidden. Any actual writer handoff requires W14 reconciliation and rollback evidence.
 
 Read-only discovery on 2026-12-02 found the active DevPulse `server.mjs` configured for fixed `https://erp.abit.ai`, with the existing authorized configuration reference `/srv/abit-dev-linux/.config/erpnext/erp.abit.ai.env`. The default listener is localhost:8887 and the default state path is `runtime/timelog.sqlite`. The existing runtime directory also contains a stage database; that filename does not establish an isolated native ERP target. No separate native DEV configuration or installed exclusive writer manifest was established by this inspection.
 
@@ -41,7 +41,7 @@ createSupportDevPulseTimer({
 
 Methods: `start(scope)`, `pause(scope,id)`, `resume(scope,id)`, `stop(scope,id)`, `reconcile(scope,id)`, `status(scope)`, `listActivities(scope)`. Scope includes server-established `erpSite` and `erpUser`; an original request reference may be carried ephemerally for fresh authentication. Start additionally uses requestId/idempotencyKey, taskId, projectId, applicationId, activity and description.
 
-`assertWriter` must return a freshly checked exact site/ledger/writer proof with `verified`, `exclusive` and `previousWriterFenced` all true. No browser input may satisfy this contract.
+`assertWriter` must return a freshly checked exact site/ledger/writer proof. Existing-ledger handoff requires `verified`, `exclusive` and `previousWriterFenced` all true. Explicit isolated DEV initialization instead returns a process-local proof backed by the currently held SQLite ownership lock, with `previousWriterFenced:false`. Its object must have been minted by `support-dev-ledger-ownership.js`; serializing or constructing a similar JSON object fails both writer guards. No browser input may satisfy either contract.
 
 `validate` must recheck the current staff identity for every action. For start/resume it returns an exact native Task, approved state, current open ToDo, actual ERP Company, application snapshot and exact Employee/user/company. Stopping/pausing a historical owned session must not require reacquiring a revoked assignment, but the current account and original ledger ownership must still be verified.
 
@@ -71,7 +71,7 @@ Focused Azure-only candidates are in `tests/support-devpulse-timer.test.mjs` and
 
 1. Confirm the actual Support DEV backend and native DEV record scope. A fixed production system-of-record hostname alone does not establish authorization to use arbitrary live tasks for synthetic timer writes.
 2. Provide the designated DEV user/Employee and project/company mapping. Root's read-only ERP checkpoint found no exact Employee for Ruman; that must be resolved in the authorized DEV scope before his timer can start.
-3. Establish the single authoritative writer and ledger identity, including old-writer fencing and reconciliation. No live DevPulse mutation or extra writer was activated by this package.
+3. Activate and verify the isolated DEV writer against a reviewed native DEV scope using the new first-initialization path below. This needs no live writer handoff. The separate live DevPulse cutover still requires W14/W16 old-writer fencing, reconciliation and rollback acceptance; that path is unchanged.
 4. Root's read-only native settings evidence identifies America/Adak and global float precision 3 at erp.abit.ai, not Asia/Dubai. The adapter now requires a reviewed, configuration-pinned native timezone/precision/revision proof and freezes it with every session and SaveIntent. Native payload hours retain exact seconds/3600; native readback accepts the exact value or the precisely reviewed rounding, while exact UTC interval markers and native from/to fields prove integer elapsed seconds. A settings change blocks dispatch and preserves the frozen intent. Intervals spanning an offset transition remain frozen PENDING for reviewed interval mapping; no misleading native duration is posted. Installed field-level overrides and the real native workflow still require acceptance.
 5. Application snapshot and canonical user/seconds attribution currently use an exact immutable description marker. No installed native custom application/seconds fields have been verified. Such a mapping must be reviewed if required by the deployed schema.
 6. Execute the real DEV assigned Task → Start → pause/resume → Stop → native Draft/non-billable full readback, lost-response reconciliation and two-device cases. Synthetic transport tests do not satisfy these acceptance steps.
@@ -94,3 +94,75 @@ The single native writer is centralized in `server/support-time-writer.js`. `nat
 The binding migration adds explicit SINGLE or INDEPENDENT mode and preserves old Single request hashes and state. Independent mode reuses the same DevPulse clocks, permits at most eight distinct tasks, and cannot mix with Single, Shared or unmigrated legacy sessions. Any native overlap rejection preserves measured seconds for review. W11 owns the shared/manual interfaces and acceptance.
 
 The first baseline Azure run 10740 executed this package's then-current single-timer/own-time tests successfully, according to root's native run inspection; that build had separate UI fixture failures. The shared writer, native timezone/precision correction and additional independent cases require a new exact-commit Azure run; no result for those changes is claimed here.
+
+## First-time isolated DEV initialization — implementation candidate
+
+The user authorized an isolated DEV ledger/database independently of production cutover on 2026-12-02. `server/support-dev-ledger-ownership.js` implements this missing bootstrap while reusing the unchanged vendored DevPulse store/state machine and existing common native time writer. Writing this module does not activate a service, create a runtime database or establish native ERP acceptance.
+
+### Reviewed configuration and runtime binding
+
+The existing private `SUPPORT_DEVPULSE_CONFIG_FILE` supports an explicit additional mode:
+
+```js
+{
+  version: 1,
+  environment: "DEV",
+  ownershipMode: "ISOLATED_DEV",
+  erpSite: "<exact verified ERP site>",
+  ledgerId: "<unique isolated DEV ledger ID>",
+  writerId: "<designated Support writer ID>",
+  ledgerPath: "<owned storageRoot>/timelog.sqlite",
+  approvedDevProjectIds: ["<verified permitted native DEV Project>"],
+  approvedDevUserIds: ["<verified canonical native User>"],
+  approvedDevCompanyIds: ["<verified native Company>"],
+  nativeTimeSchema: { timeZone: "<verified timezone>", hoursPrecision: 3, revision: "<review reference>" },
+  isolatedDev: {
+    version: 1, reviewed: true,
+    reviewId: "<existing authorization and scope evidence reference>",
+    reviewedBy: "<actual reviewer/operator identity>",
+    expiresAt: "<review expiry timestamp>",
+    storageRoot: "<exact existing owned mode-0700 local directory>",
+    applicationId: "<registered DEV application identity>",
+    runtimeId: "<verified DEV runtime/service identity>",
+    sourceRevision: "<exact 40-character artifact source commit>",
+    createIfMissing: true
+  }
+}
+```
+
+Place this owner-only regular configuration outside `storageRoot`; no credential belongs in it. Placeholder values are documentation, not an authorization receipt. The application must supply trusted, artifact-verified identity to the existing factory:
+
+```js
+configuredDevPulseFactory(configFile, {
+  runtimeIdentity: { environment: "DEV", applicationId, runtimeId, sourceRevision }
+});
+```
+
+The runtime identity must exactly match the private reviewed configuration. The native site, projects, users, companies, ledger/writer IDs, application/runtime IDs and native time schema are immutable ledger scope. The initial source revision is preserved in provenance; each subsequently reviewed source revision gets an append-only start record. A source upgrade therefore retains the original creation evidence while requiring a new matching private configuration and deployed identity. Scope changes fail closed and require an explicitly reviewed migration or a different new isolated ledger.
+
+The returned timer exposes a sanitized `configurationIdentity` for server evidence and an idempotent `close()`. Shutdown must drain requests and call `close()`; it closes the DevPulse store before releasing ownership. Failed initialization returns `available:false` with a sanitized `configurationFailureCode`, without simulated timer success.
+
+### Real exclusive ownership and preservation
+
+- `storageRoot` must already exist, be canonical, owned by the runtime UID, mode 0700, and on supported local Linux storage. Network storage, symlinked paths, unrelated files, public files and unreviewed existing ledgers are rejected. The module creates no directory or service.
+- A private `.support-dev-owner.sqlite` contains immutable provenance. Its dedicated connection holds an actual `BEGIN EXCLUSIVE` transaction for the writer lifetime. SQLite EXCLUSIVE locking mode retains the operating-system lock across the initial durable provenance commit. A competing process receives `ISOLATED_DEV_WRITER_BUSY`; no PID file or fictional service fence satisfies ownership.
+- Only a missing ledger may be initialized. Its provenance is written to a private staging database, synced and published using a non-overwriting hard link. A pre-existing arbitrary database is never migrated or adopted by the isolated branch.
+- Reattachment requires matching owner/ledger provenance, exact scope, private path and inode identity. The original DevPulse `TimeSessionStore` then performs its ordinary schema initialization against this isolated database. Each timer/native writer action rechecks the current private configuration, review expiry, path identity, immutable provenance and held ownership transaction.
+- The native adapter continues to require exact current User, Employee/company, approved Task and native assignment. Fresh initialization grants none of those business permissions. Dispatch additionally checks the reviewed Company and every native Project, and all writer actors must be in the reviewed User list.
+- Existing-ledger mode still checks the original reviewed handoff receipt, stopped previous PID and actual supervisor state. No live process, service, ledger, Hafilat application, production configuration or approval gate is changed by the new mode.
+
+SQLite's documented locking semantics are the basis of the ownership connection: [PRAGMA locking_mode](https://www.sqlite.org/pragma.html#pragma_locking_mode). The vendored DevPulse ledger remains the only local timer state ledger; the ownership database holds only identity metadata and its lock, never time records.
+
+### Restart, interruption and cleanup
+
+Normal restart and process death release the actual OS lock. The next owner must acquire that lock and verify existing immutable provenance before opening the timer store. This preserves active sessions, original elapsed state and dispatched native SaveIntents; it never automatically repeats an uncertain native POST.
+
+A matching fully written staging file can be published after interruption. A partially completed two-link publish is recovered only when both paths are the exact same inode with matching provenance. Empty, corrupt or ambiguous initialization artifacts are retained and initialization fails closed. The hosting owner must inspect the named private directory and preserve/quarantine the exact unproven initialization artifact after confirming no active ownership; an existing ledger or its owner marker must never be replaced to force startup. An ownership-busy result requires the actual competing DEV process to close normally, not a fabricated stopped-service receipt.
+
+The temporary DEV cleanup checkpoint is after native acceptance evidence and any unresolved SaveIntent reconciliation are preserved. Drain the dedicated DEV application, close its timer owner and retain the isolated database and provenance for the agreed evidence period. No automatic ledger deletion, live DevPulse service stop, or production cutover is part of cleanup.
+
+### New validation scope
+
+`tests/support-dev-ledger-ownership.test.mjs` adds focused synthetic cases for first initialization, real in-process and child-process exclusion, actual child `SIGKILL`/restart, session preservation, clean close, forged/serialized proofs, exact native record scope, source mismatch, review expiry/revocation, private files/symlink rejection, unknown database preservation, recoverable staging/publication interruption and unproven artifact preservation. The factory case connects the same DevPulse timer and common writer without reading a handoff receipt or checking/stopping any live service. Existing handoff tests remain in `tests/support-runtime-config.test.mjs`.
+
+All execution must occur in Azure validation. No local test pass, active runtime or native ERP acceptance is claimed by this source checkpoint. Native assigned Task → Start → Stop → exactly one Draft/non-billable Timesheet with exact readback, shared-time workflow and Client regression remain acceptance work after verified native scope and runtime activation.

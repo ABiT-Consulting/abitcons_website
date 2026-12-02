@@ -143,3 +143,15 @@ test("W16 modified or private files cannot use the legacy public asset exception
   const g=fixture(t);g.source("dist/wp-content/uploads/private/key.png","PRIVATE");
   assert.throws(()=>g.run(),/private|unapproved/);assert.equal(existsSync(g.output),false);
 });
+
+
+test("W16 includes reviewed bundled PDF fonts only under the dedicated vendor directory", t => {
+  const f=fixture(t);
+  f.source("server/vendor/support-pdf/NotoSans-Regular.ttf", "SYNTHETIC_FONT_BYTES");
+  f.commit(); f.evidence(); f.run();
+  assert.equal(readFileSync(join(f.output,"server/vendor/support-pdf/NotoSans-Regular.ttf"),"utf8"),"SYNTHETIC_FONT_BYTES");
+  assert.equal(verifySupportCandidate(f.output).verified,true);
+  const g=fixture(t);
+  g.source("server/unreviewed.ttf","OTHER_FONT_BYTES"); g.commit(); g.evidence();
+  assert.throws(()=>g.run(),/unapproved or private/);
+});

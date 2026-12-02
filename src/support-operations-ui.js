@@ -62,19 +62,58 @@ export function createSupportOperationsController({ request, onChange = () => {}
         !Array.isArray(result.tasks) || !Array.isArray(result.assignees)) fail("The assignment workspace could not be verified.");
     state.options = result; emit(); return result;
   });
+  const assignmentTerminal = value => ["VERIFIED", "CANCELLED"].includes(value?.state);
+  const retainAssignmentReceipt = receipt => {
+    const pending = state.assignmentCommand;
+    if (receipt && pending && receipt.requestId === pending.payload.requestId && receipt.taskId === pending.taskId &&
+        (receipt.assignee === undefined || receipt.assignee === pending.payload.assignee)) {
+      pending.receipt = copy(receipt);
+    }
+  };
+  const recoverAssignmentCommand = result => {
+    const receipt = result.pendingCommand;
+    if (!receipt) return;
+    if (receipt.requestId !== result.pendingRequestId || receipt.taskId !== result.taskId || receipt.state !== "PENDING" ||
+        receipt.verified !== false || !receipt.assignee || receipt.recovery?.actor !== identity.erpUser ||
+        !["ASSIGN", "REASSIGN"].includes(receipt.intent?.action) ||
+        !/^[a-f0-9]{64}$/.test(receipt.intent.expectedVersion) ||
+        !["PORTAL", "WHATSAPP", "EMAIL"].includes(receipt.intent.channel) || typeof receipt.intent.reason !== "string") {
+      fail("The original pending assignment could not be verified for this Admin.");
+    }
+    state.assignmentCommand = { taskId: result.taskId, state: "PENDING", receipt: copy(receipt),
+      payload: { requestId: receipt.requestId, assignee: receipt.assignee, action: receipt.intent.action,
+        expectedVersion: receipt.intent.expectedVersion, reason: receipt.intent.reason } };
+  };
   const selectTask = taskId => operation(true, async stamp => {
     const id = String(taskId || "").trim();
     if (!id) fail("Choose or enter an ERP Task ID.");
     if (state.assignmentCommand && state.assignmentCommand.taskId !== id &&
-        state.assignmentCommand.state !== "VERIFIED") fail("Reconcile the existing assignment before selecting another task.");
+        !assignmentTerminal(state.assignmentCommand)) fail("Reconcile the existing assignment before selecting another task.");
     const result = await request("/api/support/tasks/" + encodeURIComponent(id) + "/assignment");
     if (!current(stamp)) return;
     if (result.taskId !== id || !/^[a-f0-9]{64}$/.test(result.version)) fail("A current native assignment version is required.");
     state.taskId = id; state.assignment = result; state.notice = "";
-    if (state.assignmentCommand?.state === "VERIFIED") state.assignmentCommand = null;
+    if (assignmentTerminal(state.assignmentCommand)) state.assignmentCommand = null;
+    recoverAssignmentCommand(result);
     emit(); return result;
   });
   const acceptAssignment = result => {
+    if (result?.state === "CANCELLED") {
+      const pending = state.assignmentCommand;
+      if (result.verified !== false || result.outcomeVerified !== true ||
+          result.requestId !== pending?.payload.requestId || result.taskId !== pending?.taskId ||
+          result.assignee !== pending?.payload.assignee || !["REJECTED", "CANCELLED"].includes(result.nativeOutcome) ||
+          !result.outcomeEvidence?.sourceId || !result.outcomeEvidence.revision ||
+          !/^[a-f0-9]{64}$/.test(result.version) || result.frozenIntervalsRetained !== true) {
+        fail("The native cancellation outcome could not be verified.");
+      }
+      pending.state = "CANCELLED"; pending.receipt = copy(result);
+      state.assignment = null;
+      state.notice = "Original native request " + result.nativeOutcome.toLowerCase() + " with verified no-effect evidence. " +
+        "No assignment success was recorded. Read the current assignment before a fresh command; retained time and old assignment fences remain.";
+      emit(); return result;
+    }
+    retainAssignmentReceipt(result);
     if (result?.verified !== true || result.state !== "VERIFIED" || !result.nativeToDoId || !result.eventId ||
         result.requestId !== state.assignmentCommand?.payload.requestId || !/^[a-f0-9]{64}$/.test(result.version) ||
         result.taskId !== state.assignmentCommand?.taskId || result.assignee !== state.assignmentCommand?.payload.assignee) {
@@ -82,13 +121,15 @@ export function createSupportOperationsController({ request, onChange = () => {}
     }
     state.assignmentCommand.state = "VERIFIED";
     state.assignment = { ...state.assignment, ...result, approved: true,
+      pendingRequestId: null, pendingCommand: undefined, recoveryOwner: undefined,
       nativeAssignments: [{ id: result.nativeToDoId, assignee: result.assignee }] };
     state.notice = "Assignment verified in ERP. Task: " + result.taskId + " · Assignee: " + result.assignee;
     onVerified({ kind: "assignment", result }); emit(); return result;
   };
   const assign = values => operation(true, async stamp => {
     if (state.options?.writesAvailable !== true || !state.assignment) fail("Verified native assignment is not available.");
-    if (state.assignmentCommand && state.assignmentCommand.state !== "VERIFIED") fail("Check the pending assignment before sending another command.");
+    if (state.assignmentCommand && !assignmentTerminal(state.assignmentCommand)) fail("Check the pending assignment before sending another command.");
+    if (state.assignment.pendingRequestId) fail("The existing request must be reconciled by its original Admin before another command.");
     const assignee = String(values.assignee || "");
     if (!state.options.assignees.some(row => row.erpUser === assignee)) fail("Choose an eligible current Assignee.");
     const action = values.action === "REASSIGN" ? "REASSIGN" : "ASSIGN", reason = String(values.reason || "").trim();
@@ -102,7 +143,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       return acceptAssignment(result);
     } catch (error) {
       if (!current(stamp)) return;
-      if (error.assignment?.requestId === payload.requestId) state.assignmentCommand.receipt = error.assignment;
+      retainAssignmentReceipt(error.assignment);
       if (error.status >= 400 && error.status < 500 && !error.assignment) {
         state.assignmentCommand = null;
         state.assignment = null; // A stale version must be re-read, never resubmitted.
@@ -112,18 +153,33 @@ export function createSupportOperationsController({ request, onChange = () => {}
   });
   const reconcileAssignment = () => operation(true, async stamp => {
     const pending = state.assignmentCommand;
-    if (!pending || pending.state === "VERIFIED") return;
-    const result = await request("/api/support/admin/assignment-requests/" + encodeURIComponent(pending.payload.requestId));
-    if (!current(stamp)) return;
-    return acceptAssignment(result);
+    if (!pending || assignmentTerminal(pending)) return;
+    try {
+      const result = await request("/api/support/admin/assignment-requests/" + encodeURIComponent(pending.payload.requestId));
+      if (!current(stamp)) return;
+      return acceptAssignment(result);
+    } catch (error) {
+      if (!current(stamp)) return;
+      retainAssignmentReceipt(error.assignment);
+      throw error;
+    }
   });
   const resumeAssignment = () => operation(true, async stamp => {
     const pending = state.assignmentCommand;
-    if (!pending || pending.state === "VERIFIED") return;
-    const result = await request("/api/support/tasks/" + encodeURIComponent(pending.taskId) + "/assignment",
-      { method: "POST", payload: pending.payload });
-    if (!current(stamp)) return;
-    return acceptAssignment(result);
+    if (!pending || assignmentTerminal(pending)) return;
+    if (pending.receipt?.recovery?.canResume === false) {
+      fail("This command cannot be resent here. Check its native result and follow the recorded recovery action.");
+    }
+    try {
+      const result = await request("/api/support/tasks/" + encodeURIComponent(pending.taskId) + "/assignment",
+        { method: "POST", payload: pending.payload });
+      if (!current(stamp)) return;
+      return acceptAssignment(result);
+    } catch (error) {
+      if (!current(stamp)) return;
+      retainAssignmentReceipt(error.assignment);
+      throw error;
+    }
   });
   const loadTime = () => operation(false, async stamp => {
     const result = await request("/api/support/time");
@@ -347,11 +403,30 @@ export function createSupportOperationsController({ request, onChange = () => {}
     loadTime, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
+const renderAssignmentRecovery = (pending, busy) => {
+  if (!pending || pending.state !== "PENDING") return "";
+  const receipt = pending.receipt, recovery = receipt?.recovery;
+  const labels = rows => (rows || []).map(row => row.id + " · " + row.assignee).join(", ") || "Unassigned";
+  return '<div data-assignment-recovery><p role="status">Assignment pending verification. Request: '+esc(pending.payload.requestId)+'</p>'+
+    '<p>Original requested assignee: '+esc(pending.payload.assignee)+'</p>'+
+    (recovery ? '<p>Recovery owner: '+esc(recovery.actor)+' · Channel: '+esc(receipt.intent?.channel)+'</p>'+
+      '<p>Original native assignments: '+esc(labels(recovery.originalAssignments))+'</p>'+
+      (recovery.nativeReadbackVerified ? '<p>Latest verified open native assignments: '+esc(labels(recovery.nativeAssignments))+'</p>' : '')+
+      '<p>Dispatched native stages: '+esc(recovery.dispatchedStages?.join(', ') || 'None')+'</p>'+
+      (recovery.timeBoundary ? '<p>Time is retained at the original cutoff. Frozen intervals cannot resume, and the original assignment stays fenced.</p>' : '')+
+      '<p>'+esc(recovery.nextAction)+'</p>'+
+      (recovery.requiredEvidence?.length ? '<p>Required native evidence:</p><ul>'+recovery.requiredEvidence.map(value=>'<li>'+esc(value)+'</li>').join('')+'</ul>' : '')+
+      (recovery.dispatchedStages?.length && !recovery.outcomeSourceAvailable
+        ? '<p role="status">Automatic cancellation is unavailable: the authoritative native operation journal has not been verified. An unchanged ToDo or an error response does not prove cancellation.</p>' : '') : '')+
+    '<button type="button" class="sp-plain-btn" data-assignment-reconcile'+busy+'>Check native result</button>'+
+    (recovery?.canResume === false ? '' : ' <button type="button" class="sp-plain-btn" data-assignment-resume'+busy+'>Resume same command</button>')+'</div>';
+};
+
 export function renderSupportAssignments(state) {
   if (!state?.authorized || !state.admin) return "";
   const busy = state.busy ? " disabled" : "";
   const options = state.options;
-  const locked = !options?.writesAvailable || !state.assignment || state.assignmentCommand?.state === "PENDING";
+  const locked = !options?.writesAvailable || !state.assignment || state.assignmentCommand?.state === "PENDING" || Boolean(state.assignment?.pendingRequestId);
   return '<section class="sp-panel"><div class="sp-panel-head"><h2>Approve and Assign</h2><button type="button" class="sp-plain-btn" data-assignment-refresh'+busy+'>Refresh</button></div>' +
     (state.error ? '<p role="alert">'+esc(state.error)+'</p>' : '') +
     (state.notice ? '<p role="status">'+esc(state.notice)+'</p>' : '') +
@@ -360,12 +435,13 @@ export function renderSupportAssignments(state) {
     (options?.tasks || []).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.approvalState)+'</option>').join('')+
     '</datalist><button type="submit" class="sp-plain-btn"'+busy+'>Read current assignment</button></form>'+
     (state.assignment ? '<p>State: '+esc(state.assignment.state)+' · Current assignee: '+esc((state.assignment.nativeAssignments || []).map(row=>row.assignee).join(', ') || 'Unassigned')+'</p>' : '')+
+    (state.assignment?.recoveryOwner ? '<p role="status">Pending request '+esc(state.assignment.pendingRequestId)+' must be reconciled by its original Admin: '+esc(state.assignment.recoveryOwner)+'.</p>' : '')+
     '<form data-assignment-command><label>Assignee<select name="assignee" required'+(locked ? ' disabled' : busy)+'><option value="">Choose assignee</option>'+
     (options?.assignees || []).map(row=>'<option value="'+esc(row.erpUser)+'">'+esc(row.fullName || row.erpUser)+'</option>').join('')+
     '</select></label><label>Action<select name="action"'+(locked?' disabled':busy)+'><option value="ASSIGN">Approve and Assign</option><option value="REASSIGN">Reassign</option></select></label>'+
     '<label>Reason (required for reassignment)<input name="reason" maxlength="1000"'+(locked?' disabled':busy)+'></label>'+
     '<button type="submit" class="sp-plain-btn"'+(locked?' disabled':busy)+'>Verify assignment in ERP</button></form>'+
-    (state.assignmentCommand?.state === "PENDING" ? '<p role="status">Assignment pending verification. Request: '+esc(state.assignmentCommand.payload.requestId)+'</p><button type="button" class="sp-plain-btn" data-assignment-reconcile'+busy+'>Check native result</button> <button type="button" class="sp-plain-btn" data-assignment-resume'+busy+'>Resume same command</button>' : '')+'</section>';
+    renderAssignmentRecovery(state.assignmentCommand, busy)+'</section>';
 }
 
 export function renderSupportTime(state) {

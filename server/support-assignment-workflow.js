@@ -154,6 +154,16 @@ export function createAssignmentWorkflow({
       " OR OLD.previous_assignee!=NEW.previous_assignee OR OLD.to_do_ids_json!=NEW.to_do_ids_json OR OLD.boundary_ms!=NEW.boundary_ms",
       " OR OLD.boundary_basis!=NEW.boundary_basis OR (OLD.receipt_json IS NOT NULL AND OLD.receipt_json IS NOT NEW.receipt_json)",
       " BEGIN SELECT RAISE(ABORT,'Assignment time boundary and receipt are immutable'); END;",
+      "CREATE TABLE IF NOT EXISTS support_assignment_recoveries(",
+      " erp_site TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,actor TEXT NOT NULL,",
+      " intent_hash TEXT NOT NULL,native_outcome TEXT NOT NULL CHECK(native_outcome IN ('REJECTED','CANCELLED')),",
+      " source_id TEXT NOT NULL,source_revision TEXT NOT NULL,proof_json TEXT NOT NULL,readback_json TEXT NOT NULL,",
+      " created_ms INTEGER NOT NULL,PRIMARY KEY(erp_site,request_id)",
+      ");",
+      "CREATE TRIGGER IF NOT EXISTS support_assignment_recovery_immutable BEFORE UPDATE ON support_assignment_recoveries",
+      " BEGIN SELECT RAISE(ABORT,'Native assignment outcome evidence is immutable'); END;",
+      "CREATE TRIGGER IF NOT EXISTS support_assignment_recovery_no_delete BEFORE DELETE ON support_assignment_recoveries",
+      " BEGIN SELECT RAISE(ABORT,'Native assignment outcome evidence must be retained'); END;",
       "CREATE TABLE IF NOT EXISTS support_assignment_events(",
       " erp_site TEXT NOT NULL,event_id TEXT NOT NULL,task_id TEXT NOT NULL,state_revision INTEGER NOT NULL,",
       " actor TEXT NOT NULL,assignee TEXT NOT NULL,previous_assignee TEXT,native_todo_id TEXT NOT NULL,",
@@ -254,15 +264,55 @@ export function createAssignmentWorkflow({
     return hash({ erpSite, taskId: row.task_id, revision: row.revision, phase: row.phase,
       nativeAssignments: records, ticketRevision: t?.revision ?? null, approvalState: t?.approval_state ?? null });
   };
-  const pendingReceipt = row => ({
-    requestId: row.request_id, taskId: row.task_id, state: row.state === "CONFLICT" ? "CONFLICT" : "PENDING",
-    verified: false, assignee: JSON.parse(row.payload_json).assignee,
-    retryable: row.state === "PENDING", errorCode: row.error_code || null,
-  });
-  const pending = (row, message = "Native assignment is pending exact readback. No success notification has been emitted.") => {
+  const outcomeAdapterAvailable = () => providers.assignmentOutcomesReviewed === true &&
+    typeof providers.readAssignmentOutcome === "function";
+  const recovered = requestId => db.prepare(
+    "SELECT * FROM support_assignment_recoveries WHERE erp_site=? AND request_id=?").get(erpSite, requestId) || null;
+  const dispatchedOperations = row => ["add", "remove"].filter(stage => row[stage + "_dispatched"] === 1)
+    .map(stage => ({ stage, idempotencyKey: "assignment:" + erpSite + ":" + row.request_id + ":" + stage }));
+  const pendingReceipt = (row, records) => {
+    const payload = JSON.parse(row.payload_json), operations = dispatchedOperations(row), boundary = timeBoundary(row.request_id);
+    return {
+      requestId: row.request_id, taskId: row.task_id, state: row.state === "CONFLICT" ? "CONFLICT" : "PENDING",
+      verified: false, assignee: payload.assignee, retryable: row.state === "PENDING", errorCode: row.error_code || null,
+      intent: { action: payload.action, expectedVersion: payload.expectedVersion, reason: payload.reason, channel: payload.channel },
+      recovery: {
+        actor: row.actor, dispatchedStages: operations.map(item => item.stage),
+        canResume: row.state === "PENDING" && operations.length === 0 && payload.channel === "PORTAL",
+        outcomeSourceAvailable: outcomeAdapterAvailable(),
+        code: operations.length ? "NATIVE_OPERATION_OUTCOME_REQUIRED" : "ORIGINAL_COMMAND_CAN_RESUME",
+        originalAssignments: JSON.parse(row.baseline_json).map(item => ({ id: item.name, assignee: item.allocated_to })),
+        ...(records ? { nativeAssignments: records.map(item => ({ id: item.name, assignee: item.allocated_to })),
+          nativeReadbackVerified: true } : {}),
+        ...(boundary ? { timeBoundary: { boundaryMs: boundary.boundary_ms,
+          receiptVerified: Boolean(boundary.receipt_json), frozenIntervalsRetained: true, oldAssignmentRemainsFenced: true } } : {}),
+        requiredEvidence: operations.length ? [
+          "Complete open native ToDo readback for the original desired assignee, with the previous assignment removed.",
+          "Alternatively, an authoritative final native operation journal proving every dispatched operation rejected or cancelled without effect and unable to run later, plus the exact original native assignments.",
+        ] : [],
+        nextAction: operations.length
+          ? "Check the native result. If it is uncertain, an authorized ERP operator must verify the original request outcome; do not resend native operations or restore an old assignment blindly."
+          : payload.channel === "PORTAL" ? "Resume this original unchanged command after resolving its recorded prerequisite."
+            : "Resume the original request through its authorized channel, or check its native result here.",
+      },
+    };
+  };
+  const pending = (row, message = "Native assignment is pending exact readback. No success notification has been emitted.", records) => {
     const error = fail(message, 503);
-    error.assignment = pendingReceipt(row);
+    error.assignment = pendingReceipt(row, records);
     return error;
+  };
+  const recoveredReceipt = (row, records) => {
+    const outcome = recovered(row.request_id), current = state(row.task_id);
+    if (!outcome || outcome.intent_hash !== row.payload_hash) throw pending(row);
+    return { requestId: row.request_id, taskId: row.task_id, assignee: JSON.parse(row.payload_json).assignee,
+      state: "CANCELLED", verified: false, outcomeVerified: true, nativeOutcome: outcome.native_outcome,
+      outcomeEvidence: { sourceId: outcome.source_id, revision: outcome.source_revision },
+      version: version(current, records), currentState: current.phase,
+      nativeAssignments: records.map(item => ({ id: item.name, assignee: item.allocated_to })),
+      frozenIntervalsRetained: true, oldAssignmentRemainsFenced: Boolean(timeBoundary(row.request_id)),
+      nextAction: "Read the current assignment and issue a fresh reviewed command. Stop retained time; a frozen interval cannot resume and its old ToDo stays ineligible for a new timer.",
+    };
   };
   const markLost = (row, actor) => transaction(db, () => {
     const latest = state(row.task_id);
@@ -437,14 +487,86 @@ export function createAssignmentWorkflow({
     });
     return records;
   }
+  // A native absence or HTTP rejection is not a cancellation receipt. Only a reviewed,
+  // final native journal can prove that every dispatched call had no effect and cannot
+  // execute later. This hook never dispatches, restores, removes or retries a ToDo.
+  async function reconcileRejectedOutcome(ctx, requestId, token, records) {
+    let row = command(requestId);
+    const operations = dispatchedOperations(row), payload = JSON.parse(row.payload_json);
+    if (!operations.length || !outcomeAdapterAvailable()) return;
+    const baseline = JSON.parse(row.baseline_json);
+    if (JSON.stringify(records) !== JSON.stringify(baseline)) return;
+    const recoveryScope = { ...payload, assignee: null };
+    const args = { ...scope(ctx, payload, "native-outcome"), intentHash: row.payload_hash,
+      baselineHash: hash(baseline), operations };
+    const normalizeOutcome = proof => {
+      if (proof?.verified !== true || proof.complete !== true || proof.final !== true ||
+          proof.noFurtherWrites !== true || proof.erpSite !== erpSite || proof.requestId !== requestId ||
+          proof.taskId !== row.task_id || proof.actor !== row.actor || proof.intentHash !== row.payload_hash ||
+          proof.baselineHash !== args.baselineHash || !["REJECTED", "CANCELLED"].includes(proof.outcome) ||
+          !Array.isArray(proof.operations) || proof.operations.length !== operations.length) {
+        throw fail("Authoritative final native assignment outcome was not verified.", 503);
+      }
+      const seen = new Set();
+      const exactOperations = proof.operations.map(item => {
+        const expected = operations.find(value => value.stage === item?.stage);
+        if (!expected || seen.has(item.stage) || item.idempotencyKey !== expected.idempotencyKey ||
+            item.final !== true || item.effect !== "NONE" || !["REJECTED", "CANCELLED"].includes(item.outcome)) {
+          throw fail("Every dispatched native operation needs exact terminal no-effect evidence.", 503);
+        }
+        seen.add(item.stage);
+        return { ...expected, final: true, effect: "NONE", outcome: item.outcome,
+          sourceId: canonical(item.sourceId, "native operation evidence ID", 200) };
+      }).sort((a, b) => a.stage.localeCompare(b.stage));
+      return { verified: true, complete: true, final: true, noFurtherWrites: true,
+        erpSite, requestId, taskId: row.task_id, actor: row.actor, intentHash: row.payload_hash,
+        baselineHash: args.baselineHash, outcome: proof.outcome,
+        sourceId: canonical(proof.sourceId, "native outcome source ID", 200),
+        revision: canonical(proof.revision, "native outcome revision", 200), operations: exactOperations };
+    };
+    let proof, fresh;
+    try {
+      await authorize(ctx, recoveryScope, "native-outcome");
+      proof = normalizeOutcome(await providers.readAssignmentOutcome(ctx, args));
+      if (user(ctx) !== row.actor) throw fail("Original Admin identity changed during native outcome verification.", 403);
+      fresh = await readNative(ctx, recoveryScope, "native-outcome-readback");
+      if (JSON.stringify(fresh) !== JSON.stringify(baseline)) return fresh;
+      const repeat = normalizeOutcome(await providers.readAssignmentOutcome(ctx, args));
+      if (user(ctx) !== row.actor) throw fail("Original Admin identity changed during native outcome verification.", 403);
+      if (JSON.stringify(proof) !== JSON.stringify(repeat)) throw fail("Native outcome evidence changed during reconciliation.", 503);
+      await authorize(ctx, recoveryScope, "native-outcome-commit");
+      fresh = await readNative(ctx, recoveryScope, "native-outcome-commit-readback");
+      if (JSON.stringify(fresh) !== JSON.stringify(baseline)) return fresh;
+    } catch (error) {
+      if (error?.status === 401 || error?.status === 403) throw error;
+      if (owned(requestId, token)) change(requestId, token, { error_code: "NATIVE_OUTCOME_UNVERIFIED" }, "NATIVE_OUTCOME_REVIEW_REQUIRED");
+      throw pending(command(requestId), "The native operation outcome remains unverified. Keep the original request and retained time; no assignment was restored or retried.", fresh || records);
+    }
+    transaction(db, () => {
+      if (!owned(requestId, token)) throw fail("Assignment claim expired before native outcome reconciliation.", 409);
+      row = command(requestId);
+      db.prepare("INSERT INTO support_assignment_recoveries(erp_site,request_id,task_id,actor,intent_hash," +
+        "native_outcome,source_id,source_revision,proof_json,readback_json,created_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+        .run(erpSite, requestId, row.task_id, row.actor, row.payload_hash, proof.outcome, proof.sourceId,
+          proof.revision, JSON.stringify(proof), JSON.stringify(fresh), now());
+      // Keep the prior receipt, approval gate, dispatch flags and every timer fence.
+      // Releasing this lock is not an assignment or a permission to restart old time.
+      setState(state(row.task_id), { phase: "LOST", active_request: null });
+      gateTicket(row.task_id);
+      setCommand(row, { state: "CONFLICT", error_code: "NATIVE_" + proof.outcome, lease_token: null, lease_until: 0 });
+      audit(row.task_id, requestId, row.actor, "NATIVE_OUTCOME_VERIFIED", {
+        outcome: proof.outcome, sourceId: proof.sourceId, revision: proof.revision });
+    });
+  }
   async function process(ctx, requestId, token, readOnly) {
     let row = command(requestId);
     const payload = JSON.parse(row.payload_json);
-    let records = await readNative(ctx, payload, readOnly ? "reconcile" : "before-write");
+    let records = await readNative(ctx, readOnly ? { ...payload, assignee: null } : payload,
+      readOnly ? "reconcile" : "before-write");
     guardObserved(row, records);
-    if (!owned(requestId, token)) return;
-    if (exact(records, payload.assignee)) { await finalize(ctx, requestId, token); return; }
-    if (readOnly) return;
+    if (!owned(requestId, token)) return records;
+    if (exact(records, payload.assignee)) { return await finalize(ctx, requestId, token) || records; }
+    if (readOnly) return await reconcileRejectedOutcome(ctx, requestId, token, records) || records;
     await freezePreviousTime(ctx, requestId, token, records);
     // Provider calls await native authority. Refresh the exact native set before
     // any mutation; the durable timer fence already denies stale Start/Resume.
@@ -452,7 +574,7 @@ export function createAssignmentWorkflow({
     guardObserved(row, records);
     if (!owned(requestId, token)) return;
     if (!records.some(item => item.allocated_to === payload.assignee)) {
-      if (row.add_dispatched) return; // An uncertain write is never automatically repeated.
+      if (row.add_dispatched) return records; // An uncertain write is never automatically repeated.
       await authorize(ctx, payload, "add");
       row = change(requestId, token, { add_dispatched: 1, error_code: "ADD_UNCERTAIN" }, "NATIVE_ADD_DISPATCHED");
       try {
@@ -465,12 +587,12 @@ export function createAssignmentWorkflow({
       records = await readNative(ctx, payload, "after-add");
       guardObserved(row, records);
     }
-    if (!records.some(item => item.allocated_to === payload.assignee)) return;
+    if (!records.some(item => item.allocated_to === payload.assignee)) return records;
     const old = records.filter(item => item.allocated_to !== payload.assignee);
     row = command(requestId);
     if (old.length) {
       if (payload.action !== "REASSIGN") throw pending(row, "Explicit reassignment is required; current native assignments were preserved.");
-      if (row.remove_dispatched) return;
+      if (row.remove_dispatched) return records;
       await authorize(ctx, payload, "remove");
       row = change(requestId, token, { remove_dispatched: 1, error_code: "REMOVE_UNCERTAIN" }, "NATIVE_REMOVE_DISPATCHED");
       try {
@@ -484,21 +606,24 @@ export function createAssignmentWorkflow({
       }
       if (!owned(requestId, token)) return;
     }
-    await finalize(ctx, requestId, token);
+    return await finalize(ctx, requestId, token) || records;
   }
   async function complete(ctx, row, readOnly) {
+    if (user(ctx) !== row.actor) throw fail("Assignment command is not available to this actor.", 404);
     const payload = JSON.parse(row.payload_json);
     if (row.state === "VERIFIED") return verifiedReceipt(row, await readNative(ctx, payload, "repeat-verify"));
+    if (recovered(row.request_id)) return recoveredReceipt(row, await readNative(ctx, { ...payload, assignee: null }, "outcome-repeat-readback"));
     if (row.state !== "PENDING") throw pending(row);
     const token = claim(row);
     if (!token) throw pending(command(row.request_id), "This task already has an active assignment command. Refresh this same command.");
     try {
-      await process(ctx, row.request_id, token, readOnly);
+      const records = await process(ctx, row.request_id, token, readOnly);
       row = command(row.request_id);
+      if (recovered(row.request_id)) return recoveredReceipt(row, await readNative(ctx, { ...payload, assignee: null }, "outcome-response-readback"));
       if (row.state === "VERIFIED") {
         return verifiedReceipt(row, await readNative(ctx, payload, "response-verify"));
       }
-      throw pending(row);
+      throw pending(row, undefined, records);
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) throw error;
       if (error?.assignment) throw error;
@@ -572,13 +697,21 @@ export function createAssignmentWorkflow({
       taskId, version: version(current, records), state: current.phase,
       approved: t ? t.approval_state === "APPROVED" : current.phase === "VERIFIED",
       assignee: current.assignee, nativeAssignments: records.map(item => ({ id: item.name, assignee: item.allocated_to })),
-      pendingRequestId: current.active_request, ...(current.phase === "VERIFIED" ? { eventId: current.event_id } : {}),
+      pendingRequestId: current.active_request,
+      ...(current.active_request && command(current.active_request)?.actor === actor
+        ? { pendingCommand: pendingReceipt(command(current.active_request), records) } : {}),
+      ...(current.active_request && command(current.active_request)?.actor !== actor
+        ? { recoveryOwner: command(current.active_request)?.actor } : {}),
+      ...(current.phase === "VERIFIED" ? { eventId: current.event_id } : {}),
     };
   }
   async function commandStatus(ctx, requestId) {
     const actor = user(ctx), row = command(id(requestId));
     if (!row || row.actor !== actor) throw fail("Assignment command is not available to this actor.", 404);
-    await authorize(ctx, JSON.parse(row.payload_json), "command-status");
+    // Reading/reconciling a rejected request needs a fresh original Admin, not a
+    // still-eligible target. Any successful assignment still rechecks the target
+    // in finalize; recovery never grants the rejected target permission.
+    await authorize(ctx, { ...JSON.parse(row.payload_json), assignee: null }, "command-status");
     return complete(ctx, row, true);
   }
   const isTaskPending = taskId => ["PENDING", "LOST"].includes(state(taskId)?.phase);

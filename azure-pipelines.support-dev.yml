@@ -173,6 +173,26 @@ jobs:
           failTaskOnFailureToPublishResults: true
           testRunTitle: Support DEV synthetic validation
 
+      - bash: |
+          set -eu
+          destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pdf-fixtures"
+          command -v pdftoppm >/dev/null
+          command -v pdftotext >/dev/null
+          node scripts/render-support-pdf-fixtures.mjs "$destination"
+          for fixture in "$destination"/*.pdf; do
+            pdftoppm -r 110 -png "$fixture" "${fixture%.pdf}-page"
+            pdftotext -raw -enc UTF-8 "$fixture" "${fixture%.pdf}.txt"
+          done
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Render synthetic English Urdu and mixed PDF fixtures for visual review
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-pdf-fixtures
+          artifact: support-pdf-fixtures
+        displayName: Publish PDF PNG and logical text evidence without native acceptance claim
+
       - bash: npm run build
         condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
         displayName: Build candidate frontend without deployment

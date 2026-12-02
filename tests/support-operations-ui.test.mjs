@@ -426,3 +426,120 @@ test("known single and shared handoff intervals reject direct Resume requests wh
     assert.equal(f.calls.filter(call => call.path.endsWith("/stop")).length, 1);
   }
 });
+
+const pendingRecovery = (patch = {}) => ({
+  requestId: "recovery-request-0001", taskId: TASK, assignee: TARGET, state: "PENDING", verified: false,
+  intent: { action: "REASSIGN", expectedVersion: VERSION, reason: "Reviewed handoff", channel: "PORTAL" },
+  recovery: { actor: USER, dispatchedStages: ["add"], canResume: false, outcomeSourceAvailable: false,
+    originalAssignments: [{ id: "TODO-ORIGINAL", assignee: "previous@example.test" }],
+    nativeAssignments: [{ id: "TODO-ORIGINAL", assignee: "previous@example.test" }], nativeReadbackVerified: true,
+    timeBoundary: { boundaryMs: 1800000000000, frozenIntervalsRetained: true, oldAssignmentRemainsFenced: true },
+    requiredEvidence: ["Exact native result for the original request; final operation journal for cancellation."],
+    nextAction: "Ask the authorized ERP operator to verify the original operation before retrying." }, ...patch,
+});
+async function recoveryReady(receipt = pendingRecovery(), handle) {
+  const f = fixture({ handle });
+  Object.assign(f.state.assignment, { state: "PENDING", pendingRequestId: receipt.requestId, pendingCommand: receipt });
+  await f.controller.loadAssignments();
+  await f.controller.selectTask(TASK);
+  return f;
+}
+
+test("Admin reload restores original pending immutable request and actionable native recovery without a new POST", async () => {
+  const f = await recoveryReady();
+  const pending = f.controller.getState().assignmentCommand;
+  assert.equal(pending.payload.requestId, "recovery-request-0001");
+  assert.equal(pending.payload.expectedVersion, VERSION);
+  assert.equal(pending.payload.reason, "Reviewed handoff");
+  const html = renderSupportAssignments(f.controller.getState());
+  assert.match(html, /TODO-ORIGINAL/);
+  assert.match(html, /Latest verified open native assignments/);
+  assert.match(html, /Automatic cancellation is unavailable/);
+  assert.match(html, /original assignment stays fenced/);
+  assert.doesNotMatch(html, /data-assignment-resume/);
+  const before = f.calls.length;
+  await f.controller.resumeAssignment();
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /cannot be resent/);
+  assert.equal(f.verified.length, 0);
+});
+
+test("pending command from another Admin or mismatched task cannot be restored into the current session", async () => {
+  for (const receipt of [pendingRecovery({ taskId: "TASK-OTHER" }), pendingRecovery({
+    recovery: { ...pendingRecovery().recovery, actor: "other@example.test" } }),
+  pendingRecovery({ intent: { ...pendingRecovery().intent, expectedVersion: "invalid" } })]) {
+    const f = await recoveryReady(receipt);
+    assert.equal(f.controller.getState().assignmentCommand, null);
+    assert.match(f.controller.getState().error, /could not be verified for this Admin/);
+  }
+});
+
+test("another Admin sees the exact recovery owner and cannot start a competing native command", async () => {
+  const f = fixture();
+  Object.assign(f.state.assignment, { state: "PENDING", pendingRequestId: "foreign-request-0001", recoveryOwner: "owner@example.test" });
+  await f.controller.loadAssignments(); await f.controller.selectTask(TASK);
+  assert.match(renderSupportAssignments(f.controller.getState()), /original Admin: owner@example.test/);
+  const before = f.calls.length;
+  await f.controller.assign({ assignee: TARGET });
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /original Admin/);
+});
+
+test("reconciliation retains latest exact native readback while preserving original immutable request", async () => {
+  const receipt = pendingRecovery();
+  const latest = { ...receipt, recovery: { ...receipt.recovery, nativeAssignments: [] } };
+  const f = await recoveryReady(receipt, path => {
+    if (path.includes("/assignment-requests/")) throw Object.assign(new Error("Outcome still pending"), { status: 503, assignment: latest });
+  });
+  await f.controller.reconcileAssignment();
+  assert.deepEqual(f.controller.getState().assignmentCommand.receipt.recovery.nativeAssignments, []);
+  assert.equal(f.controller.getState().assignmentCommand.payload.requestId, receipt.requestId);
+  assert.equal(f.controller.getState().assignmentCommand.payload.expectedVersion, VERSION);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 0);
+  assert.equal(f.verified.length, 0);
+});
+
+const cancelledOutcome = (patch = {}) => ({
+  requestId: "recovery-request-0001", taskId: TASK, assignee: TARGET, state: "CANCELLED", verified: false,
+  outcomeVerified: true, nativeOutcome: "REJECTED", outcomeEvidence: { sourceId: "NATIVE-OUTCOME-1", revision: "revision-1" },
+  version: "b".repeat(64), frozenIntervalsRetained: true, oldAssignmentRemainsFenced: true, ...patch,
+});
+
+test("verified native rejected outcome unlocks only the local command and requires a fresh task read, never a success notice", async () => {
+  const f = await recoveryReady(pendingRecovery(), path => path.includes("/assignment-requests/") ? cancelledOutcome() : undefined);
+  const result = await f.controller.reconcileAssignment();
+  assert.equal(result.outcomeVerified, true);
+  assert.equal(f.controller.getState().assignmentCommand.state, "CANCELLED");
+  assert.equal(f.controller.getState().assignment, null);
+  assert.match(f.controller.getState().notice, /No assignment success was recorded/);
+  assert.match(f.controller.getState().notice, /old assignment fences remain/);
+  assert.equal(f.verified.length, 0);
+  const before = f.calls.length;
+  await f.controller.assign({ assignee: TARGET });
+  assert.equal(f.calls.length, before);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 0);
+});
+
+test("malformed native cancellation receipt cannot release the pending UI command", async () => {
+  for (const patch of [{ verified: true }, { outcomeVerified: false }, { taskId: "OTHER" },
+    { requestId: "other-request-0001" }, { assignee: "other@example.test" }, { nativeOutcome: "UNKNOWN" },
+    { outcomeEvidence: { sourceId: "", revision: "" } }, { frozenIntervalsRetained: false }]) {
+    const f = await recoveryReady(pendingRecovery(), path => path.includes("/assignment-requests/") ? cancelledOutcome(patch) : undefined);
+    assert.equal(await f.controller.reconcileAssignment(), null);
+    assert.equal(f.controller.getState().assignmentCommand.state, "PENDING");
+    assert.equal(f.verified.length, 0);
+    assert.match(f.controller.getState().error, /could not be verified/);
+  }
+});
+
+test("messaging-origin pending request can be read in the portal but never resent as a different channel", async () => {
+  const receipt = pendingRecovery();
+  receipt.intent.channel = "EMAIL";
+  receipt.recovery.dispatchedStages = [];
+  const f = await recoveryReady(receipt);
+  assert.match(renderSupportAssignments(f.controller.getState()), /Channel: EMAIL/);
+  assert.doesNotMatch(renderSupportAssignments(f.controller.getState()), /data-assignment-resume/);
+  const before = f.calls.length;
+  await f.controller.resumeAssignment();
+  assert.equal(f.calls.length, before);
+});

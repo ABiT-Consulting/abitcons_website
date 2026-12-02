@@ -142,11 +142,14 @@ test("W12 CSV guards formula injection and incomplete report export is denied", 
   assert.throws(()=>f.reports.csv({...report,complete:false}),{status:422});
   await assert.rejects(()=>f.reports.pdf({...report,complete:false}),{status:422});
 });
-test("W12 PDF extended-character limitation remains explicit; CSV keeps the exact label", async () => {
+test("W12 Unicode PDF and CSV retain the same authorized Urdu snapshot", async () => {
   const f=fixture();f.state.proof=(_sheet,line)=>({verified:true,erpSite:SITE,erpUser:USER,taskId:line.task,projectId:line.project,
     application:{...app,name:"معاونت"}});
   const report=await f.read();assert.ok(f.reports.csv(report).includes("معاونت"));
-  await assert.rejects(()=>f.reports.pdf(report),{status:422,code:"PDF_EXPORT_UNAVAILABLE"});
+  const pdf=await PDFDocument.load(await f.reports.pdf(report));
+  assert.deepEqual(JSON.parse(pdf.getSubject()).totals,report.totals);
+  assert.deepEqual(JSON.parse(pdf.getSubject()).filters,report.filters);
+  assert.equal(JSON.parse(pdf.getSubject()).reportHash,report.reportHash);
 });
 
 test("W12 unvalidated manual requests remain visible in report, CSV and PDF without entering time totals", async () => {

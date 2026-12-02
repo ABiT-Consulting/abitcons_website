@@ -1,3 +1,4 @@
+import { verifiedSupportWriterOwnership } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 import { TimeSessionService } from "./vendor/devpulse/time-session-service.mjs";
 import { createSupportTimeIntentWriter } from "./support-time-writer.js";
@@ -96,7 +97,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   const saved = id => db.prepare("SELECT * FROM support_timer_saves WHERE session_id=?").get(id) || null;
   const assertWriter = async scope => {
     const result = await providers.assertWriter(scope);
-    if (result?.verified !== true || result.exclusive !== true || result.previousWriterFenced !== true ||
+    if (!verifiedSupportWriterOwnership(result) ||
         result.erpSite !== erpSite || result.ledgerId !== ledgerId || result.writerId !== writerId) {
       fail(503, "Exclusive ownership of the authoritative timer writer is not verified.");
     }
