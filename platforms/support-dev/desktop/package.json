@@ -1,0 +1,68 @@
+{
+  "name": "abit-support-portal-dev",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Separate ABiT Support Portal DEV desktop candidate",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis --x64 --publish never",
+    "build:mac": "electron-builder --mac zip --x64 --arm64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "36.9.5",
+    "electron-builder": "26.0.12"
+  },
+  "build": {
+    "appId": "ai.abit.supportportal.dev",
+    "productName": "ABiT Support Portal DEV",
+    "directories": {
+      "output": "dist"
+    },
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "runtime-policy.cjs",
+      "configuration.json",
+      "package.json",
+      "assets/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "ABiT-Support-Portal-DEV-${version}.exe"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "identity": null,
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "ABiT-Support-Portal-DEV-${version}-${arch}.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Allow microphone access only when you choose Support voice input."
+      }
+    },
+    "publish": null,
+    "forceCodeSigning": false
+  }
+}

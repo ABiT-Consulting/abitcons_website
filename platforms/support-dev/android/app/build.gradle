@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'ai.abit.supportportal.dev'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'ai.abit.supportportal.dev'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+    buildTypes {
+        debug { debuggable true }
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.name.toLowerCase().contains('release') })
+        throw new GradleException('Support release signing/distribution requires the recorded D05 decision; use the isolated debug DEV target.')
+}

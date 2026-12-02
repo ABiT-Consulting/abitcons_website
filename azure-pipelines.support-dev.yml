@@ -2,6 +2,15 @@
 trigger: none
 pr: none
 
+parameters:
+  - name: packagePlatforms
+    type: boolean
+    default: false
+  - name: validationScope
+    type: string
+    default: full
+    values: [full, platforms]
+
 name: support-dev-$(Date:yyyyMMdd).$(Rev:r)
 
 pool:
@@ -18,6 +27,7 @@ jobs:
       - checkout: self
         clean: true
         persistCredentials: false
+        fetchDepth: 0
 
       - bash: |
           set -eu
@@ -45,13 +55,20 @@ jobs:
 
       - bash: |
           set -eu
+          if [ "$SUPPORT_VALIDATION_SCOPE" = "platforms" ]; then
+            git diff --exit-code 2def28ed00a7c600c5c3556ce8d281bb88e5bbb8 HEAD -- server src index.html package.json package-lock.json scripts/build_site.mjs
+            test_files=(tests/support-platform-policy.test.mjs tests/support-migration.test.mjs)
+          else
+            test_files=(tests/*.test.mjs)
+          fi
           node --test --test-reporter=spec --test-reporter=junit \
             --test-reporter-destination=stdout \
             --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/node-tests.xml" \
-            tests/*.test.mjs
+            "${test_files[@]}"
         displayName: Run synthetic authorization and evidence tests
         env:
           TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+          SUPPORT_VALIDATION_SCOPE: ${{ parameters.validationScope }}
 
       - bash: |
           set -eu
@@ -106,6 +123,7 @@ jobs:
           testRunTitle: Support DEV synthetic validation
 
       - bash: npm run build
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
         displayName: Build candidate frontend without deployment
 
       - bash: |
@@ -136,10 +154,31 @@ jobs:
             writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify(evidence, null, 2) + "\n");
             console.log("SUPPORT_CANDIDATE_BUILD " + JSON.stringify(evidence));
           '
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
         displayName: Record candidate identity and explicit acceptance limits
         env:
           EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
           VALIDATION_DEFINITION_ID: $(System.DefinitionId)
+
+      - bash: |
+          set -eu
+          node --input-type=module -e '
+            import {writeFileSync} from "node:fs";
+            writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify({
+              sourceCommit: process.env.BUILD_SOURCEVERSION,
+              sourceBranch: process.env.BUILD_SOURCEBRANCH,
+              buildId: process.env.BUILD_BUILDID,
+              validationScope: "platforms-and-migration-only",
+              unchangedApplicationSourceVerifiedByGit: true,
+              reusedApplicationValidation: {commit:"2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",buildId:10741,testRunId:1001835,passed:540,total:540},
+              frontendRebuilt: false, productionDeployed: false,
+              liveSourceParityVerified: false, nativeDeviceAcceptance: false
+            },null,2)+"\n");
+          '
+        condition: and(succeeded(), eq('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Reuse verified unchanged application evidence
+        env:
+          EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
 
       - task: PublishPipelineArtifact@1
         condition: always()
@@ -147,3 +186,6 @@ jobs:
           targetPath: $(Build.ArtifactStagingDirectory)/support-dev-evidence
           artifact: support-dev-evidence
         displayName: Publish evidence only
+
+  - ${{ if eq(parameters.packagePlatforms, true) }}:
+    - template: azure-pipelines.support-platforms.jobs.yml

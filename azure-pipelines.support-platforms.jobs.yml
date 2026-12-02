@@ -1,0 +1,173 @@
+# New DEV-only job template. Included only by definition194 after candidate validation.
+# No release environment, distribution, signing secret, deployment or production origin.
+parameters:
+  - name: dependsOn
+    type: string
+    default: ValidateSupportCandidate
+
+jobs:
+  - job: PackageSupportWindowsDev
+    displayName: Build disabled unsigned Windows DEV candidate
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), eq(variables['System.DefinitionId'], '194'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/dev/support-v2-w01-20261201'))
+    timeoutInMinutes: 35
+    pool:
+      vmImage: windows-2022
+    steps:
+      - checkout: self
+        clean: true
+        persistCredentials: false
+      - task: NodeTool@0
+        inputs:
+          versionSpec: '24.x'
+      - pwsh: |
+          $ErrorActionPreference = "Stop"
+          node platforms/support-dev/scripts/assert-platform-ci.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        displayName: Require manual isolated DEV build and disabled destination
+      - pwsh: |
+          $ErrorActionPreference = "Stop"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:win -- --config.win.signAndEditExecutable=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $destination = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY "support-windows-dev"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item "dist/*.exe" $destination
+        workingDirectory: platforms/support-dev/desktop
+        displayName: Build unsigned NSIS x64 candidate with pinned direct dependencies
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - pwsh: |
+          $ErrorActionPreference = "Stop"
+          $destination = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY "support-windows-dev"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform windows --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/desktop/configuration.json --lock platforms/support-dev/desktop/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        displayName: Hash Windows candidate and record unverified device acceptance
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-windows-dev
+          artifact: support-windows-dev-disabled
+        displayName: Publish disabled DEV installer and manifest only
+
+  - job: PackageSupportAppleDev
+    displayName: Build disabled macOS and native iPhone/iPad simulator candidates
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), eq(variables['System.DefinitionId'], '194'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/dev/support-v2-w01-20261201'))
+    timeoutInMinutes: 45
+    pool:
+      vmImage: macOS-15
+    steps:
+      - checkout: self
+        clean: true
+        persistCredentials: false
+      - task: NodeTool@0
+        inputs:
+          versionSpec: '24.x'
+      - bash: node platforms/support-dev/scripts/assert-platform-ci.mjs
+        displayName: Require manual isolated DEV build and disabled destination
+      - bash: |
+          set -eu
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm run build:mac
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-macos-dev"
+          mkdir -p "$destination"
+          cp dist/*.zip "$destination/"
+        workingDirectory: platforms/support-dev/desktop
+        displayName: Build unsigned macOS x64 and arm64 ZIP candidates
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - bash: |
+          set -eu
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-macos-dev"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform macos --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/desktop/configuration.json --lock platforms/support-dev/desktop/package-lock.json
+        displayName: Hash unsigned macOS candidates and record acceptance gaps
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-macos-dev
+          artifact: support-macos-dev-disabled
+      - bash: |
+          set -eu
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-ios-simulator-dev"
+          derived="${AGENT_TEMPDIRECTORY}/support-ios-derived"
+          mkdir -p "$destination"
+          xcodebuild -version
+          xcodebuild -project platforms/support-dev/ios/SupportPortalDev.xcodeproj \
+            -scheme SupportPortalDev -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO \
+            'ARCHS=arm64 x86_64' build
+          test -d "$derived/Build/Products/Debug-iphonesimulator/SupportPortalDev.app"
+          tar -czf "$destination/SupportPortalDev-simulator.app.tar.gz" \
+            -C "$derived/Build/Products/Debug-iphonesimulator" SupportPortalDev.app
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform ios-simulator --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/ios/SupportPortalDev/configuration.json
+        displayName: Compile native iPhone and iPad app for simulator without signing
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-ios-simulator-dev
+          artifact: support-ios-simulator-dev-disabled
+
+  - job: PackageSupportAndroidDev
+    displayName: Build disabled Android debug APK and static PWA candidate
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), eq(variables['System.DefinitionId'], '194'), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/dev/support-v2-w01-20261201'))
+    timeoutInMinutes: 35
+    pool:
+      vmImage: ubuntu-24.04
+    steps:
+      - checkout: self
+        clean: true
+        persistCredentials: false
+      - task: NodeTool@0
+        inputs:
+          versionSpec: '24.x'
+      - bash: node platforms/support-dev/scripts/assert-platform-ci.mjs
+        displayName: Require manual isolated DEV build and disabled destination
+      - bash: |
+          set -eu
+          test -n "${JAVA_HOME_17_X64:-}"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$sdk_root"
+          export ANDROID_HOME="$sdk_root"
+          export ANDROID_SDK_ROOT="$sdk_root"
+          test -f "$sdk_root/platforms/android-35/android.jar"
+          test -d "$sdk_root/build-tools/35.0.0"
+          distribution="${AGENT_TEMPDIRECTORY}/support-gradle-8.11.1-bin.zip"
+          curl --fail --silent --show-error --location --retry 2 \
+            https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$distribution"
+          expected='f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6'
+          actual="$(sha256sum "$distribution" | cut -d ' ' -f 1)"
+          test "$actual" = "$expected"
+          unzip -q "$distribution" -d "${AGENT_TEMPDIRECTORY}/support-gradle"
+          "${AGENT_TEMPDIRECTORY}/support-gradle/gradle-8.11.1/bin/gradle" \
+            --no-daemon --console=plain -p platforms/support-dev/android \
+            :app:assembleDebug :app:lintDebug
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-android-dev"
+          mkdir -p "$destination"
+          cp platforms/support-dev/android/app/build/outputs/apk/debug/app-debug.apk \
+            "$destination/ABiT-Support-Portal-DEV-debug.apk"
+          cp platforms/support-dev/android/app/build/reports/lint-results-debug.xml "$destination/"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform android --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/android/app/src/main/assets/configuration.json
+        displayName: Verify official Gradle distribution and build debug-only APK
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-android-dev
+          artifact: support-android-dev-disabled
+      - bash: |
+          set -eu
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
+          mkdir -p "$destination"
+          cp platforms/support-dev/pwa/sw.js platforms/support-dev/pwa/icon-192.png \
+            platforms/support-dev/pwa/icon-512.png "$destination/"
+          cp platforms/support-dev/configuration.example.json "$destination/configuration.json"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/configuration.example.json
+        displayName: Package disabled PWA static candidate without hosting or registration
+      - task: PublishPipelineArtifact@1
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-dev
+          artifact: support-pwa-dev-disabled
