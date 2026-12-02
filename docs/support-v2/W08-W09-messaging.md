@@ -141,3 +141,46 @@ The explicit worker APIs are `processReplies({limit})`, `processDeliveries({limi
 7. Explicit approval and specified recipients for real WhatsApp/email tests, then T16–T20 evidence including receipt IDs/ACK threads/native assignment readback. No real recipients have been contacted by this checkpoint.
 
 Configuration and adapters must be resolved through existing authorized references; do not paste credentials into task notes or chat.
+
+## Connected server composition and native command integration
+
+`server/support-messaging-service.js` composes the real W06 notification ledger, real W07 assignment workflow and both channel wrappers. `tests/support-messaging-integration.test.mjs` uses the actual candidate workflows with native ERP fixtures; it does not substitute a function returning an unconditional verified assignment.
+
+Factory contract:
+
+```js
+createSupportMessagingService({
+  db, erpSite, assignment, identity, transport, clock,
+  onAssignmentVerified
+});
+```
+
+`assignment` is the existing W07 object with `execute`, `commandStatus` and `status`. `identity` provides fresh `verifyAdmin`, canonical `resolveSender`, complete `resolveAssignee`, `verifyRecipient` and `createContext`. The last callback must create a server-owned, closure-marked context recognized by the native assignment providers; it receives the already authenticated canonical user, site, channel, account, sender hash and provider message ID. A request body cannot supply that context. The composition checks that the returned context preserves the user/site and repeats fresh authority before invoking W07.
+
+`transport` is reviewed server configuration plus existing approved adapters:
+
+- `reviewed`, `dispatchEnabled`, exact `whatsapp` and `email` settings described above.
+- `resolveSecret`, `verifyEmailIngress`, optional `recordWhatsAppReceipt`.
+- `prepareDelivery`, `sendDelivery`, `reconcileDelivery`.
+- Optional reviewed `inbox` with `inspectMailbox` and complete `listPage`.
+
+The returned service has authenticated `receiveWhatsApp`/`receiveEmail`, `runInbox`, trusted worker/status methods and `registerTicketCreatedReceipt`. It does not expose the common raw `receive` method or an arbitrary actor-based assignment function. Missing reviewed adapters return an explicit unavailable outcome; no synthetic success is substituted. `onAssignmentVerified` lets the owner invalidate the existing My Tasks catalog after native proof or reconciliation.
+
+The W06 callback is **after persisted provider acceptance**, not before sending:
+
+```js
+await messaging.registerTicketCreatedReceipt({
+  deliveryId,
+  providerMessageId,
+  senderId: canonicalRecipient,
+  expectedVersion: versionRenderedInTheSentAlert,
+  expiresMs,
+  replyToken // email only: original durable opaque token
+});
+```
+
+The callback loads the actual W06 event/delivery from the same protected database, requires persisted ACCEPTED/DELIVERED and exact provider ID, verifies the original accepted Client ticket/Task/customer/company/project, resolves the exact original Admin recipient, and checks current native W07 version before activating reply correlation. A claimed body flag, unknown delivery, bounced/pending receipt, changed recipient or stale version cannot activate it.
+
+The outbound adapter must save the original canonical recipient/version/token metadata durably before its first send. The owner invokes the callback after W06 commits its verified receipt; it cannot be called inside a provider's `send` implementation before W06 has persisted that receipt. Unknown or lost send confirmation needs the existing provider reconciliation first.
+
+Current assignment proof is re-read before notices and after awaited preparation. Nested immutable confirmation payloads prevent adapter mutation. WhatsApp and email delivery lanes start independently, reusing the existing W06 lane pattern; a slow WhatsApp attempt cannot prevent the email lane from starting.

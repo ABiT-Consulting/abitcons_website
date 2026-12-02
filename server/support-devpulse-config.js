@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { execFileSync } from "node:child_process";
 import { TimeSessionStore } from "./vendor/devpulse/time-session-store.mjs";
+import { createSupportMultiTime } from "./support-multi-time.js";
 import { createSupportDevPulseTimer } from "./support-devpulse-timer.js";
 
 const unavailable = reason => Object.assign(new Error(reason), { status: 503 });
@@ -41,7 +42,9 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       if (config.version !== 1 || config.environment !== "DEV" || config.erpSite !== erpSite ||
           !validId(config.ledgerId) || !validId(config.writerId) ||
           !Array.isArray(config.approvedDevProjectIds) || !config.approvedDevProjectIds.length ||
-          !config.approvedDevProjectIds.every(validId) || !isAbsolute(config.ledgerPath || "")) {
+          !config.approvedDevProjectIds.every(validId) || !isAbsolute(config.ledgerPath || "") ||
+          !config.nativeTimeSchema || !validId(config.nativeTimeSchema.timeZone) ||
+          !Number.isInteger(config.nativeTimeSchema.hoursPrecision) || !validId(config.nativeTimeSchema.revision)) {
         throw unavailable("A reviewed site-bound DEV timer configuration is required.");
       }
       const ledgerPath = realpathSync(config.ledgerPath);
@@ -81,8 +84,17 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
         throw unavailable("The reviewed DEV writer handoff is incomplete.");
       }
       store = new TimeSessionStore(ledgerPath);
-      const timer = createSupportDevPulseTimer({ erpSite, store, ledgerId: config.ledgerId, writerId: config.writerId,
-        writerConfigured: true, providers: { ...providers, assertWriter,
+      const scopedProviders = { ...providers, assertWriter,
+          readNativeTimeSchema: async scope => {
+            const schema = await providers.readNativeTimeSchema(scope);
+            if (schema?.verified !== true || schema.reviewed !== true || schema.erpSite !== erpSite ||
+                schema.timeZone !== config.nativeTimeSchema.timeZone ||
+                schema.hoursPrecision !== config.nativeTimeSchema.hoursPrecision ||
+                schema.revision !== config.nativeTimeSchema.revision) {
+              throw unavailable("Native time schema changed or is not pinned to the reviewed DEV writer.");
+            }
+            return schema;
+          },
           validate: async (scope, options) => {
             const result = await providers.validate(scope, options);
             const projectId = result.projectId || options.binding?.project_id;
@@ -90,8 +102,11 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
               throw unavailable("This project is outside the designated DEV timer scope.");
             }
             return result;
-          } } });
-      return { ...timer, close: () => store.db.close() };
+          } };
+      const timer = createSupportDevPulseTimer({ erpSite, store, ledgerId: config.ledgerId, writerId: config.writerId,
+        writerConfigured: true, providers: scopedProviders });
+      const multiTime = createSupportMultiTime({ erpSite, store, timer, providers: scopedProviders });
+      return { ...timer, multiTime, close: () => store.db.close() };
     } catch {
       store?.db?.close();
       return createSupportDevPulseTimer({ erpSite });

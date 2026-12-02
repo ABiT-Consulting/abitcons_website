@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { createErpSupportService } from "../server/erp-support.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
+import { createSupportMultiTime } from "../server/support-multi-time.js";
 import { createSupportDevPulseTimer } from "../server/support-devpulse-timer.js";
 import { TimeSessionStore } from "../server/vendor/devpulse/time-session-store.mjs";
 import { createApplicationRegistry } from "../server/support-applications.js";
@@ -160,7 +161,10 @@ async function withFixture(run, config = {}) {
       }
       const rows = type === "User" ? Object.values(users) : type === "Company" ? companies :
         type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files :
-        type === "Employee" ? employees : type === "Activity Type" ? activities : type === "Timesheet" ? timesheets :
+        type === "System Settings" ? [{ name: "System Settings", time_zone: "America/Adak", float_precision: "3" }] :
+        type === "DocType" ? [{ name: "Timesheet Detail", fields: [{ fieldname: "hours", fieldtype: "Float" },
+          { fieldname: "from_time", fieldtype: "Datetime" }, { fieldname: "to_time", fieldtype: "Datetime" }] }] :
+        type === "Property Setter" ? [] : type === "Employee" ? employees : type === "Activity Type" ? activities : type === "Timesheet" ? timesheets :
         type === "Timesheet Detail" ? timesheets.flatMap(doc => doc.time_logs.map((row, index) => ({ ...row,
           name: doc.name + "-" + index, parent: doc.name, parenttype: "Timesheet" }))) : null;
       if (rows) {
@@ -179,14 +183,20 @@ async function withFixture(run, config = {}) {
         timerEvents.push(structuredClone(input));
         return config.timer(input, { users, tasks, todos, timerEvents });
       }, ...config.timerFlags } : null;
-    const serviceOptions = { rootDir: directory, internalTaskTimer: timer, assignmentWritesEnabled: config.assignment === true };
+    const serviceOptions = { rootDir: directory, internalTaskTimer: timer, assignmentWritesEnabled: config.assignment === true,
+      assignmentContract: config.contractMissing !== true ? { version: 1, environment: "DEV", verified: true, erpSite: SITE,
+        nativeNotificationsSuppressed: true, assignmentApi: "frappe.desk.form.assign_to", reviewId: "synthetic-contract",
+        reviewedBy: "fixture-only", expiresAt: "2099-01-01T00:00:00Z", approvedDevProjectIds: config.approvedDevProjectIds || [PROJECT, OTHER_PROJECT] } : null };
     if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
     if (config.nativeTimer) {
       timerStore = new TimeSessionStore(join(directory, "authoritative-timer-fixture.sqlite"), { now: () => timeMs });
-      serviceOptions.timerFactory = ({ erpSite, providers }) => createSupportDevPulseTimer({ erpSite,
-        store: timerStore, ledgerId: "isolated-synthetic-ledger", writerId: "synthetic-only", writerConfigured: true,
-        providers: { ...providers, assertWriter: async () => ({ verified: true, erpSite, ledgerId: "isolated-synthetic-ledger",
-          writerId: "synthetic-only", exclusive: true, previousWriterFenced: true }) } });
+      serviceOptions.timerFactory = ({ erpSite, providers }) => {
+        const scopedProviders = { ...providers, assertWriter: async () => ({ verified: true, erpSite, ledgerId: "isolated-synthetic-ledger",
+          writerId: "synthetic-only", exclusive: true, previousWriterFenced: true }) };
+        const timer = createSupportDevPulseTimer({ erpSite, store: timerStore, ledgerId: "isolated-synthetic-ledger",
+          writerId: "synthetic-only", writerConfigured: true, providers: scopedProviders });
+        return { ...timer, multiTime: createSupportMultiTime({ erpSite, store: timerStore, timer, providers: scopedProviders }) };
+      };
     }
     service = createErpSupportService(serviceOptions);
     inspectDb = new DatabaseSync(dbPath);
@@ -941,4 +951,72 @@ test("W07 reassign retains old elapsed timer and W10 saves it without reassignin
     assert.equal(f.todos.filter(row => row.reference_name === OWN_TASK && row.allocated_to === STAFF && row.status === "Open").length, 0);
     assert.equal(f.timesheets.length, 1);
   }, { nativeTimer: true, assignment: true });
+});
+
+
+test("W11 shared API uses the same writer and conserves exact seconds in installed native timezone", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const taskIds = [OWN_TASK, "TASK-SHARED-2", "TASK-SHARED-3"];
+    for (const id of taskIds.slice(1)) {
+      f.tasks.push({ ...f.tasks.find(row => row.name === OWN_TASK), name: id });
+      f.todos.push({ name: "TODO-" + id, reference_type: "Task", reference_name: id, allocated_to: STAFF, status: "Open" });
+      f.workItems.record({ erpTaskId: id, origin: "INTERNAL", customerVisible: false }, { actor: ADMIN, reason: "Synthetic shared fixture" });
+      f.applications.assignPrimary({ erpTaskId: id, origin: "INTERNAL", company: COMPANY, projectId: PROJECT, applicationId: f.app.id },
+        { actor: ADMIN, reason: "Synthetic shared fixture", expectedRevision: 0 });
+    }
+    const response = await f.route("/api/support/time/shared", request, { method: "POST", body: {
+      requestId: "shared-integration-request-one", tasks: taskIds.map(taskId => ({ taskId, projectId: PROJECT, applicationId: f.app.id, weight: 1 })),
+      activity: "Development", description: "Verify exact shared allocation" } });
+    assert.equal(response.status, 200); assert.equal(response.value.mode, "SHARED");
+    f.advance(3601);
+    const stopped = await f.route("/api/support/time/shared/" + encodeURIComponent(response.value.id) + "/stop", request, { method: "POST", body: {} });
+    assert.equal(stopped.status, 200); assert.equal(stopped.value.verified, true);
+    assert.equal(stopped.value.elapsedSeconds, 3601);
+    assert.deepEqual(stopped.value.allocation.map(row => row.seconds), [1201,1200,1200]);
+    assert.equal(f.timesheets.length, 1);
+    assert.equal(f.timesheets[0].time_logs[0].from_time, "2026-12-01 21:00:00");
+    const again = await f.service.multiTimeAction(request, "shared", response.value.id, "stop", {});
+    assert.equal(again.timesheet, stopped.value.timesheet); assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true });
+});
+
+test("W11 manual stays unavailable without historical proof while independent mode remains usable", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const state = await f.service.getTimeState(request);
+    assert.equal(state.multi.available, true); assert.equal(state.multi.manualAvailable, false);
+    const started = await f.service.multiTimeCommand(request, "independent", { requestId: "independent-service-request-one",
+      taskId: OWN_TASK, applicationId: f.app.id, activity: "Development", description: "Independent clock fixture" });
+    assert.equal(started.status, "running");
+    f.advance(60);
+    const stopped = await f.service.timeAction(request, started.id, "stop", {});
+    assert.equal(stopped.saveState, "VERIFIED"); assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true });
+});
+
+
+test("native task and assignment writes fail before dispatch without reviewed notification suppression", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), admin = await f.login(ADMIN);
+    const options = await f.route("/api/support/internal-task-options", staff.request);
+    assert.equal(options.value.creationAvailable, false);
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, f.payload()), [503]);
+    const state = await f.route("/api/support/tasks/" + OWN_TASK + "/assignment", admin.request);
+    assert.equal(state.status, 200, state.text);
+    const assignment = await f.route("/api/support/tasks/" + OWN_TASK + "/assignment", admin.request,
+      { method: "POST", body: { requestId: "denied-unreviewed-contract", assignee: STAFF, action: "ASSIGN", expectedVersion: state.value.version } });
+    assert.equal(assignment.status, 503, assignment.text);
+    assert.equal(f.assignmentWrites().length, 0);
+  }, { assignment: true, contractMissing: true });
+});
+
+test("reviewed DEV assignment contract restricts native internal creation to its explicit projects", async () => {
+  await withFixture(async f => {
+    const admin = await f.login(ADMIN);
+    const options = await f.route("/api/support/internal-task-options", admin.request);
+    assert.deepEqual(options.value.projects.map(row => row.id), [PROJECT]);
+    await deniedBeforeNativeWrite(f, () => create(f, admin.request, f.payload({ projectId: OTHER_PROJECT,
+      applicationId: f.otherApp.id, assignee: OTHER })), [503]);
+  }, { approvedDevProjectIds: [PROJECT] });
 });

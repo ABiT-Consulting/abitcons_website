@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { TimeSessionService } from "./vendor/devpulse/time-session-service.mjs";
+import { createSupportTimeIntentWriter } from "./support-time-writer.js";
+export { verifySupportTimesheet } from "./support-time-writer.js";
 
 // Adapt the existing DevPulse state machine, not a second timesheet ledger.
 // This module never opens a database, changes DevPulse, or starts a worker.
@@ -12,49 +14,15 @@ const exact = (value, label, max = 180) => {
   return value;
 };
 const utcSecond = value => Math.floor(value / 1000) * 1000;
-const parts = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit",
-  day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-const erpTime = value => parts.format(new Date(value)).replace("T", " ");
 const parseJson = value => value ? JSON.parse(value) : null;
-const nativeDate = value => typeof value === "string" ? value.replace("T", " ").replace(/\.0+$/, "") : value;
-const proofNumber = value => typeof value === "number" || typeof value === "string" && value.trim() !== ""
-  ? Number(value) : NaN;
-
-/** Exact native readback of every intended line, including Draft/non-billable. */
-export function verifySupportTimesheet(doc, intent, expectedId) {
-  const body = intent?.body;
-  if (!body || !doc || doc.name !== expectedId || proofNumber(doc.docstatus) !== 0 ||
-      doc.company !== body.company || (doc.employee || null) !== (body.employee || null) ||
-      !Array.isArray(doc.time_logs) || doc.time_logs.length !== body.time_logs.length) return false;
-  if (doc.total_billable_hours != null && proofNumber(doc.total_billable_hours) !== 0) return false;
-  const used = new Set();
-  for (const wanted of body.time_logs) {
-    const candidates = doc.time_logs.map((line, index) => ({ line, index })).filter(({ line, index }) =>
-      !used.has(index) && line.task === wanted.task && line.project === wanted.project &&
-      line.activity_type === wanted.activity_type && proofNumber(line.is_billable) === 0 &&
-      nativeDate(line.from_time) === wanted.from_time && nativeDate(line.to_time) === wanted.to_time &&
-      line.description === wanted.description &&
-      Number.isFinite(proofNumber(line.hours)) &&
-      Math.abs(proofNumber(line.hours) * 3600 - wanted.hours * 3600) <= 0.001);
-    if (candidates.length !== 1) return false;
-    const match = candidates[0];
-    if (match.line.billable_hours != null && proofNumber(match.line.billable_hours) !== 0) return false;
-    for (const field of Object.keys(wanted).filter(key => key.startsWith("custom_"))) {
-      if (match.line[field] !== wanted[field]) return false;
-    }
-    used.add(match.index);
-  }
-  return true;
-}
-
 export function createSupportDevPulseTimer({ erpSite, store = null, providers = {}, writerConfigured = false,
   ledgerId = null, writerId = "support-v2" } = {}) {
   erpSite = exact(erpSite, "ERP site", 500).replace(/\/$/, "");
-  const necessary = ["validate", "assertWriter", "listActivities", "createTimesheet", "readTimesheet"];
+  const necessary = ["validate", "assertWriter", "listActivities", "createTimesheet", "readTimesheet", "readNativeTimeSchema"];
   const available = Boolean(writerConfigured && store?.db && ledgerId && necessary.every(key => typeof providers[key] === "function"));
   const unavailable = () => fail(503, "The authoritative DevPulse timer writer is not configured for this DEV environment.");
   if (!available) return Object.freeze({
-    available: false, supportsIdempotency: false, start: unavailable, pause: unavailable, resume: unavailable,
+    available: false, supportsIdempotency: false, supportsIndependent: false, start: unavailable, pause: unavailable, resume: unavailable,
     stop: unavailable, reconcile: unavailable, listActivities: unavailable,
     status: async () => ({ available: false, complete: false, active: [], history: [],
       unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" }),
@@ -90,6 +58,12 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       BEFORE UPDATE OF erp_site,erp_user,body_json,body_hash,correlation,seconds ON support_timer_saves
       BEGIN SELECT RAISE(ABORT,'Frozen SaveIntent is immutable'); END;
   `);
+  if (!db.prepare("PRAGMA table_info(support_timer_bindings)").all().some(column => column.name === "mode")) {
+    db.exec("ALTER TABLE support_timer_bindings ADD COLUMN mode TEXT NOT NULL DEFAULT 'SINGLE' CHECK(mode IN ('SINGLE','INDEPENDENT'))");
+  }
+  if (!db.prepare("PRAGMA table_info(support_timer_bindings)").all().some(column => column.name === "native_schema_json")) {
+    db.exec("ALTER TABLE support_timer_bindings ADD COLUMN native_schema_json TEXT");
+  }
   db.prepare("INSERT OR IGNORE INTO support_devpulse_ledger_identity VALUES(1,?,?,?)").run(erpSite, ledgerId, writerId);
   const identity = db.prepare("SELECT * FROM support_devpulse_ledger_identity WHERE singleton=1").get();
   if (identity.erp_site !== erpSite || identity.ledger_id !== ledgerId || identity.writer_id !== writerId) {
@@ -143,6 +117,8 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     }
     return result;
   };
+  const nativeWriter = createSupportTimeIntentWriter({ db, erpSite, now,
+    providers: { ...providers, assertWriter } });
   const dto = (scope, row) => {
     const b = binding(scope, row.id);
     const state = saved(row.id);
@@ -150,7 +126,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     return { verified: raw.status === "completed" ? state?.state === "VERIFIED" : ["running", "paused", "discarded"].includes(raw.status),
       id: raw.id, taskId: b.task_id, projectId: b.project_id, erpUser: scope.erpUser, erpSite,
       applicationId: b.application_id, application: parseJson(b.application_json), company: b.company,
-      activity: b.activity, status: raw.status, elapsedSeconds: state?.seconds ?? raw.elapsedSeconds,
+      activity: b.activity, mode: b.mode, status: raw.status, elapsedSeconds: state?.seconds ?? raw.elapsedSeconds,
       startedAt: raw.startedAt, endedAt: raw.endedAt, serverNow: raw.serverNow,
       timesheet: state?.state === "VERIFIED" ? state.timesheet : null,
       saveState: state?.state || "NOT_REQUESTED", errorCode: raw.errorCode };
@@ -179,23 +155,32 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     if (!description || description.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(description)) {
       fail(422, "Use a timer description of 1–1000 characters.");
     }
-    return { requestId, taskId: exact(raw.taskId, "Task"), projectId: exact(raw.projectId, "Project"),
+    const mode = raw.mode || "SINGLE";
+    if (!["SINGLE", "INDEPENDENT"].includes(mode)) fail(422, "Choose Single or Independent timer mode.");
+    return { requestId, mode, taskId: exact(raw.taskId, "Task"), projectId: exact(raw.projectId, "Project"),
       applicationId: exact(raw.applicationId, "application"), activity: raw.activity ? exact(raw.activity, "activity") : null,
       description };
   };
   const start = async raw => {
     const scope = scopeOf(raw), input = canonical(raw);
     const requestHash = sha(JSON.stringify(input));
+    const legacyInput = { ...input }; delete legacyInput.mode;
+    const legacyHash = input.mode === "SINGLE" ? sha(JSON.stringify(legacyInput)) : null;
+    const requestMatches = previous => previous.payload_hash === requestHash ||
+      legacyHash && previous.payload_hash === legacyHash &&
+      db.prepare("SELECT mode FROM support_timer_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
+        .get(previous.session_id, erpSite, scope.erpUser)?.mode === "SINGLE";
     await validate(scope, "identity");
     const previous = db.prepare("SELECT * FROM support_timer_requests WHERE erp_site=? AND erp_user=? AND request_id=?")
       .get(erpSite, scope.erpUser, input.requestId);
     if (previous) {
-      if (previous.payload_hash !== requestHash) fail(409, "This timer request was already used with different details.");
+      if (!requestMatches(previous)) fail(409, "This timer request was already used with different details.");
       return dto(scope, store.get(previous.session_id, scope.erpUser));
     }
     const activities = await listActivities(scope);
     const activity = input.activity || activities.activities.find(x => x.name === "Development")?.name || activities.activities[0]?.name;
     if (!activity || !activities.activities.some(x => x.name === activity)) fail(422, "Choose an existing ERP activity.");
+    const nativeSchema = await nativeWriter.readSchema(scope);
     await assertWriter(scope);
     const proof = await validate(scope, "start", { ...input, activity });
     const app = { applicationId: proof.application.applicationId, name: proof.application.name,
@@ -205,18 +190,24 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       const existing = db.prepare("SELECT * FROM support_timer_requests WHERE erp_site=? AND erp_user=? AND request_id=?")
         .get(erpSite, scope.erpUser, input.requestId);
       if (existing) {
-        if (existing.payload_hash !== requestHash) fail(409, "This timer request was already used with different details.");
+        if (!requestMatches(existing)) fail(409, "This timer request was already used with different details.");
         return { conflict: false, session: store.present(store.get(existing.session_id, scope.erpUser)) };
       }
-      if (store.actives(scope.erpUser).length) fail(409, "Finish the existing timer before starting a single timer.");
+      const active = store.actives(scope.erpUser);
+      if (input.mode === "SINGLE" && active.length) fail(409, "Finish the existing timer before starting a single timer.");
+      if (input.mode === "INDEPENDENT" && (active.length >= 8 || active.some(row => {
+        const known = db.prepare("SELECT mode FROM support_timer_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
+          .get(row.id, erpSite, scope.erpUser);
+        return !known || known.mode !== "INDEPENDENT";
+      }))) fail(409, "Independent mode permits up to eight clocks and cannot mix with Single or legacy timers.");
       const sharedExists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_sessions'").get();
       if (sharedExists && db.prepare("SELECT 1 FROM shared_sessions WHERE user=? AND status IN ('running','paused','syncing','needs_review') LIMIT 1")
         .get(scope.erpUser)) fail(409, "Finish the shared timer before starting a single timer.");
       const result = callback();
       if (result.conflict) fail(409, "An unsettled timer already exists.");
-      db.prepare("INSERT INTO support_timer_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      db.prepare("INSERT INTO support_timer_bindings(session_id,erp_site,erp_user,company,task_id,project_id,application_id,application_json,employee,activity,description,assignment_json,created_ms,mode,native_schema_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
         result.session.id, erpSite, scope.erpUser, proof.company, input.taskId, input.projectId, input.applicationId,
-        JSON.stringify(app), proof.employee.name, activity, input.description, JSON.stringify(proof.assignment), now());
+        JSON.stringify(app), proof.employee.name, activity, input.description, JSON.stringify(proof.assignment), now(), input.mode, JSON.stringify(nativeSchema));
       db.prepare("INSERT INTO support_timer_requests VALUES(?,?,?,?,?,?)").run(
         erpSite, scope.erpUser, input.requestId, requestHash, result.session.id, now());
       audit(scope, result.session.id, "STARTED", requestHash);
@@ -256,16 +247,17 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     }
     const correlation = "[SupportTimer v2 " + sha(erpSite).slice(0, 16) + ":" + b.session_id + "]";
     const app = parseJson(b.application_json);
-    const lines = segments.filter(x => x.to_ms > x.from_ms).map(segment => {
+    const nativeSchema = parseJson(b.native_schema_json);
+    if (!nativeSchema) fail(503, "This timer predates the reviewed native time mapping; migration review is required.");
+    const rows = segments.filter(x => x.to_ms > x.from_ms).map(segment => {
       const seconds = (segment.to_ms - segment.from_ms) / 1000;
       const attribution = { erpSite, erpUser: scope.erpUser, applicationId: b.application_id,
         applicationCode: app.code, applicationName: app.name, category: app.category, seconds };
-      return { activity_type: b.activity, from_time: erpTime(segment.from_ms), to_time: erpTime(segment.to_ms),
-        hours: seconds / 3600, project: b.project_id, task: b.task_id, is_billable: 0, billable_hours: 0,
+      return { activity: b.activity, fromMs: segment.from_ms, toMs: segment.to_ms,
+        projectId: b.project_id, taskId: b.task_id,
         description: b.description + "\n" + correlation + "\n[Support attribution " + JSON.stringify(attribution) + "]" };
     });
-    const body = { doctype: "Timesheet", docstatus: 0, company: b.company, employee: b.employee, time_logs: lines };
-    return { body, correlation, seconds: segments.reduce((sum, x) => sum + (x.to_ms - x.from_ms) / 1000, 0) };
+    return nativeWriter.prepareIntent(scope, { nativeSchema, company: b.company, employee: b.employee, rows, correlation });
   };
   const freeze = (scope, b) => {
     const currentStore = facade();
@@ -275,99 +267,55 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       const result = callback();
       if (result.missing || result.invalid) fail(409, "Only a running or paused timer can be stopped.");
       const intent = makeIntent(scope, b, result.segments);
-      const json = JSON.stringify(intent.body), stamp = now();
-      db.prepare("INSERT INTO support_timer_saves VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
-        b.session_id, erpSite, scope.erpUser, json, sha(json), intent.correlation, intent.seconds,
-        intent.seconds ? "PENDING" : "ZERO_DURATION", null, stamp, stamp);
-      audit(scope, b.session_id, "SAVE_INTENT_FROZEN", sha(json));
+      nativeWriter.record(scope, { sessionId: b.session_id, ...intent });
+      audit(scope, b.session_id, "SAVE_INTENT_FROZEN", sha(JSON.stringify(intent.body)));
       return result;
     });
     currentStore.beginStop(b.session_id, scope.erpUser);
   };
-  const uncertain = (scope, id, code) => {
-    if (saved(id)?.state === "VERIFIED") return dto(scope, store.get(id, scope.erpUser));
-    db.prepare("UPDATE support_timer_saves SET state='UNCERTAIN',updated_ms=? WHERE session_id=? AND state<>'VERIFIED'")
-      .run(now(), id);
-    store.needsReview(id, scope.erpUser, code);
-    audit(scope, id, "NATIVE_CONFIRMATION_PENDING", code);
-    return dto(scope, store.get(id, scope.erpUser));
-  };
-  const confirm = (scope, id, timesheet, doc) => {
-    const intent = saved(id);
-    if (!intent || !verifySupportTimesheet(doc, { body: parseJson(intent.body_json) }, timesheet)) return null;
-    return store.transaction(() => {
-      const row = store.get(id, scope.erpUser);
+  const writerHooks = (scope, b) => ({
+    validate: async (_scope, { stage }) => validate(scope, stage, { binding: b }),
+    onDispatch: ({ bodyHash }) => audit(scope, b.session_id, "NATIVE_SAVE_DISPATCHED", bodyHash),
+    onPending: ({ errorCode }) => {
+      db.prepare("UPDATE sessions SET status='needs_review',error_code=?,updated_ms=? WHERE id=? AND user=? AND status IN ('syncing','needs_review')")
+        .run(errorCode, now(), b.session_id, scope.erpUser);
+      audit(scope, b.session_id, "NATIVE_CONFIRMATION_PENDING", errorCode);
+    },
+    onVerified: ({ timesheet }) => {
+      const row = store.get(b.session_id, scope.erpUser);
       if (row.status === "completed") {
-        if (row.timesheet !== timesheet || saved(id)?.state !== "VERIFIED") fail(409, "Timer reconciliation conflicts with the existing verified result.");
-        return dto(scope, row);
+        if (row.timesheet !== timesheet) fail(409, "Timer reconciliation conflicts with the existing verified result.");
+        return;
       }
       if (!["syncing", "needs_review"].includes(row.status)) fail(409, "Timer is not awaiting native confirmation.");
       db.prepare("UPDATE sessions SET status='completed',timesheet=?,error_code=NULL,updated_ms=? WHERE id=? AND user=?")
-        .run(timesheet, now(), id, scope.erpUser);
-      db.prepare("UPDATE support_timer_saves SET state='VERIFIED',timesheet=?,updated_ms=? WHERE session_id=?")
-        .run(timesheet, now(), id);
-      audit(scope, id, "NATIVE_DRAFT_VERIFIED", timesheet);
-      return dto(scope, store.get(id, scope.erpUser));
-    });
-  };
+        .run(timesheet, now(), b.session_id, scope.erpUser);
+      audit(scope, b.session_id, "NATIVE_DRAFT_VERIFIED", timesheet);
+    },
+  });
   const reconcile = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id);
     await validate(scope, "reconcile", { binding: b });
-    const intent = saved(id);
-    if (!intent) return dto(scope, store.get(id, scope.erpUser));
-    if (["PENDING", "VERIFIED", "ZERO_DURATION"].includes(intent.state)) return dto(scope, store.get(id, scope.erpUser));
-    let ids = intent.timesheet ? [intent.timesheet] : [];
-    if (!ids.length && typeof providers.resolveSaveIntent === "function") {
-      let result;
-      try { result = await providers.resolveSaveIntent(scope, { sessionId: id, correlation: intent.correlation, bodyHash: intent.body_hash }); }
-      catch { return uncertain(scope, id, "NATIVE_RECONCILIATION_UNAVAILABLE"); }
-      if (result?.complete !== true || !Array.isArray(result.matches)) return uncertain(scope, id, "NATIVE_RECONCILIATION_INCOMPLETE");
-      ids = [...new Set(result.matches.map(x => x?.name).filter(x => typeof x === "string" && x))];
-    }
-    if (ids.length !== 1) return uncertain(scope, id, ids.length ? "AMBIGUOUS_NATIVE_TIME" : "NATIVE_TIME_NOT_FOUND");
-    try {
-      const doc = await providers.readTimesheet(scope, ids[0]);
-      return confirm(scope, id, ids[0], doc) || uncertain(scope, id, "NATIVE_TIME_MISMATCH");
-    } catch (error) {
-      if (error.status === 403 || error.status === 401) throw error;
-      return uncertain(scope, id, "NATIVE_READBACK_UNAVAILABLE");
-    }
+    if (saved(id)) await nativeWriter.reconcile(scope, id, writerHooks(scope, b));
+    return dto(scope, store.get(id, scope.erpUser));
   };
   const stop = async (raw, id) => {
     const scope = scopeOf(raw), b = binding(scope, id);
     await validate(scope, "stop", { binding: b });
     if (["completed", "discarded"].includes(store.get(id, scope.erpUser).status)) return dto(scope, store.get(id, scope.erpUser));
     if (!saved(id)) freeze(scope, b);
-    let intent = saved(id);
+    const intent = saved(id);
     if (intent.state === "ZERO_DURATION") {
       if (store.get(id, scope.erpUser).status === "syncing") store.discardEmpty(id, scope.erpUser);
       return dto(scope, store.get(id, scope.erpUser));
     }
-    if (["DISPATCHED", "UNCERTAIN", "VERIFIED"].includes(intent.state)) return reconcile(scope, id);
-    try {
-      await assertWriter(scope);
-      await validate(scope, "save", { binding: b });
-    } catch (error) {
-      // No native call was dispatched. Preserve the frozen intent for a safe
-      // same-intent retry after configuration/identity is corrected.
-      audit(scope, id, "SAVE_BLOCKED_BEFORE_DISPATCH", "WRITER_OR_MAPPING_UNVERIFIED");
+    try { await nativeWriter.send(scope, id, writerHooks(scope, b)); }
+    catch (error) {
+      if (saved(id)?.state === "PENDING") audit(scope, id, "SAVE_BLOCKED_BEFORE_DISPATCH", "WRITER_OR_MAPPING_UNVERIFIED");
       error.timer = dto(scope, store.get(id, scope.erpUser));
       throw error;
     }
-    const claim = db.prepare("UPDATE support_timer_saves SET state='DISPATCHED',updated_ms=? WHERE session_id=? AND state='PENDING'")
-      .run(now(), id);
-    if (Number(claim.changes) !== 1) return reconcile(scope, id);
-    audit(scope, id, "NATIVE_SAVE_DISPATCHED", intent.body_hash);
-    try {
-      const result = await providers.createTimesheet(scope, parseJson(intent.body_json));
-      const timesheet = exact(result?.name, "native Timesheet ID");
-      db.prepare("UPDATE support_timer_saves SET timesheet=?,updated_ms=? WHERE session_id=? AND state<>'VERIFIED'")
-        .run(timesheet, now(), id);
-      const doc = await providers.readTimesheet(scope, timesheet);
-      return confirm(scope, id, timesheet, doc) || uncertain(scope, id, "NATIVE_TIME_MISMATCH");
-    } catch {
-      return uncertain(scope, id, "NATIVE_SAVE_UNCERTAIN");
-    }
+    return dto(scope, store.get(id, scope.erpUser));
   };
   const status = async raw => {
     const scope = scopeOf(raw);
@@ -380,5 +328,6 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       history: store.recent(scope.erpUser, 50).filter(own).map(row => dto(scope, row)),
       existingLedgerConflict: legacy.length > 0 };
   };
-  return Object.freeze({ available: true, supportsIdempotency: true, start, pause, resume, stop, reconcile, status, listActivities });
+  return Object.freeze({ available: true, supportsIdempotency: true, supportsIndependent: true, nativeWriter,
+    start, pause, resume, stop, reconcile, status, listActivities });
 }

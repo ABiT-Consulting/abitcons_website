@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
+import { readSupportAssignmentContract } from "./support-assignment-config.js";
 import { configuredDevPulseFactory } from "./support-devpulse-config.js";
 import { createSupportV2Routes } from "./support-v2-routes.js";
 
@@ -40,6 +41,9 @@ const loadEnvFile = (envPath) => {
 const loadEnvironment = () => {
   loadEnvFile(resolve(rootDir, ".env"));
 
+  if (process.env.ERPNEXT_SUPPORT_ENV_PATH) {
+    loadEnvFile(resolve(process.env.ERPNEXT_SUPPORT_ENV_PATH));
+  }
   if (process.env.ODOO_ENV_PATH) {
     loadEnvFile(resolve(process.env.ODOO_ENV_PATH));
   }
@@ -47,7 +51,8 @@ const loadEnvironment = () => {
 
 loadEnvironment();
 
-const erpSupport = createErpSupportService({ rootDir, timerFactory: configuredDevPulseFactory() });
+const erpSupport = createErpSupportService({ rootDir, timerFactory: configuredDevPulseFactory(),
+  assignmentContract: readSupportAssignmentContract() });
 const port = Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");

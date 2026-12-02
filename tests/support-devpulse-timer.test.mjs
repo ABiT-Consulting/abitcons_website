@@ -42,6 +42,8 @@ function fixture(t) {
       return { verified: state.writer, exclusive: state.writer, previousWriterFenced: state.writer,
         erpSite: SITE, ledgerId: "fixture-ledger-1", writerId: "support-v2" };
     },
+    async readNativeTimeSchema() { return state.nativeSchema || { verified: true, reviewed: true, erpSite: SITE,
+      timeZone: "Asia/Dubai", hoursPrecision: 9, revision: "fixture-dubai-precision9" }; },
     async listActivities() { return { complete: true, activities: [{ name: "Development" }, { name: "Support" }] }; },
     async createTimesheet(scope, body) {
       state.posted.push(clone(body));
@@ -260,7 +262,7 @@ test("W10 ambiguous or incomplete native reconciliation stays Pending and never 
   f.state.onResolve = async () => ({ complete: false, matches: [] });
   assert.equal((await f.timer.reconcile(CTX, session.id)).saveState, "UNCERTAIN");
   f.state.onResolve = async () => ({ complete: true, matches: [{ name: "TS-A" }, { name: "TS-B" }] });
-  assert.equal((await f.timer.stop(CTX, session.id)).errorCode, "NATIVE_SAVE_UNCERTAIN");
+  assert.equal((await f.timer.stop(CTX, session.id)).errorCode, "AMBIGUOUS_NATIVE_TIME");
   assert.equal(f.state.posted.length, 1);
 });
 
@@ -421,5 +423,106 @@ test("W10 server clock rollback cannot overlap an already frozen pause segment",
   await assert.rejects(() => f.timer.resume(CTX, session.id), { status: 409 });
   assert.equal(f.store.get(session.id, USER).status, "paused");
   assert.equal(f.state.posted.length, 0);
+  assert.equal(f.store.present(f.store.get(session.id, USER)).elapsedSeconds, 60);
+});
+
+
+test("W11 independent mode reuses one ledger for up to eight unique clocks", async t => {
+  const f = fixture(t);
+  const rows = [];
+  for (let index = 0; index < 8; index++) rows.push(await f.timer.start({ ...INPUT,
+    mode: "INDEPENDENT", requestId: "independent-request-" + index, taskId: "TASK-INDEPENDENT-" + index }));
+  assert.equal(f.store.actives(USER).length, 8);
+  assert.ok((await f.timer.status(CTX)).active.every(row => row.mode === "INDEPENDENT"));
+  await assert.rejects(() => f.timer.start({ ...INPUT, mode: "INDEPENDENT", requestId: "independent-request-nine", taskId: "TASK-NINE" }), { status: 409 });
+  await assert.rejects(() => f.timer.start(INPUT), { status: 409 });
+  f.advance(60000);
+  assert.equal((await f.timer.stop(CTX, rows[0].id)).elapsedSeconds, 60);
+  assert.equal(f.store.actives(USER).length, 7);
+  assert.equal(f.state.posted.length, 1); assert.equal(f.state.posted[0].time_logs[0].is_billable, 0);
+});
+
+test("W11 independent mode cannot mix with a running Single timer or duplicate its Task", async t => {
+  const f = fixture(t); await f.timer.start(INPUT);
+  await assert.rejects(() => f.timer.start({ ...INPUT, mode: "INDEPENDENT", requestId: "independent-new-request", taskId: "TASK-TWO" }), { status: 409 });
+  assert.equal(f.store.actives(USER).length, 1);
+});
+
+test("W11 independent native overlap rejection retains exact time as Needs Review", async t => {
+  const f = fixture(t);
+  const a = await f.timer.start({ ...INPUT, mode: "INDEPENDENT" });
+  const b = await f.timer.start({ ...INPUT, mode: "INDEPENDENT", requestId: "independent-second-request", taskId: "TASK-TWO" });
+  f.advance(65000); f.state.onPost = async () => { throw new Error("Native ERP overlap validation"); };
+  const pending = await f.timer.stop(CTX, a.id);
+  assert.equal(pending.status, "needs_review"); assert.equal(pending.elapsedSeconds, 65);
+  assert.equal(pending.verified, false); assert.equal(f.store.get(b.id, USER).status, "running");
+  await f.timer.stop(CTX, a.id); assert.equal(f.state.posted.length, 1);
+});
+
+test("W10 pre-mode Start request remains idempotent after the W11 binding migration", async t => {
+  const f = fixture(t); const original = await f.timer.start(INPUT);
+  const payload = { requestId: INPUT.requestId, taskId: INPUT.taskId, projectId: INPUT.projectId,
+    applicationId: INPUT.applicationId, activity: INPUT.activity, description: INPUT.description };
+  // Fixture emulates the previous persisted hash; no business data is edited.
+  f.store.db.exec("DROP TRIGGER support_timer_request_immutable");
+  f.store.db.prepare("UPDATE support_timer_requests SET payload_hash=?").run(createHash("sha256").update(JSON.stringify(payload)).digest("hex"));
+  const timer = f.reopen();
+  assert.equal((await timer.start(INPUT)).id, original.id);
+  assert.equal(f.store.actives(USER).length, 1);
+});
+
+
+test("W10 installed America/Adak native zone and precision3 preserve exact UTC seconds", async t => {
+  const f = fixture(t);
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE,
+    timeZone: "America/Adak", hoursPrecision: 3, revision: "reviewed-adak-precision3" };
+  const session = await f.timer.start(INPUT); f.advance(61000);
+  f.state.onRead = async (_scope, id) => {
+    const doc = clone(f.state.docs.get(id));
+    doc.time_logs = doc.time_logs.map(line => ({ ...line, hours: Number(line.hours.toFixed(3)) }));
+    return doc;
+  };
+  const saved = await f.timer.stop(CTX, session.id);
+  assert.equal(saved.status, "completed"); assert.equal(saved.elapsedSeconds, 61);
+  const line = f.state.posted[0].time_logs[0];
+  assert.equal(line.from_time, "2026-12-01 19:00:00");
+  assert.equal(line.to_time, "2026-12-01 19:01:01");
+  assert.match(line.description, /Support UTC 2026-12-02T05:00:00.000Z/);
+  assert.equal(JSON.parse(f.save(session.id).native_schema_json).hoursPrecision, 3);
+  assert.equal(JSON.parse(f.save(session.id).segments_json)[0].fromMs, Date.UTC(2026,11,2,5));
+});
+
+test("W10 unknown or unreviewed native timezone cannot start a timer", async t => {
+  const f = fixture(t);
+  f.state.nativeSchema = { verified: true, reviewed: false, erpSite: SITE,
+    timeZone: "America/Adak", hoursPrecision: 3, revision: "unreviewed" };
+  await assert.rejects(() => f.timer.start(INPUT), { status: 503 });
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE,
+    timeZone: "Not/AZone", hoursPrecision: 3, revision: "invalid" };
+  await assert.rejects(() => f.timer.start(INPUT), { status: 503 });
+  assert.equal(f.store.actives(USER).length, 0);
+});
+
+test("W10 native timezone or precision change freezes same intent before any native dispatch", async t => {
+  const f = fixture(t); const session = await f.timer.start(INPUT); f.advance(61000);
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE,
+    timeZone: "America/Adak", hoursPrecision: 3, revision: "changed-native-schema" };
+  await assert.rejects(() => f.timer.stop(CTX, session.id), { status: 503 });
+  assert.equal(f.save(session.id).state, "PENDING"); assert.equal(f.save(session.id).seconds, 61);
+  assert.equal(f.state.posted.length, 0);
+});
+
+test("W10 native daylight-saving crossing is retained for reviewed mapping without posting misleading hours", async t => {
+  const f = fixture(t);
+  f.state.now = Date.UTC(2026, 10, 1, 10, 59, 30);
+  f.state.nativeSchema = { verified: true, reviewed: true, erpSite: SITE,
+    timeZone: "America/Adak", hoursPrecision: 3, revision: "reviewed-adak-precision3" };
+  const session = await f.timer.start(INPUT); f.advance(60000);
+  await assert.rejects(() => f.timer.stop(CTX, session.id), { status: 409 });
+  assert.equal(f.state.posted.length, 0);
+  assert.equal(f.store.get(session.id, USER).status, "syncing");
+  assert.equal(f.save(session.id).state, "PENDING");
+  assert.equal(f.save(session.id).seconds, 60);
+  f.advance(120000);
   assert.equal(f.store.present(f.store.get(session.id, USER)).elapsedSeconds, 60);
 });

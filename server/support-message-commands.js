@@ -9,7 +9,16 @@ const text = (value, label, max = 300) => {
   return value;
 };
 const channels = new Set(["whatsapp", "email"]);
-const immutable = value => Object.freeze(structuredClone(value));
+const immutable = value => {
+  const copy = structuredClone(value);
+  const freeze = child => {
+    if (child && typeof child === "object" && !Object.isFrozen(child)) {
+      Object.values(child).forEach(freeze); Object.freeze(child);
+    }
+    return child;
+  };
+  return freeze(copy);
+};
 let savepointId = 0;
 function atomic(db, action) {
   const name = "support_message_" + (++savepointId);
@@ -134,7 +143,8 @@ export function createSupportMessageCommands({
   }
   const activeLease = row => Boolean(row.lease_token && row.lease_until > now());
   const context = row => immutable({ erpSite, erpUser: row.erp_user,
-    channel: row.channel.toUpperCase(), messageId: row.provider_message_id });
+    channel: row.channel.toUpperCase(), messageId: row.provider_message_id,
+    accountId: row.account_id, senderHash: row.sender_hash });
   async function authorize(row) {
     if (typeof providers.verifyAdmin !== "function") throw fail("Current Admin verification is unavailable.", 503);
     const result = await providers.verifyAdmin({ erpSite, erpUser: row.erp_user, channel: row.channel,
@@ -474,7 +484,12 @@ export function createSupportMessageCommands({
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw fail("Invalid delivery batch.");
     const rows = db.prepare("SELECT delivery_id FROM support_message_deliveries WHERE erp_site=? AND status NOT IN ('ACCEPTED','DELIVERED','BOUNCED','REVOKED','SUPERSEDED') ORDER BY CASE channel WHEN 'whatsapp' THEN 0 ELSE 1 END,created_ms,delivery_id LIMIT ?").all(erpSite, limit);
     const results = [];
-    for (const row of rows) results.push(await dispatch(row.delivery_id));
+    const lane = async channel => {
+      for (const row of rows) if (deliveryRow(row.delivery_id).channel === channel)
+        results.push(await dispatch(row.delivery_id));
+    };
+    const lanes = await Promise.allSettled([lane("whatsapp"), lane("email")]);
+    if (lanes.some(result => result.status === "rejected")) throw fail("Message delivery worker requires reconciliation.", 503);
     return immutable({ processed: results.length, results });
   }
   async function processReplies({ limit = 100 } = {}) {

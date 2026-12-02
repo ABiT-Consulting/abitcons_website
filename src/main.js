@@ -132,6 +132,8 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
       error.result = data.result;
     }
     if (data.assignment && typeof data.assignment === "object") error.assignment = data.assignment;
+    if (data.timer && typeof data.timer === "object") error.timer = data.timer;
+    if (data.manual && typeof data.manual === "object") error.manual = data.manual;
     if (withResponseMeta && (path === "/api/support/tickets" || path.startsWith("/api/support/ticket-intake/"))) {
       if (data.intake && typeof data.intake === "object") error.intake = data.intake;
       if (data.intakeRecorded === false) error.intakeRecorded = false;
@@ -1023,15 +1025,26 @@ if (supportPortal) {
     if (event.target.closest("[data-assignment-resume]")) operationsController.resumeAssignment();
   });
   operationViews.time.addEventListener("submit", event => {
-    if (!event.target.matches("[data-time-start]")) return;
+    if (!event.target.matches("[data-time-start], [data-time-shared-start], [data-time-independent-start], [data-time-manual-save]")) return;
     event.preventDefault(); if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
-    operationsController.startTime(Object.fromEntries(new FormData(event.target)));
+    const data = new FormData(event.target), values = Object.fromEntries(data);
+    if (event.target.matches("[data-time-start]")) operationsController.startTime(values);
+    else if (event.target.matches("[data-time-independent-start]")) operationsController.startIndependent(values);
+    else {
+      values.tasks = data.getAll("taskIds").map(taskId => ({ taskId, weight: Number(data.get("weight:" + taskId) || 1) }));
+      if (event.target.matches("[data-time-shared-start]")) operationsController.startShared(values);
+      else operationsController.saveManual(values);
+    }
   });
   operationViews.time.addEventListener("click", event => {
     if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
     if (event.target.closest("[data-time-refresh]")) operationsController.loadTime();
     const button = event.target.closest("[data-time-action]");
     if (button && !button.disabled) operationsController.timerAction(button.dataset.timeId, button.dataset.timeAction);
+    const multi = event.target.closest("[data-multi-action]");
+    if (multi && !multi.disabled) operationsController.multiAction(multi.dataset.multiKind, multi.dataset.multiId, multi.dataset.multiAction);
+    const retryMulti = event.target.closest("[data-time-multi-retry]");
+    if (retryMulti && !retryMulti.disabled) operationsController.retryMulti(retryMulti.dataset.timeMultiRetry);
   });
 
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";

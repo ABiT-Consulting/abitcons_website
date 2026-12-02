@@ -16,7 +16,7 @@ Read-only discovery on 2026-12-02 found the active DevPulse `server.mjs` configu
 - Pending Review is denied even if a native assignment already exists. Resume performs the same current eligibility checks. An old assignee can stop an already-owned timer to preserve elapsed evidence after reassignment; current identity remains required.
 - Start request identity, native assignment snapshot, Employee/company/application snapshot and original DevPulse session are committed atomically. Duplicate requests return the same timer. Changed payloads conflict.
 - Single mode cannot overlap an existing unsettled legacy or Support single timer or a shared timer in the same ledger. Original elapsed state is preserved.
-- Original DevPulse pause/resume and session storage are reused. Server clock boundaries are UTC integer seconds; idle pauses allocate no time. Browser sleep/restart does not substitute a client clock.
+- Original DevPulse pause/resume and session storage are reused. Server clock boundaries are UTC integer seconds; idle pauses allocate no time. Browser sleep/restart does not substitute a client clock. Native timestamps use the freshly verified ERP site time zone; reporting dates remain Asia/Dubai independently.
 - Stop freezes measured segments and one immutable SaveIntent before the native write. Every intended row is Draft and non-billable. The user cannot provide native docstatus, billing or Employee fields.
 - A native response ID is persisted before readback. Success requires an exact Timesheet ID/company/Employee/docstatus and an exact, complete one-to-one match of all intended rows: Task, Project, activity, interval, hours, non-billable values and immutable site/user/application/seconds attribution.
 - A native timeout or mismatched readback leaves preserved seconds in Needs Review. Neither another Stop nor process restart repeats a dispatched POST. Reconciliation reads the known ID or exactly one native correlation match.
@@ -33,7 +33,7 @@ createSupportDevPulseTimer({
   writerId: "support-v2",
   providers: {
     validate, assertWriter, listActivities,
-    createTimesheet, readTimesheet,
+    createTimesheet, readTimesheet, readNativeTimeSchema,
     resolveSaveIntent,     // optional: read-only complete correlation lookup
   },
 })
@@ -72,10 +72,25 @@ Focused Azure-only candidates are in `tests/support-devpulse-timer.test.mjs` and
 1. Confirm the actual Support DEV backend and native DEV record scope. A fixed production system-of-record hostname alone does not establish authorization to use arbitrary live tasks for synthetic timer writes.
 2. Provide the designated DEV user/Employee and project/company mapping. Root's read-only ERP checkpoint found no exact Employee for Ruman; that must be resolved in the authorized DEV scope before his timer can start.
 3. Establish the single authoritative writer and ledger identity, including old-writer fencing and reconciliation. No live DevPulse mutation or extra writer was activated by this package.
-4. Confirm installed Timesheet precision/schema. This candidate's hours matcher allows only 0.001 second numerical variance. An ERP field rounding hours to five decimals may reject an otherwise equal integer interval; it stays Needs Review until a reviewed precision-aware schema contract proves exact native seconds.
+4. Root's read-only native settings evidence identifies America/Adak and global float precision 3 at erp.abit.ai, not Asia/Dubai. The adapter now requires a reviewed, configuration-pinned native timezone/precision/revision proof and freezes it with every session and SaveIntent. Native payload hours retain exact seconds/3600; native readback accepts the exact value or the precisely reviewed rounding, while exact UTC interval markers and native from/to fields prove integer elapsed seconds. A settings change blocks dispatch and preserves the frozen intent. Intervals spanning an offset transition remain frozen PENDING for reviewed interval mapping; no misleading native duration is posted. Installed field-level overrides and the real native workflow still require acceptance.
 5. Application snapshot and canonical user/seconds attribution currently use an exact immutable description marker. No installed native custom application/seconds fields have been verified. Such a mapping must be reviewed if required by the deployed schema.
 6. Execute the real DEV assigned Task → Start → pause/resume → Stop → native Draft/non-billable full readback, lost-response reconciliation and two-device cases. Synthetic transport tests do not satisfy these acceptance steps.
 7. Authenticate and complete Client before/after regression. Staff integration does not establish the unchanged Client workflow's native acceptance.
 8. W11 shared/manual/independent modes, W12 reporting and W14 writer cutover/reconciliation remain separately scoped packages.
 
 No production release, real-recipient message or native ERP time write is represented by this checkpoint.
+
+## Shared writer seam and independent clocks
+
+The single native writer is centralized in `server/support-time-writer.js`. `nativeTimer.nativeWriter` is a trusted server-only object shared with W11. `usesStore(store)` proves the identical DB handle; no additional native writer or time ledger is created.
+
+- `readSchema(scope)` checks the reviewed native time-zone/precision contract.
+- `assertOwnership(scope)` rechecks the sole writer fence.
+- `prepareIntent(scope,{nativeSchema,company,employee,correlation,rows})` synchronously builds native fields from frozen UTC rows. Each row has fromMs/toMs, taskId/projectId, activity and immutable description.
+- `record(scope,{sessionId,...prepared})` records one immutable intent inside the caller's stop/manual transaction.
+- `send(scope,id,hooks)` and `reconcile(scope,id,hooks)` share the same exact native readback and never repeat a dispatched POST.
+- `onVerified` and `onPending` hooks update the appropriate single/shared/manual state synchronously inside the same native-proof savepoint. Asynchronous callbacks are rejected.
+
+The binding migration adds explicit SINGLE or INDEPENDENT mode and preserves old Single request hashes and state. Independent mode reuses the same DevPulse clocks, permits at most eight distinct tasks, and cannot mix with Single, Shared or unmigrated legacy sessions. Any native overlap rejection preserves measured seconds for review. W11 owns the shared/manual interfaces and acceptance.
+
+The first baseline Azure run 10740 executed this package's then-current single-timer/own-time tests successfully, according to root's native run inspection; that build had separate UI fixture failures. The shared writer, native timezone/precision correction and additional independent cases require a new exact-commit Azure run; no result for those changes is claimed here.

@@ -11,7 +11,7 @@ Repository ABiT-Consulting/abitcons_website; branch dev/support-v2-w01-20261201.
 - Full native open ToDo pages; compare exact complete assignment set immediately before native add/remove.
 - Installed-contract candidate endpoints: frappe.desk.form.assign_to.add (args, notify=0), frappe.desk.form.assign_to.remove (doctype/name/assign_to).
 - Durable core owns request identity, concurrency, expected version, native uncertainty and one verified event. NativeTask creation never occurs in W07.
-- Native writes require SUPPORT_ASSIGNMENT_WRITES_ENABLED=1 on an independently reviewed DEV target. With this disabled, no command intent is created.
+- Native writes require SUPPORT_ASSIGNMENT_WRITES_ENABLED=1 and SUPPORT_ASSIGNMENT_CONTRACT_FILE referencing a private, unexpired, site/project-bound reviewed native API and notification-suppression contract on the designated DEV target. With this disabled, no command intent is created.
 - Staff task catalog and every timer eligibility check respect local Client approval and pending/lost assignment gates.
 - Admin UI reads current version before assigning/reassigning; pending commands retain their IDs. Retry resumes the exact original command.
 
@@ -39,3 +39,7 @@ Service/HTTP fixtures exercise current role denial, existing Task assignment, sa
 - Required native acceptance inputs: designated DEV project and test user/Employee/company, reviewed exclusive ledger/writer handoff, installed ERP timezone/precision and native assignment/Timesheet schema/permission readback.
 - WhatsApp/email transport references, dedicated email ingress/consumer ownership and real-recipient approvals remain separate gates.
 - W01 deployed source/schema and authenticated Client baseline remain pending. This file does not assert package completion, deployment or native acceptance.
+
+## Native assignment notification finding
+
+Read-only official Frappe version-15 assignment source calls notify_assignment after native add; a notify=0 request field alone is not evidence of suppressed native notifications. This reference version is not asserted to be the installed version. The candidate therefore fails closed without an independently verified native suppression contract; actual permission/notification behavior must be checked before any native DEV assignment. No real-recipient assignment test was executed.

@@ -1,3 +1,4 @@
+import { createSupportMessagingRoutes } from "./support-messaging-routes.js";
 import { createSupportTimeRoutes } from "./support-time-routes.js";
 import { createSupportAssignmentRoutes } from "./support-assignment-routes.js";
 import { createSupportClientIntakeRoutes } from "./support-client-intake-routes.js";
@@ -6,6 +7,7 @@ import { createSupportApplicationRoutes } from "./support-application-routes.js"
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
 export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
+  const messagingRoutes = createSupportMessagingRoutes({ service, sendJson });
   const timeRoutes = createSupportTimeRoutes({ service, sendJson, readJsonBody });
   const assignmentRoutes = createSupportAssignmentRoutes({ service, sendJson, readJsonBody });
   const clientIntakeRoutes = createSupportClientIntakeRoutes({ service, sendJson, readJsonBody });
@@ -17,6 +19,7 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
     if (await clientIntakeRoutes(request, response, url)) return true;
     if (await assignmentRoutes(request, response, url)) return true;
     if (await timeRoutes(request, response, url)) return true;
+    if (await messagingRoutes(request, response, url)) return true;
     if (await internalRoutes(request, response, url)) return true;
     if (await applicationRoutes(request, response, url)) return true;
     if (!isReadRoute(url.pathname)) return false;

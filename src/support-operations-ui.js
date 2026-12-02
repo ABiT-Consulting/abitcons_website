@@ -9,7 +9,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   onVerified = () => {}, randomId = () => globalThis.crypto.randomUUID() }) {
   let identity = null, token = "", generation = 0;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null };
+    taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null };
   const emit = () => onChange(copy(state));
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
@@ -40,7 +40,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!same) {
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null };
       emit();
     }
     return Boolean(valid);
@@ -120,6 +120,11 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!current(stamp)) return;
     if (result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
         !Array.isArray(result.active) || !Array.isArray(result.history)) fail("Time tracking identity could not be verified.");
+    if (result.multi?.available === true && (result.multi.erpUser !== identity.erpUser ||
+        result.multi.erpSite !== identity.erpSite || result.multi.complete !== true ||
+        !Array.isArray(result.multi.active) || !Array.isArray(result.multi.history))) {
+      fail("The shared time workspace identity could not be verified.");
+    }
     state.time = result; emit(); return result;
   });
   const startTime = values => operation(false, async stamp => {
@@ -163,8 +168,170 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (result.status === "completed") onVerified({ kind: "time", result });
     emit(); return result;
   });
+  const multiCatalog = () => {
+    const time = state.time;
+    if (time?.available !== true || time?.multi?.available !== true ||
+        time.catalog?.status !== "complete" || time.catalog?.readOnly ||
+        !Array.isArray(time.catalog?.tasks)) fail("A verified timer and complete assigned task catalog are required.");
+    return time.catalog.tasks;
+  };
+  const multiPayload = (kind, values) => {
+    const catalog = multiCatalog();
+    const description = String(values.description || "").trim(), activity = String(values.activity || "");
+    if (!state.time.activities.some(item => item.name === activity)) fail("Choose a configured activity.");
+    if (description.length < (kind === "MANUAL" ? 5 : 1) ||
+        description.length > (kind === "MANUAL" ? 500 : 1000)) fail("Enter a valid description of the actual work.");
+    if (kind === "INDEPENDENT") {
+      const task = catalog.find(item => item.id === values.taskId && item.canStart === true);
+      if (!task?.projectId || !task.application?.id) fail("Choose an approved currently assigned Task.");
+      return { taskId: task.id, projectId: task.projectId, applicationId: task.application.id, activity, description };
+    }
+    if (kind === "MANUAL" && state.time.multi.manualAvailable !== true) {
+      fail("Manual time is awaiting verified historical assignment and ERP overlap configuration.");
+    }
+    if (!Array.isArray(values.tasks) || values.tasks.length < (kind === "MANUAL" ? 1 : 2) || values.tasks.length > 8) {
+      fail(kind === "MANUAL" ? "Choose 1–8 tasks for manual time." : "Choose 2–8 tasks for shared time.");
+    }
+    const ids = new Set(), companies = new Set();
+    const tasks = values.tasks.map(selection => {
+      const selectedId = typeof selection === "string" ? selection : selection?.taskId;
+      if (ids.has(selectedId)) fail("Each selected Task must be unique.");
+      ids.add(selectedId);
+      const task = catalog.find(item => item.id === selectedId);
+      if (!task?.projectId || !task.company || !task.application?.id ||
+          (kind !== "MANUAL" && task.canStart !== true)) fail("Every selection must have a verified project, application and assignment.");
+      const weight = typeof selection === "string" || selection?.weight === undefined ? 1 : Number(selection.weight);
+      if (!Number.isInteger(weight) || weight < 1 || weight > 100) fail("Effort weights must be integers from 1 to 100.");
+      companies.add(task.company);
+      return { taskId: task.id, projectId: task.projectId, applicationId: task.application.id, weight };
+    });
+    if (companies.size !== 1) fail("Choose tasks from one ERP Company.");
+    const payload = { tasks, activity, description };
+    if (kind === "MANUAL") {
+      const minutes = Number(values.minutes);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720) fail("Report 1–720 total minutes.");
+      let endedAt = String(values.endedAt || "");
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(endedAt)) endedAt += "+04:00";
+      if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(endedAt) || !Number.isFinite(Date.parse(endedAt))) {
+        fail("Enter a valid work end time in Dubai time.");
+      }
+      const toMs = Math.floor(Date.parse(endedAt) / 1000) * 1000;
+      const serverNow = Date.parse(state.time.serverNow || state.time.multi.serverNow || "");
+      if (Number.isFinite(serverNow) && (toMs > serverNow || toMs - minutes * 60000 < serverNow - 31 * 86400000)) {
+        fail("The whole manual interval must fall within the prior 31 days.");
+      }
+      Object.assign(payload, { minutes, endedAt: new Date(toMs).toISOString() });
+    }
+    return payload;
+  };
+  const currentMultiProof = (result, expected) => {
+    if (!result?.id || result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
+        result.mode !== expected.kind || (expected.requestId && result.requestId !== expected.requestId) ||
+        (expected.id && result.id !== expected.id) ||
+        !["running","paused","syncing","needs_review","completed","discarded"].includes(result.status) ||
+        !Number.isSafeInteger(result.elapsedSeconds) || result.elapsedSeconds < 0) {
+      fail("The multi-task timer identity or state could not be verified.");
+    }
+    if (expected.input?.tasks) {
+      const wanted = expected.input.tasks;
+      if (!Array.isArray(result.tasks) || result.tasks.length !== wanted.length ||
+          result.tasks.some((task, index) => task.taskId !== wanted[index].taskId ||
+            task.projectId !== wanted[index].projectId || task.applicationId !== wanted[index].applicationId ||
+            task.weight !== wanted[index].weight)) fail("The frozen task selection could not be verified.");
+    }
+    if (result.status === "completed" && !(result.verified === true && result.saveState === "VERIFIED" && result.timesheet)) {
+      fail("ERP time has not been verified.");
+    }
+    if (["running","paused"].includes(result.status) && result.verified !== true) fail("The native timer Start is not verified.");
+    return result;
+  };
+  const acceptMulti = (result, expected) => {
+    currentMultiProof(result, expected);
+    const multi = state.time.multi;
+    // A manual validation receipt and its later SaveIntent use the same request
+    // identity. Replace the retained request when native proof becomes available.
+    multi.active = multi.active.filter(row => row.id !== result.id && row.requestId !== result.requestId);
+    multi.history = multi.history.filter(row => row.id !== result.id && row.requestId !== result.requestId);
+    if (["running","paused","syncing","needs_review"].includes(result.status)) multi.active.push(result);
+    else multi.history.unshift(result);
+    state.notice = result.status === "completed" ? "Draft non-billable ERP time verified: " + result.timesheet
+      : result.mode === "MANUAL" && result.saveState === "NOT_RECORDED" ? "Manual request retained. Historical assignment validation is pending."
+      : result.status === "needs_review" || result.status === "syncing" ? "Exact time is retained. ERP confirmation is pending."
+      : result.status === "discarded" ? "Zero elapsed seconds; no ERP row was created."
+      : "Shared timer " + result.status + ".";
+    if (result.status === "completed") onVerified({ kind: "time", result });
+    emit(); return result;
+  };
+  const submitMulti = (kind, values) => operation(false, async stamp => {
+    const input = multiPayload(kind, values);
+    const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
+    if (state[commandKey] && (state[commandKey].kind !== kind ||
+        JSON.stringify(state[commandKey].input) !== JSON.stringify(input))) {
+      fail("Reconcile the existing time request before changing its selection or details.");
+    }
+    if (!state[commandKey]) state[commandKey] = { kind, input, requestId: randomId(), state: "PENDING" };
+    const pending = copy(state[commandKey]);
+    emit();
+    const path = "/api/support/time/" + (kind === "SHARED" ? "shared" : kind === "MANUAL" ? "manual" : "independent");
+    try {
+      const result = await request(path, { method: "POST", payload: { ...input, requestId: pending.requestId } });
+      if (!current(stamp)) return;
+      if (kind === "INDEPENDENT") {
+        if (!result?.id || result.mode !== "INDEPENDENT" || result.erpUser !== identity.erpUser ||
+            result.erpSite !== identity.erpSite || result.taskId !== input.taskId ||
+            result.verified !== true || !["running","paused"].includes(result.status)) fail("Independent timer Start is not verified.");
+        state.time.active = state.time.active.filter(row => row.id !== result.id);
+        state.time.active.push(result);
+        state.notice = "Independent timer started.";
+        state[commandKey] = null; emit(); return result;
+      }
+      const accepted = acceptMulti(result, pending);
+      if (["running","paused","completed","discarded"].includes(result.status)) state[commandKey] = null;
+      else state[commandKey].receipt = result;
+      emit(); return accepted;
+    } catch (error) {
+      if (!current(stamp)) return;
+      if (error.manual?.persisted && error.manual.requestId === pending.requestId && error.manual.result) {
+        acceptMulti(error.manual.result, pending);
+        state[commandKey].receipt = error.manual.result;
+      } else if (error.timer?.mode === kind && error.timer.requestId === pending.requestId) {
+        acceptMulti(error.timer, pending);
+        state[commandKey].receipt = error.timer;
+      }
+      throw error;
+    }
+  });
+  const startShared = values => submitMulti("SHARED", values);
+  const startIndependent = values => submitMulti("INDEPENDENT", values);
+  const saveManual = values => submitMulti("MANUAL", values);
+  const multiAction = (kind, id, action) => operation(false, async stamp => {
+    if (!["SHARED","MANUAL"].includes(kind) || !["pause","resume","stop","reconcile"].includes(action) ||
+        kind === "MANUAL" && action !== "reconcile") fail("Invalid multi-task time action.");
+    const rows = [...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])];
+    const known = rows.find(row => row.mode === kind && (kind === "MANUAL" ? row.requestId === id : row.id === id));
+    if (!known) fail("The time record is not available to this account.");
+    const path = "/api/support/time/" + (kind === "SHARED" ? "shared" : "manual") + "/" + encodeURIComponent(id) + "/" + action;
+    try {
+      const result = await request(path, { method: "POST", payload: {} });
+      if (!current(stamp)) return;
+      const expected = { kind, requestId: known.requestId, ...(kind === "SHARED" ? { id: known.id } : {}) };
+      const accepted = acceptMulti(result, expected);
+      const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
+      if (state[commandKey]?.requestId === result.requestId && ["completed","discarded"].includes(result.status)) state[commandKey] = null;
+      emit(); return accepted;
+    } catch (error) {
+      if (!current(stamp)) return;
+      if (error.timer?.id === known.id) acceptMulti(error.timer, { kind, requestId: known.requestId, id: known.id });
+      throw error;
+    }
+  });
+  const retryMulti = kind => {
+    const pending = kind === "MANUAL" ? state.manualCommand : state.multiCommand || state.manualCommand;
+    if (!pending) return Promise.resolve(null);
+    return submitMulti(pending.kind, pending.input);
+  };
   return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, assign, reconcileAssignment,
-    loadTime, startTime, timerAction, resumeAssignment };
+    loadTime, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
 export function renderSupportAssignments(state) {
@@ -208,5 +375,79 @@ export function renderSupportTime(state) {
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
       (row.status==='paused'?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
       (['running','paused'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Stop and save</button>':'')+
-      (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+'</article>').join('')+'</section>';
+      (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+'</article>').join('')+'</section>'+renderSupportMultiTime(state);
+}
+
+
+export function renderSupportMultiTime(state) {
+  if (!state?.authorized || !state.time?.multi) return "";
+  const time = state.time, multi = time.multi, pending = state.multiCommand, manualPending = state.manualCommand;
+  const available = time.available === true && multi.available === true &&
+    time.catalog?.status === "complete" && time.catalog.readOnly === false;
+  const disabled = state.busy || !available || pending ? " disabled" : "";
+  const manualDisabled = disabled || manualPending || multi.manualAvailable !== true ? " disabled" : "";
+  const allTasks = time.catalog?.tasks || [];
+  const live = allTasks.filter(task => task.canStart && task.application?.id && task.projectId);
+  const historical = allTasks.filter(task => task.application?.id && task.projectId);
+  const activity = locked => '<label>Activity<select name="activity" required'+locked+'>'+
+    (time.activities || []).map(row=>'<option value="'+esc(row.name)+'">'+esc(row.name)+'</option>').join("")+'</select></label>';
+  const picker = (tasks, locked) => '<label>Tasks<select name="taskIds" multiple size="6" required'+locked+'>'+
+    tasks.map(task=>'<option value="'+esc(task.id)+'">'+esc(task.title+' · '+task.id+' · '+task.company)+'</option>').join("")+
+    '</select></label><p>Select tasks in one ERP Company. Every task has an equal share unless you set effort weights.</p>'+
+    '<details><summary>Effort weights</summary>'+
+    tasks.map(task=>'<label>'+esc(task.id)+'<input type="number" name="'+esc("weight:"+task.id)+'" min="1" max="100" step="1" value="1"'+locked+'></label>').join("")+'</details>';
+  const description = (locked, maximum) => '<label>Work description<input name="description" required maxlength="'+maximum+'"'+locked+'></label>';
+  const fmt = raw => {
+    const seconds = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+    return Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m '+seconds%60+'s';
+  };
+  const buttons = row => {
+    const locked = state.busy ? " disabled" : "";
+    const button = (action, label) => '<button class="sp-plain-btn" type="button" data-multi-kind="'+esc(row.mode)+
+      '" data-multi-id="'+esc(row.mode==="MANUAL"?row.requestId:row.id)+'" data-multi-action="'+action+'"'+locked+'>'+label+'</button> ';
+    if (row.mode === "MANUAL") return ["syncing","needs_review"].includes(row.status)
+      ? button("reconcile", row.saveState==="NOT_RECORDED" ? "Check retained request" : "Verify ERP result") : "";
+    return (row.status==="running" ? button("pause","Pause") : "")+
+      (row.status==="paused" ? button("resume","Resume") : "")+
+      (["running","paused"].includes(row.status) ? button("stop","Stop and save") : "")+
+      (["syncing","needs_review"].includes(row.status) ? button("reconcile","Verify ERP result") : "")+
+      (["syncing","needs_review"].includes(row.status) && row.saveState==="PENDING" ? button("stop","Retry same save") : "");
+  };
+  const rows = [...(multi.active || []),...(multi.history || [])]
+    .filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
+  return '<section class="sp-panel"><h2>Shared and independent time</h2>'+
+    (!available ? '<p role="status">Shared time is not available for this environment yet.</p>' : "")+
+    (pending ? '<p role="status">Time request retained: '+esc(pending.requestId)+'. Its selection and details stay fixed while it is being verified.</p>'+
+      '<button class="sp-plain-btn" type="button" data-time-multi-retry="'+esc(pending.kind)+'"'+
+      (state.busy || !available || pending.kind==="MANUAL" && !multi.manualAvailable ? " disabled" : "")+'>Retry original request</button>' : "")+
+    '<h3>Shared timer</h3><form data-time-shared-start>'+picker(live,disabled)+activity(disabled)+description(disabled,1000)+
+    '<button class="sp-plain-btn" type="submit"'+disabled+'>Start shared timer</button></form>'+
+    '<h3>Independent timer</h3><p>Track up to eight assigned tasks independently. Finish shared or single time before switching modes.</p>'+
+    '<form data-time-independent-start><label>Assigned task<select name="taskId" required'+disabled+'><option value="">Choose task</option>'+
+    live.map(task=>'<option value="'+esc(task.id)+'">'+esc(task.title+' · '+task.id)+'</option>').join("")+
+    '</select></label>'+activity(disabled)+description(disabled,1000)+
+    '<button class="sp-plain-btn" type="submit"'+disabled+'>Start independent timer</button></form>'+
+    '<h3>Manual time</h3>'+
+    (manualPending ? '<p role="status">Manual request retained: '+esc(manualPending.requestId)+'.</p>'+
+      '<button class="sp-plain-btn" type="button" data-time-multi-retry="MANUAL"'+
+      (state.busy || !available || multi.manualAvailable !== true ? " disabled" : "")+'>Retry original manual request</button>' : "")+
+    (multi.manualAvailable !== true ? '<p role="status">Manual time is awaiting verified assignment history and existing ERP time checks.</p>' : "")+
+    '<form data-time-manual-save>'+picker(historical,manualDisabled)+activity(manualDisabled)+
+    '<label>Total minutes<input type="number" name="minutes" min="1" max="720" step="1" required'+manualDisabled+'></label>'+
+    '<label>Work ended (Dubai time)<input type="datetime-local" name="endedAt" required'+manualDisabled+'></label>'+
+    description(manualDisabled,500)+'<button class="sp-plain-btn" type="submit"'+manualDisabled+'>Record manual time</button></form>'+
+    rows.map(row=>{
+      const nativeVerified = row.status==="completed" && row.verified===true && row.saveState==="VERIFIED" && row.timesheet;
+      const heading = row.mode==="MANUAL" ? "Manual time" : "Shared timer";
+      const status = row.status==="completed" && !nativeVerified ? "ERP confirmation pending" : row.status;
+      return '<article class="sp-panel"><h3>'+heading+'</h3><p>'+esc(status)+' · '+
+        (row.mode==="MANUAL" ? "Reported duration: " : "Measured duration: ")+fmt(row.elapsedSeconds)+'</p>'+
+        '<p>'+esc((row.tasks || []).map(task=>task.taskId).join(", "))+'</p>'+
+        (row.saveState==="NOT_RECORDED" ? '<p role="status">Retained request awaiting assignment validation. ERP time has not been recorded.</p>' : "")+
+        (row.errorCode ? '<p role="status">'+esc(row.errorCode)+'</p>' : "")+
+        (nativeVerified ? '<p>Verified Draft non-billable ERP Timesheet: '+esc(row.timesheet)+'</p>' : "")+
+        (Array.isArray(row.allocation) ? '<table><thead><tr><th>Task</th><th>Allocated time</th></tr></thead><tbody>'+
+          row.allocation.map(item=>'<tr><td>'+esc(item.task)+'</td><td>'+fmt(item.seconds)+'</td></tr>').join("")+'</tbody></table>' : "")+
+        buttons(row)+'</article>';
+    }).join("")+'</section>';
 }

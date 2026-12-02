@@ -1,0 +1,340 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createSupportOperationsController, renderSupportTime, renderSupportMultiTime } from "../src/support-operations-ui.js";
+
+const SITE = "https://erp.fixture.test", USER = "worker@example.test";
+const staff = { erpSite: SITE, erpUser: USER, accountKind: "Staff", roles: ["Assignee"],
+  capabilities: ["staff:tasks:read", "staff:time:record"] };
+const admin = { ...staff, roles: ["Assignee", "Admin"], capabilities: [...staff.capabilities, "admin:manage"] };
+const client = { erpSite: SITE, erpUser: "client@example.test", accountKind: "Client",
+  roles: ["Client"], capabilities: ["client:portal"] };
+const scope = { erpSite: SITE, erpUser: USER };
+const task = index => ({ id: "TASK-" + index, title: "Assigned work " + index, projectId: "PROJ-" + index,
+  company: "Fixture Company", application: { id: "APP-" + index }, canStart: true, available: true });
+const baseTime = () => ({ ...scope, available: true, active: [], history: [],
+  serverNow: "2026-12-02T08:00:00.000Z", activities: [{ name: "Development" }],
+  catalog: { status: "complete", freshness: "fresh", readOnly: false, tasks: [task(1), task(2), task(3)] },
+  multi: { ...scope, available: true, complete: true, manualAvailable: true, active: [], history: [],
+    serverNow: "2026-12-02T08:00:00.000Z" } });
+const values = (patch = {}) => ({ tasks: [{ taskId: "TASK-1" }, { taskId: "TASK-2" }],
+  activity: "Development", description: "Actual assigned work", ...patch });
+const manualValues = (patch = {}) => ({ ...values(), minutes: 60, endedAt: "2026-12-02T10:00", ...patch });
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+function multiResult(kind, payload, patch = {}) {
+  return {
+    ...scope, id: kind === "SHARED" ? "SHARED-1" : "MANUAL-1", requestId: payload.requestId,
+    mode: kind, status: kind === "SHARED" ? "running" : "completed", verified: true,
+    tasks: payload.tasks.map(row => ({ ...row, application: { applicationId: row.applicationId, name: "Frozen app", category: "WEB" } })),
+    activity: payload.activity, description: payload.description, company: "Fixture Company",
+    elapsedSeconds: kind === "SHARED" ? 0 : payload.minutes * 60,
+    startedAt: "2026-12-02T05:00:00.000Z", endedAt: kind === "SHARED" ? null : payload.endedAt,
+    saveState: kind === "SHARED" ? "NOT_REQUESTED" : "VERIFIED",
+    timesheet: kind === "SHARED" ? null : "TS-MANUAL-1", allocation: null, ...patch,
+  };
+}
+async function fixture({ handle, identity = staff, manualAvailable = true } = {}) {
+  const calls = [], verified = [], data = baseTime();
+  data.multi.manualAvailable = manualAvailable;
+  let sequence = 0;
+  const controller = createSupportOperationsController({
+    randomId: () => "multi-ui-request-" + (++sequence),
+    onVerified: result => verified.push(result),
+    request: async (path, args = {}) => {
+      calls.push({ path, ...args });
+      if (handle) {
+        const result = await handle(path, args, data);
+        if (result !== undefined) return result;
+      }
+      if (path === "/api/support/time" && !args.method) return structuredClone(data);
+      if (path === "/api/support/time/shared") return multiResult("SHARED", args.payload);
+      if (path === "/api/support/time/manual") return multiResult("MANUAL", args.payload);
+      if (path === "/api/support/time/independent") return {
+        ...scope, id: "INDEPENDENT-1", mode: "INDEPENDENT", taskId: args.payload.taskId,
+        status: "running", verified: true, elapsedSeconds: 0, saveState: "NOT_REQUESTED",
+      };
+      throw new Error("Unexpected fixture request " + path);
+    },
+  });
+  controller.setIdentity(identity, "current-session");
+  if (controller.getState().authorized) await controller.loadTime();
+  return { controller, data, calls, verified };
+}
+
+test("W11 Staff and Admin receive all time forms while Client render and APIs stay denied", async () => {
+  for (const identity of [staff, admin]) {
+    const f = await fixture({ identity });
+    const html = renderSupportTime(f.controller.getState());
+    assert.match(html, /data-time-shared-start/);
+    assert.match(html, /data-time-independent-start/);
+    assert.match(html, /data-time-manual-save/);
+  }
+  const f = await fixture({ identity: client });
+  assert.equal(renderSupportTime(f.controller.getState()), "");
+  assert.equal(renderSupportMultiTime(f.controller.getState()), "");
+  await assert.rejects(f.controller.startShared(values()), /Sign in/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("W11 shared payload uses the current catalog's project/application and explicit ordered weights", async () => {
+  const f = await fixture();
+  const result = await f.controller.startShared(values({ tasks: [
+    { taskId: "TASK-2", weight: "2", projectId: "INJECTED-PROJECT" }, { taskId: "TASK-1", weight: 1 },
+  ] }));
+  assert.equal(result.mode, "SHARED");
+  const payload = f.calls.at(-1).payload;
+  assert.deepEqual(payload.tasks, [
+    { taskId: "TASK-2", projectId: "PROJ-2", applicationId: "APP-2", weight: 2 },
+    { taskId: "TASK-1", projectId: "PROJ-1", applicationId: "APP-1", weight: 1 },
+  ]);
+  assert.equal(f.controller.getState().multiCommand, null);
+  assert.equal(f.controller.getState().time.multi.active.length, 1);
+});
+
+test("W11 shared input rejects duplicate, undersized, unapproved and cross-company selections before POST", async () => {
+  for (const patch of [
+    { tasks: [{ taskId: "TASK-1" }] }, { tasks: [{ taskId: "TASK-1" }, { taskId: "TASK-1" }] },
+    { tasks: [{ taskId: "TASK-1", weight: 0 }, { taskId: "TASK-2" }] }, { activity: "Unknown" }, { description: "" },
+  ]) {
+    const f = await fixture(), before = f.calls.length;
+    assert.equal(await f.controller.startShared(values(patch)), null);
+    assert.equal(f.calls.length, before);
+  }
+  const f = await fixture();
+  f.data.catalog.tasks[1].company = "Another Company";
+  await f.controller.loadTime();
+  assert.equal(await f.controller.startShared(values()), null);
+  assert.match(f.controller.getState().error, /one ERP Company/);
+  f.data.catalog.tasks[1].company = "Fixture Company";
+  f.data.catalog.tasks[1].canStart = false;
+  await f.controller.loadTime();
+  assert.equal(await f.controller.startShared(values()), null);
+  assert.match(f.controller.getState().error, /verified project, application and assignment/);
+});
+
+test("W11 uncertain shared Start retains one UUID and refuses changed frozen selection", async () => {
+  let first = true;
+  const f = await fixture({ handle: path => {
+    if (path === "/api/support/time/shared" && first) { first = false; throw Object.assign(new Error("Unknown Start result"), { status: 503 }); }
+  } });
+  assert.equal(await f.controller.startShared(values()), null);
+  const pending = f.controller.getState().multiCommand;
+  const before = f.calls.length;
+  await f.controller.startShared(values({ tasks: [{ taskId: "TASK-1" }, { taskId: "TASK-3" }] }));
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /Reconcile the existing time request/);
+  const result = await f.controller.retryMulti("SHARED");
+  assert.equal(result.status, "running");
+  const posts = f.calls.filter(row => row.path.endsWith("/shared"));
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].payload.requestId, pending.requestId);
+  assert.deepEqual(posts[0].payload, posts[1].payload);
+});
+
+test("W11 shared proof must match site, actor, request, exact selection and verified clock", async () => {
+  for (const patch of [
+    { erpSite: "https://other.fixture.test" }, { erpUser: "other@example.test" },
+    { requestId: "OTHER-REQUEST" }, { verified: false }, { tasks: [] },
+    { elapsedSeconds: 1.25 }, { mode: "MANUAL" },
+  ]) {
+    const f = await fixture({ handle: (path, args) => path.endsWith("/shared")
+      ? multiResult("SHARED", args.payload, patch) : undefined });
+    assert.equal(await f.controller.startShared(values()), null);
+    assert.ok(f.controller.getState().multiCommand);
+    assert.equal(f.controller.getState().time.multi.active.length, 0);
+    assert.equal(f.verified.length, 0);
+  }
+});
+
+test("W11 stale account responses cannot populate another user's group clocks", async () => {
+  const response = deferred();
+  let payload;
+  const f = await fixture({ handle: (path, args) => {
+    if (path.endsWith("/shared")) { payload = args.payload; return response.promise; }
+  } });
+  const operation = f.controller.startShared(values());
+  f.controller.setIdentity({ ...staff, erpUser: "other@example.test" }, "other-session");
+  response.resolve(multiResult("SHARED", payload));
+  assert.equal(await operation, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.controller.getState().multiCommand, null);
+});
+
+test("W11 manual unavailable history blocks manual only; independent and shared stay callable", async () => {
+  const f = await fixture({ manualAvailable: false });
+  const before = f.calls.length;
+  assert.equal(await f.controller.saveManual(manualValues()), null);
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /historical assignment/);
+  assert.equal((await f.controller.startIndependent({ taskId: "TASK-1", activity: "Development", description: "Independent work" })).mode, "INDEPENDENT");
+  // This fixture checks availability gating only; real backend enforces mode exclusion.
+  assert.equal((await f.controller.startShared(values())).mode, "SHARED");
+  const html = renderSupportTime(f.controller.getState());
+  assert.match(html, /Manual time is awaiting verified assignment history/);
+});
+
+test("W11 manual Dubai local input is converted to explicit UTC and keeps total minutes", async () => {
+  const f = await fixture(), result = await f.controller.saveManual(manualValues());
+  assert.equal(result.status, "completed");
+  const payload = f.calls.at(-1).payload;
+  assert.equal(payload.endedAt, "2026-12-02T06:00:00.000Z");
+  assert.equal(payload.minutes, 60);
+  assert.equal(payload.tasks.length, 2);
+  assert.equal(f.verified.length, 1);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.match(f.controller.getState().notice, /Draft non-billable ERP time verified/);
+});
+
+test("W11 manual boundaries reject missing description, invalid duration and future or old intervals", async () => {
+  for (const patch of [
+    { minutes: 0 }, { minutes: 721 }, { minutes: 1.5 }, { description: "x" },
+    { endedAt: "not-a-date" }, { endedAt: "2026-12-03T10:00" }, { endedAt: "2026-10-01T10:00" },
+  ]) {
+    const f = await fixture(), before = f.calls.length;
+    assert.equal(await f.controller.saveManual(manualValues(patch)), null);
+    assert.equal(f.calls.length, before);
+  }
+});
+
+test("W11 durable blocked manual request is shown as unverified without blocking independent development", async () => {
+  let submitted;
+  const f = await fixture({ handle: (path, args) => {
+    if (path.endsWith("/manual")) {
+      submitted = args.payload;
+      const result = multiResult("MANUAL", submitted, { id: "manual-intake:1", status: "needs_review",
+        verified: false, saveState: "NOT_RECORDED", timesheet: null, errorCode: "HISTORICAL_ASSIGNMENT_UNVERIFIED" });
+      throw Object.assign(new Error("Historical assignment missing"), { status: 409,
+        manual: { requestId: submitted.requestId, persisted: true, state: "PENDING_VALIDATION", result } });
+    }
+  } });
+  assert.equal(await f.controller.saveManual(manualValues()), null);
+  assert.equal(f.controller.getState().manualCommand.requestId, submitted.requestId);
+  assert.equal(f.controller.getState().time.multi.active[0].saveState, "NOT_RECORDED");
+  assert.equal(f.controller.getState().multiCommand, null);
+  assert.equal(f.verified.length, 0);
+  assert.equal((await f.controller.startIndependent({ taskId: "TASK-3", activity: "Development", description: "Independent work" })).mode, "INDEPENDENT");
+  assert.match(renderSupportMultiTime(f.controller.getState()), /ERP time has not been recorded/);
+});
+
+test("W11 uncertain manual retry retains the original request and exact payload", async () => {
+  let first = true;
+  const f = await fixture({ handle: path => {
+    if (path.endsWith("/manual") && first) { first = false; throw Object.assign(new Error("Response uncertain"), { status: 503 }); }
+  } });
+  await f.controller.saveManual(manualValues());
+  assert.ok(f.controller.getState().manualCommand);
+  const before = f.calls.length;
+  await f.controller.saveManual(manualValues({ minutes: 30 }));
+  assert.equal(f.calls.length, before);
+  assert.match(f.controller.getState().error, /Reconcile the existing time request/);
+  assert.equal((await f.controller.retryMulti("MANUAL")).verified, true);
+  const posts = f.calls.filter(row => row.path.endsWith("/manual"));
+  assert.deepEqual(posts[0].payload, posts[1].payload);
+  assert.equal(f.verified.length, 1);
+});
+
+test("W11 completed multi-time without exact native verification never becomes a success notice", async () => {
+  for (const patch of [{ verified: false }, { saveState: "PENDING" }, { timesheet: null }]) {
+    const f = await fixture({ handle: (path, args) => path.endsWith("/manual")
+      ? multiResult("MANUAL", args.payload, patch) : undefined });
+    assert.equal(await f.controller.saveManual(manualValues()), null);
+    assert.equal(f.verified.length, 0);
+    assert.equal(f.controller.getState().time.multi.history.length, 0);
+    assert.ok(f.controller.getState().manualCommand);
+  }
+});
+
+test("W11 manual reconciliation replaces an unvalidated receipt by exact request identity", async () => {
+  let input;
+  const f = await fixture({ handle: (path, args) => {
+    if (path.endsWith("/manual")) {
+      input = args.payload;
+      return multiResult("MANUAL", input, { id: "manual-intake:old", status: "needs_review",
+        verified: false, saveState: "NOT_RECORDED", timesheet: null });
+    }
+    if (path.includes("/manual/") && path.endsWith("/reconcile")) return multiResult("MANUAL", input);
+  } });
+  await f.controller.saveManual(manualValues());
+  const result = await f.controller.multiAction("MANUAL", input.requestId, "reconcile");
+  assert.equal(result.id, "MANUAL-1");
+  assert.equal(f.controller.getState().time.multi.active.length, 0);
+  assert.equal(f.controller.getState().time.multi.history.length, 1);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.equal(f.calls.at(-1).path, "/api/support/time/manual/" + input.requestId + "/reconcile");
+  assert.equal(f.verified.length, 1);
+});
+
+test("W11 shared Stop pending state retains allocation and only exact verified readback completes it", async () => {
+  let input;
+  const f = await fixture({ handle: (path, args) => {
+    if (path.endsWith("/shared")) input = args.payload;
+    if (path.endsWith("/SHARED-1/stop")) return multiResult("SHARED", input, {
+      status: "needs_review", verified: false, elapsedSeconds: 3601, saveState: "UNCERTAIN",
+      allocation: [{ task: "TASK-1", seconds: 1801 }, { task: "TASK-2", seconds: 1800 }],
+    });
+    if (path.endsWith("/SHARED-1/reconcile")) return multiResult("SHARED", input, {
+      status: "completed", verified: true, elapsedSeconds: 3601, saveState: "VERIFIED", timesheet: "TS-SHARED-1",
+      allocation: [{ task: "TASK-1", seconds: 1801 }, { task: "TASK-2", seconds: 1800 }],
+    });
+  } });
+  await f.controller.startShared(values());
+  const pending = await f.controller.multiAction("SHARED", "SHARED-1", "stop");
+  assert.equal(pending.elapsedSeconds, 3601);
+  assert.equal(f.verified.length, 0);
+  assert.match(f.controller.getState().notice, /ERP confirmation is pending/);
+  const done = await f.controller.multiAction("SHARED", "SHARED-1", "reconcile");
+  assert.equal(done.timesheet, "TS-SHARED-1");
+  assert.equal(f.verified.length, 1);
+});
+
+test("W11 unsupported group actions and unknown IDs cannot issue a request", async () => {
+  const f = await fixture(), before = f.calls.length;
+  await f.controller.multiAction("MANUAL", "unknown", "stop");
+  await f.controller.multiAction("SHARED", "unknown", "reconcile");
+  await f.controller.multiAction("OTHER", "unknown", "stop");
+  assert.equal(f.calls.length, before);
+});
+
+test("W11 independent retry retains its own request ID and only accepts exact verified native clocks", async () => {
+  let first = true;
+  const f = await fixture({ handle: path => {
+    if (path.endsWith("/independent") && first) { first = false; throw Object.assign(new Error("Start uncertain"), { status: 503 }); }
+  } });
+  const input = { taskId: "TASK-1", activity: "Development", description: "Independent clock work" };
+  await f.controller.startIndependent(input);
+  assert.ok(f.controller.getState().multiCommand);
+  const result = await f.controller.retryMulti("INDEPENDENT");
+  assert.equal(result.mode, "INDEPENDENT");
+  const calls = f.calls.filter(row => row.path.endsWith("/independent"));
+  assert.deepEqual(calls[0].payload, calls[1].payload);
+  assert.equal(f.controller.getState().time.active.length, 1);
+});
+
+test("W11 renderer exposes explicit Dubai manual dates, frozen requests and escaped allocation text", async () => {
+  const f = await fixture(), state = f.controller.getState();
+  const malicious = '<img src=x onerror="alert(1)">';
+  state.time.catalog.tasks[0].title = malicious;
+  state.time.catalog.tasks[0].id = malicious;
+  state.time.activities[0].name = malicious;
+  state.time.multi.active = [{
+    ...scope, id: malicious, requestId: malicious, mode: "SHARED", status: "needs_review",
+    elapsedSeconds: 3601, saveState: "UNCERTAIN", errorCode: malicious, tasks: [{ taskId: malicious }],
+    allocation: [{ task: malicious, seconds: 1201 }, { task: "TASK-2", seconds: 2400 }],
+  }];
+  const html = renderSupportMultiTime(state);
+  assert.match(html, /Work ended \(Dubai time\)/);
+  assert.match(html, /20m 1s/);
+  assert.match(html, /data-multi-action="reconcile"/);
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img|<script>/);
+});
+
+test("W11 a foreign multi workspace fails identity validation even when single time identity is correct", async () => {
+  const f = await fixture();
+  f.data.multi.erpUser = "other@example.test";
+  assert.equal(await f.controller.loadTime(), null);
+  assert.match(f.controller.getState().error, /shared time workspace identity/);
+});

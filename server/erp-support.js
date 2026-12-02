@@ -10,6 +10,9 @@ import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-app
 import { createSupportAssignmentCatalog } from "./support-assignment-catalog.js";
 import { createInternalTaskWorkflow } from "./support-internal-create.js";
 import { createClientIntakeWorkflow } from "./support-client-intake.js";
+import { parseNativeDateTime } from "./support-native-time.js";
+import { createSupportMessagingService } from "./support-messaging-service.js";
+import { validSupportAssignmentContract } from "./support-assignment-config.js";
 import { createAssignmentWorkflow } from "./support-assignment-workflow.js";
 import { createTicketNotificationOutbox } from "./support-ticket-outbox.js";
 
@@ -38,7 +41,8 @@ const readJson = async (response) => {
 export function createErpSupportService({ rootDir, internalTaskTimer = null,
   internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1",
   clientIntakeAdapter = null, ticketNotifications = null, timerFactory = null,
-  assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1" }) {
+  assignmentWritesEnabled = process.env.SUPPORT_ASSIGNMENT_WRITES_ENABLED === "1", assignmentContract = null,
+  historicalAssignments = null, messagingTransport = null }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -1193,7 +1197,12 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
 
   // Native writes stay opt-in for a reviewed target; no second time writer.
-  const internalWritesEnabled = internalCreateEnabled === true;
+  const internalWritesEnabled = () => internalCreateEnabled === true && validSupportAssignmentContract(assignmentContract, erpSite);
+  const requireInternalWriteScope = payload => {
+    if (!internalWritesEnabled() || !assignmentContract.approvedDevProjectIds.includes(payload.projectId)) {
+      throw applicationError("Internal creation requires a reviewed DEV project and suppressed-notification contract.", 503);
+    }
+  };
   const internalSession = async request => {
     const session = await requireSession(request);
     requireCapability(session, "staff:task:create");
@@ -1245,11 +1254,12 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
       throw applicationError("Support permissions changed. Refresh before continuing.", 409);
     }
-    const availableProjects = projects.filter(project => allowedProjectIds.has(project.id));
-    const creationAvailable = internalWritesEnabled && availableProjects.length > 0 && assignees.length > 0;
+    const availableProjects = projects.filter(project => allowedProjectIds.has(project.id) &&
+      (!internalWritesEnabled() || assignmentContract.approvedDevProjectIds.includes(project.id)));
+    const creationAvailable = internalWritesEnabled() && availableProjects.length > 0 && assignees.length > 0;
     return { ...identityPayload(current), catalog, projects: availableProjects,
       applications: scopedApplications, assignees, creationAvailable,
-      unavailableReason: !internalWritesEnabled
+      unavailableReason: !internalWritesEnabled()
         ? "Internal task creation is currently unavailable. Contact your Support Admin."
         : !availableProjects.length ? "An active application in an allowed ERP project is required."
         : !assignees.length ? "No eligible Assignee could be verified." : "",
@@ -1267,9 +1277,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const validateInternalTarget = async (ctx, payload, stage) => {
     const session = await internalIdentity(ctx);
-    if (stage.stage !== "status" && !internalWritesEnabled) {
-      throw applicationError("Internal task creation is currently unavailable. Contact your Support Admin.", 503);
-    }
+    if (stage.stage !== "status") requireInternalWriteScope(payload);
     if (payload.assignee !== session.erpUser) requireCapability(session, "admin:manage");
     if (stage.stage === "status") {
       const existing = applications.getApplication(payload.applicationId);
@@ -1328,7 +1336,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const validateTime = async (scope, options) => {
     const current = await timeIdentity(scope);
     const base = { verified: true, erpSite, erpUser: current.erpUser };
-    if (!["start", "resume", "save"].includes(options.stage)) return base;
+    if (!["start", "resume", "save", "manual", "reconcile"].includes(options.stage) ||
+        (options.stage === "reconcile" && !options.taskId)) return base;
     const taskId = options.taskId || options.binding?.task_id;
     const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(exactIdentifier(taskId, "ERP Task ID")))).data;
     if (!task || task.name !== taskId) throw applicationError("The timed Task could not be verified.", 503);
@@ -1338,7 +1347,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       [["user_id", "=", current.erpUser], ["company", "=", project.company], ["status", "=", "Active"]]);
     const mapped = employees.filter(row => row.user_id === current.erpUser && row.company === project.company && row.status === "Active");
     if (mapped.length !== 1) throw applicationError("Exactly one active Employee linked to this ERP user and Company is required.", 422);
-    if (options.stage === "save") {
+    if (options.stage === "save" && options.binding) {
       const b = options.binding;
       if (!b || b.erp_user !== current.erpUser || b.erp_site !== erpSite || b.task_id !== task.name ||
           b.project_id !== task.project || b.company !== project.company || b.employee !== mapped[0].name) {
@@ -1346,6 +1355,24 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       }
       await timeIdentity(scope);
       return { ...base, projectId: task.project, company: project.company, employee: mapped[0] };
+    }
+    if (["save", "reconcile", "manual"].includes(options.stage)) {
+      const app = applications.getApplication(options.applicationId);
+      if (!app || app.isSystem || app.company !== project.company || task.project !== options.projectId) {
+        throw applicationError("Historical Task, Project and application attribution requires review.", 409);
+      }
+      let history = null;
+      if (options.stage === "manual") {
+        if (historicalAssignments?.reviewed !== true || typeof historicalAssignments.read !== "function") {
+          throw applicationError("Verified historical assignment evidence is required for manual time.", 409);
+        }
+        history = await historicalAssignments.read({ erpSite, erpUser: current.erpUser, taskId,
+          fromMs: options.fromMs, toMs: options.toMs });
+      }
+      await timeIdentity(scope);
+      return { ...base, taskId, projectId: task.project, company: project.company, employee: mapped[0],
+        application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision },
+        ...(history ? { historicalAssignment: history } : {}) };
     }
     if (project.is_active !== "Yes" || /^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || "") ||
         /^(completed|closed|cancelled|canceled|hold|on hold|on-hold|pending review)$/i.test(task.status || "")) {
@@ -1376,6 +1403,30 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (typeof timerFactory === "function" && !internalTaskTimer) {
     internalTaskTimer = timerFactory({ erpSite, providers: {
       validate: validateTime,
+      readNativeTimeSchema: async scope => {
+        await timeIdentity(scope);
+        const settings = (await erpRequest("GET", "/api/resource/System%20Settings/System%20Settings")).data;
+        const detail = (await erpRequest("GET", "/api/resource/DocType/Timesheet%20Detail")).data;
+        const hours = detail?.fields?.find(field => field.fieldname === "hours");
+        const from = detail?.fields?.find(field => field.fieldname === "from_time");
+        const to = detail?.fields?.find(field => field.fieldname === "to_time");
+        if (!settings?.time_zone || hours?.fieldtype !== "Float" || from?.fieldtype !== "Datetime" || to?.fieldtype !== "Datetime") {
+          throw applicationError("Installed native time schema could not be verified.", 503);
+        }
+        const setters = await strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value"],
+          [["doc_type", "=", "Timesheet Detail"], ["field_name", "=", "hours"], ["property", "=", "precision"]]);
+        if (setters.length > 1) throw applicationError("Native time precision is ambiguous.", 503);
+        const raw = setters[0]?.value || hours.precision || settings.float_precision;
+        if (typeof raw !== "string" && typeof raw !== "number") throw applicationError("Native hour precision is unavailable.", 503);
+        const hoursPrecision = Number(raw);
+        if (!Number.isInteger(hoursPrecision) || hoursPrecision < 0 || hoursPrecision > 9) throw applicationError("Native hour precision is invalid.", 503);
+        try { new Intl.DateTimeFormat("en", { timeZone: settings.time_zone }).format(new Date()); }
+        catch { throw applicationError("Native ERP timezone is invalid.", 503); }
+        await timeIdentity(scope);
+        return { verified: true, reviewed: true, erpSite, timeZone: settings.time_zone, hoursPrecision,
+          revision: "native-time-v1:" + createHash("sha256").update(JSON.stringify([erpSite, settings.time_zone,
+            hoursPrecision, hours.fieldtype, from.fieldtype, to.fieldtype])).digest("hex") };
+      },
       listActivities: async scope => {
         await timeIdentity(scope);
         const activities = await strictOptionRows("Activity Type", ["name"], []);
@@ -1395,6 +1446,41 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         const doc = (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(exactIdentifier(id, "Timesheet ID")))).data;
         await timeIdentity(scope);
         return doc;
+      },
+      historicalAssignmentsAvailable: historicalAssignments?.reviewed === true && typeof historicalAssignments.read === "function",
+      readOverlaps: async (scope, interval) => {
+        const current = await timeIdentity(scope);
+        const employees = await strictOptionRows("Employee", ["name", "user_id", "company", "status"], [["user_id", "=", current.erpUser]]);
+        if (!employees.length || employees.some(row => row.user_id !== current.erpUser || !row.company)) {
+          throw applicationError("Complete native Employee ownership is required for overlap verification.", 503);
+        }
+        const settings = (await erpRequest("GET", "/api/resource/System%20Settings/System%20Settings")).data;
+        if (!settings?.time_zone) throw applicationError("Native time zone is unavailable for overlap verification.", 503);
+        const intervals = [], seen = new Set();
+        for (const employee of employees) {
+          const sheets = await strictOptionRows("Timesheet", ["name", "employee", "company", "docstatus"],
+            [["employee", "=", employee.name], ["docstatus", "in", [0, 1]]]);
+          for (const row of sheets) {
+            if (row.employee !== employee.name || row.company !== employee.company || ![0, 1].includes(Number(row.docstatus)) || seen.has(row.name)) {
+              throw applicationError("Native overlap ownership or pagination is inconsistent.", 503);
+            }
+            seen.add(row.name);
+            const doc = (await erpRequest("GET", "/api/resource/Timesheet/" + encodeURIComponent(row.name))).data;
+            if (!doc || doc.name !== row.name || doc.employee !== employee.name || doc.company !== employee.company ||
+                ![0, 1].includes(Number(doc.docstatus)) || !Array.isArray(doc.time_logs)) {
+              throw applicationError("Native overlap document could not be verified.", 503);
+            }
+            for (const [index, line] of doc.time_logs.entries()) {
+              const fromMs = parseNativeDateTime(line.from_time, settings.time_zone);
+              const toMs = parseNativeDateTime(line.to_time, settings.time_zone);
+              if (toMs <= fromMs) throw applicationError("Native overlap interval requires review.", 503);
+              if (fromMs < interval.toMs && toMs > interval.fromMs) intervals.push({ id: row.name + ":" + (line.name || index),
+                fromMs, toMs, docstatus: Number(doc.docstatus) });
+            }
+          }
+        }
+        await timeIdentity(scope);
+        return { complete: true, erpSite, erpUser: current.erpUser, intervals };
       },
       resolveSaveIntent: async (scope, intent) => {
         await timeIdentity(scope);
@@ -1423,7 +1509,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const activities = await internalTaskTimer.listActivities(ctx);
     const fresh = await authorizeTime(request);
     if (fresh.erpUser !== current.erpUser) throw applicationError("Timer identity changed.", 403);
-    return { ...identityPayload(fresh), ...state, activities: activities.activities, catalog };
+    return { ...identityPayload(fresh), ...state, activities: activities.activities, catalog,
+      multi: internalTaskTimer.multiTime ? await internalTaskTimer.multiTime.status(ctx) :
+        { available: false, complete: false, active: [], history: [], manualAvailable: false } };
   };
   const startTime = async (request, rawBody) => {
     const ctx = await timeContext(request);
@@ -1439,6 +1527,28 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       throw applicationError("This timer action is unavailable.", 503);
     }
     return internalTaskTimer[action](ctx, exactIdentifier(id, "timer ID"));
+  };
+
+  const multiTimeCommand = async (request, mode, rawBody) => {
+    const ctx = await timeContext(request), multi = internalTaskTimer?.multiTime;
+    if (!timerAvailable() || !multi?.available) throw applicationError("Shared and manual time are not configured.", 503);
+    if (mode === "independent") {
+      const body = applicationBody(rawBody, ["requestId", "taskId", "applicationId", "activity", "description"]);
+      const task = await getAccessibleTask(await authorizeTime(request), exactIdentifier(body.taskId, "ERP Task ID"));
+      return multi.startIndependent(ctx, { ...body, projectId: task.project });
+    }
+    if (!["shared", "manual"].includes(mode)) throw applicationError("Invalid time mode.");
+    const body = applicationBody(rawBody, ["requestId", "tasks", "activity", "description", ...(mode === "manual" ? ["minutes", "endedAt"] : [])]);
+    return mode === "shared" ? multi.startShared(ctx, body) : multi.manual(ctx, body);
+  };
+  const multiTimeAction = async (request, mode, id, action, rawBody = {}) => {
+    const ctx = await timeContext(request), multi = internalTaskTimer?.multiTime;
+    applicationBody(rawBody, []);
+    if (!timerAvailable() || !multi?.available) throw applicationError("Shared and manual time are not configured.", 503);
+    if (mode === "manual" && action === "reconcile") return multi.reconcileManual(ctx, exactIdentifier(id, "manual request ID"));
+    if (mode !== "shared" || !["pause", "resume", "stop", "reconcile"].includes(action)) throw applicationError("Invalid time action.");
+    const methods = { pause: "pauseShared", resume: "resumeShared", stop: "stopShared", reconcile: "reconcileShared" };
+    return multi[methods[action]](ctx, exactIdentifier(id, "shared timer ID"));
   };
 
   const ensureInternalAssignment = async (ctx, { taskId, payload, requestId, company, verifyOnly = false }) => {
@@ -1461,6 +1571,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         const authorized = await internalIdentity(ctx);
         if (assignee !== authorized.erpUser) requireCapability(authorized, "admin:manage");
         checkedInternalApplication(payload, company);
+        requireInternalWriteScope(payload);
         db.prepare("INSERT INTO support_internal_assignment_attempts (erp_site,erp_user,request_id,erp_task_id,assignee,guarded_at,dispatched) VALUES(?,?,?,?,?,?,1)").run(erpSite, ctx.erpUser, requestId, taskId, assignee, new Date().toISOString());
         try {
           await erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", {
@@ -1490,6 +1601,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       const current = await internalIdentity(ctx);
       if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
       checkedInternalApplication(payload, company);
+      requireInternalWriteScope(payload);
       const data = (await erpRequest("POST", "/api/resource/Task", {
         subject: payload.subject, description: payload.details, project: payload.projectId,
         status: "Open", priority: payload.priority,
@@ -1713,14 +1825,18 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
   // All channels enter the same durable command; the browser never supplies an
   // actor, authority flag, native ToDo proof, or notification success.
+  const assignmentNativeReady = () => assignmentWritesEnabled === true && validSupportAssignmentContract(assignmentContract, erpSite);
   const authorizeAssignment = currentApplicationAdmin;
   const assignmentContext = async request => {
     const actor = await authorizeAssignment(request);
     return { erpUser: actor.erpUser, erpSite, request };
   };
+  const trustedMessageContexts = new WeakSet();
   const assignmentActor = async ctx => {
-    if (ctx.erpSite !== erpSite || !ctx.request) throw applicationError("Assignment identity is unavailable.", 403);
-    const actor = await authorizeAssignment(ctx.request);
+    if (ctx.erpSite !== erpSite || (!ctx.request && !trustedMessageContexts.has(ctx))) throw applicationError("Assignment identity is unavailable.", 403);
+    const actor = ctx.request ? await authorizeAssignment(ctx.request) : await validateMappedUser(ctx.erpUser);
+    requireCapability(actor, "admin:manage");
+    if (!ctx.request) await verifyMessageBinding(ctx.messageBinding);
     if (actor.erpUser !== ctx.erpUser) throw applicationError("Assignment identity changed.", 403);
     return actor;
   };
@@ -1735,6 +1851,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (!project || project.name !== task.project || !project.company || project.is_active !== "Yes" ||
         /^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || "")) {
       throw applicationError("The Task's active ERP Project and Company could not be verified.", 409);
+    }
+    if (["command", "claim", "claim-commit", "add", "remove"].includes(scope.stage) && scope.assignee &&
+        (!assignmentNativeReady() || !assignmentContract.approvedDevProjectIds.includes(task.project))) {
+      throw applicationError("Native assignment requires a reviewed DEV project and suppressed-notification contract.", 503);
     }
     if (scope.assignee) await verifiedApplicationOwner(scope.assignee, ctx.request);
     const fresh = await assignmentActor(ctx);
@@ -1760,14 +1880,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   assignmentWorkflow = createAssignmentWorkflow({ db, erpSite, providers: {
     authorize: authorizeAssignmentScope, readAssignments: readNativeAssignments,
     addAssignment: async (ctx, scope) => {
-      if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+      if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
       await unchangedNativeAssignments(ctx, scope);
       return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", { args: {
         doctype: "Task", name: scope.taskId, assign_to: [scope.assignee], notify: 0,
         description: "Support verified assignment" } });
     },
     removeAssignment: async (ctx, scope) => {
-      if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+      if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
       await unchangedNativeAssignments(ctx, scope);
       return erpRequest("POST", "/api/method/frappe.desk.form.assign_to.remove", {
         doctype: "Task", name: scope.taskId, assign_to: scope.previousAssignee });
@@ -1779,7 +1899,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     assignmentWorkflow.commandStatus(await assignmentContext(request), requestId);
   const assignTask = async (request, taskId, rawBody) => {
     const ctx = await assignmentContext(request);
-    if (!assignmentWritesEnabled) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
+    if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
     const body = applicationBody(rawBody, ["requestId", "assignee", "action", "expectedVersion", "reason"]);
     const result = await assignmentWorkflow.execute(ctx, { ...body,
       taskId: exactIdentifier(taskId, "ERP Task ID"), channel: "PORTAL" });
@@ -1799,7 +1919,75 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const current = await authorizeAssignment(request);
     if (current.erpUser !== actor.erpUser) throw applicationError("Support identity changed.", 403);
     return { ...identityPayload(current), tasks, assignees, complete: true,
-      writesAvailable: assignmentWritesEnabled === true };
+      writesAvailable: assignmentNativeReady() };
+  };
+
+  // A channel can supply a principal only through a server-owned context after
+  // cryptographic transport verification and current contact/Admin readback.
+  const verifyMessageBinding = async scope => {
+    if (messagingTransport?.reviewed !== true || typeof messagingTransport.verifySenderBinding !== "function") {
+      throw applicationError("Current authorized messaging contact references are unavailable.", 503);
+    }
+    const proof = await messagingTransport.verifySenderBinding(scope);
+    if (proof?.verified !== true || proof.erpSite !== erpSite || proof.erpUser !== scope.erpUser ||
+        proof.channel !== scope.channel || proof.accountId !== scope.accountId ||
+        proof.senderHash !== scope.senderHash || proof.current !== true) {
+      throw applicationError("The sender no longer matches the authorized current contact reference.", 403);
+    }
+    return proof;
+  };
+  const messageAdmin = async scope => {
+    await verifyMessageBinding(scope);
+    const user = await validateMappedUser(exactIdentifier(scope.erpUser, "message ERP user"));
+    requireCapability(user, "admin:manage");
+    return { verified: true, erpSite, erpUser: user.erpUser, active: true, isAdmin: true };
+  };
+  const messaging = createSupportMessagingService({ db, erpSite, assignment: assignmentWorkflow,
+    transport: messagingTransport || {}, onAssignmentVerified: () => assignmentCatalog.invalidate(),
+    identity: {
+      verifyAdmin: messageAdmin,
+      resolveSender: async scope => {
+        if (messagingTransport?.reviewed !== true || typeof messagingTransport.resolveSender !== "function") {
+          throw applicationError("Authorized messaging sender references are unavailable.", 503);
+        }
+        const proof = await messagingTransport.resolveSender(scope);
+        if (proof?.verified !== true || proof.erpSite !== erpSite || proof.channel !== scope.channel ||
+            proof.accountId !== scope.accountId || proof.senderId !== scope.senderId) {
+          throw applicationError("Exact message sender mapping is unavailable.", 403);
+        }
+        const user = await validateMappedUser(exactIdentifier(proof.erpUser, "message ERP user"));
+        requireCapability(user, "admin:manage");
+        return proof;
+      },
+      createContext: async scope => {
+        const binding = { ...scope, channel: scope.channel.toLowerCase() };
+        await messageAdmin(binding);
+        const ctx = Object.freeze({ erpSite, erpUser: scope.erpUser, messageBinding: Object.freeze(binding) });
+        trustedMessageContexts.add(ctx);
+        return ctx;
+      },
+      resolveAssignee: async (ctx, query) => {
+        await assignmentActor(ctx);
+        await getAccessibleTask(await assignmentActor(ctx), exactIdentifier(query.taskId, "message Task ID"));
+        const people = await applicationOwners(null);
+        const text = String(query.query || "").trim().toLocaleLowerCase("en");
+        const candidates = people.filter(person => query.exact ? person.erpUser === query.query :
+          person.erpUser.toLocaleLowerCase("en") === text || person.fullName.toLocaleLowerCase("en") === text ||
+          person.fullName.toLocaleLowerCase("en").split(/\s+/)[0] === text);
+        await assignmentActor(ctx);
+        return { complete: true, candidates: candidates.map(person => ({ erpUser: person.erpUser,
+          label: person.fullName || person.erpUser, enabled: true, enrolled: true })) };
+      },
+      verifyRecipient: async scope => {
+        const user = await validateMappedUser(exactIdentifier(scope.erpUser, "recipient ERP user"));
+        requireCapability(user, scope.kind === "ACK" ? "admin:manage" : "staff:tasks:read");
+        return { verified: true, erpSite, erpUser: user.erpUser, active: true,
+          isAdmin: user.isSupportAdmin, isAssignee: user.capabilities.includes("staff:tasks:read") };
+      },
+    } });
+  const getMessagingState = async request => {
+    const actor = await authorizeAssignment(request);
+    return { ...identityPayload(actor), ...messaging.configuration() };
   };
 
   return {
@@ -1815,7 +2003,11 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     listApplications, createApplication, updateApplication, getTaskApplication, updateTaskApplication,
     getInternalTaskOptions, createInternalTask, getInternalTaskRequest, retryInternalTask,
     authorizeAssignment, getAssignmentOptions, getAssignmentState, getAssignmentRequest, assignTask,
-    authorizeTime, getTimeState, startTime, timeAction,
+    authorizeTime, getTimeState, startTime, timeAction, multiTimeCommand, multiTimeAction,
+    getMessagingState, messagingReadiness: messaging.configuration, receiveWhatsApp: messaging.receiveWhatsApp,
+    receiveTrustedEmail: messaging.receiveEmail, runSupportEmailInbox: messaging.runInbox,
+    bindTicketCreatedMessageReceipt: messaging.registerTicketCreatedReceipt,
+    processSupportReplies: messaging.processReplies, processSupportMessageDeliveries: messaging.processDeliveries,
     close: () => { internalTaskTimer?.close?.(); db.close(); },
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",
