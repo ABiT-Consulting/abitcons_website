@@ -1,0 +1,671 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
+import { createErpSupportService } from "../server/erp-support.js";
+import { createSupportV2Routes } from "../server/support-v2-routes.js";
+import { createWorkItemRegistry } from "../server/support-work-items.js";
+import { createApplicationRegistry } from "../server/support-applications.js";
+
+const SITE = "https://internal-erp.test";
+const ADMIN = "admin@internal.test";
+const STAFF = "assignee@internal.test";
+const OTHER = "other@internal.test";
+const CLIENT = "client@internal.test";
+const DISABLED = "disabled@internal.test";
+const UNENROLLED = "unenrolled@internal.test";
+const COMPANY = "Internal Fixture Company";
+const OTHER_COMPANY = "Foreign Fixture Company";
+const CUSTOMER = "Client Fixture Customer";
+const PROJECT = "PROJECT-INTERNAL-A";
+const OTHER_PROJECT = "PROJECT-INTERNAL-B";
+const CLIENT_TASK = "TASK-CLIENT-EXISTING";
+const OWN_TASK = "TASK-OWN-EXISTING";
+const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
+  status, headers: { "content-type": "application/json", ...headers },
+});
+
+async function withFixture(run, config = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "support-internal-integration-"));
+  const dbPath = join(directory, "candidate.sqlite");
+  const enrollmentPath = join(directory, "enrollments.json");
+  const envKeys = ["ERPNEXT_SUPPORT_URL", "ERPNEXT_SUPPORT_API_KEY", "ERPNEXT_SUPPORT_API_SECRET",
+    "SUPPORT_SESSION_DB", "SUPPORT_ENROLLMENTS_FILE", "SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE",
+    "SUPPORT_SESSION_TTL_HOURS", "SUPPORT_INTERNAL_CREATE_ENABLED"];
+  const oldEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  const oldFetch = globalThis.fetch;
+  Object.assign(process.env, {
+    ERPNEXT_SUPPORT_URL: SITE, ERPNEXT_SUPPORT_API_KEY: "synthetic-key",
+    ERPNEXT_SUPPORT_API_SECRET: "synthetic-secret", SUPPORT_SESSION_DB: dbPath,
+    SUPPORT_ENROLLMENTS_FILE: enrollmentPath, SUPPORT_SESSION_TTL_HOURS: "8",
+  });
+  delete process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE;
+  delete process.env.SUPPORT_INTERNAL_CREATE_ENABLED;
+  const manifest = {
+    version: 1, erpSite: SITE, reviewId: "internal-fixture-enrollment", reviewedBy: "reviewer@internal.test",
+    principals: [STAFF, OTHER, DISABLED].map(erpUser => ({ erpUser, accountKind: "Staff", enabled: true })),
+  };
+  writeFileSync(enrollmentPath, JSON.stringify(manifest));
+  const user = (name, extra = {}) => ({ name, username: name.split("@")[0], full_name: name, email: name,
+    enabled: 1, custom_support_portal_enabled: 1, custom_support_admin: 0, custom_support_customer: "", ...extra });
+  const users = {
+    [ADMIN]: user(ADMIN, { custom_support_admin: 1 }),
+    [STAFF]: user(STAFF), [OTHER]: user(OTHER), [DISABLED]: user(DISABLED, { enabled: 0 }),
+    [UNENROLLED]: user(UNENROLLED), [CLIENT]: user(CLIENT, { custom_support_customer: CUSTOMER }),
+  };
+  const companies = [{ name: COMPANY, company_name: COMPANY }, { name: OTHER_COMPANY, company_name: OTHER_COMPANY }];
+  const projects = [
+    { name: PROJECT, project_name: "Internal fixture project", company: COMPANY, status: "Open",
+      is_active: "Yes", custom_support_customer: CUSTOMER, _assign: "[]" },
+    { name: OTHER_PROJECT, project_name: "Foreign fixture project", company: OTHER_COMPANY, status: "Open",
+      is_active: "Yes", custom_support_customer: "", _assign: JSON.stringify([STAFF]) },
+  ];
+  const tasks = [
+    { name: CLIENT_TASK, project: PROJECT, subject: "Existing Client fixture", description: "Existing Client details",
+      status: "Open", priority: "Medium", modified: "2026-12-02 09:00:00", _assign: "[]" },
+    { name: OWN_TASK, project: PROJECT, subject: "Existing Staff fixture", description: "Existing Staff details",
+      status: "Open", priority: "High", modified: "2026-12-02 09:00:00", _assign: JSON.stringify([STAFF]) },
+  ];
+  const todos = [
+    { name: "TODO-PROJECT-STAFF", reference_type: "Project", reference_name: PROJECT, allocated_to: STAFF, status: "Open" },
+    { name: "TODO-TASK-STAFF", reference_type: "Task", reference_name: OWN_TASK, allocated_to: STAFF, status: "Open" },
+  ];
+  const files = [];
+  const events = [], timerEvents = [], pendingAssignments = [];
+  const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null };
+  let service, inspectDb, workItems, applications, app, otherApp, createdCount = 0;
+  const matches = (row, filters) => filters.every(([field, operator, value]) =>
+    operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) :
+      operator === "!=" ? row[field] !== value : operator === "like" ? true : false);
+  const page = (rows, url) => rows.slice(Number(url.searchParams.get("limit_start") || 0),
+    Number(url.searchParams.get("limit_start") || 0) + Number(url.searchParams.get("limit_page_length") || 500));
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(String(input)), method = options.method || "GET";
+    assert.equal(url.origin, SITE, "No request may leave the synthetic ERP fixture.");
+    const filters = JSON.parse(url.searchParams.get("filters") || "[]");
+    let body;
+    if (options.body && method !== "GET" && url.pathname !== "/api/method/login") body = JSON.parse(options.body);
+    events.push({ method, path: url.pathname, filters, body });
+    if (method === "GET") await controls.onGet?.(url);
+    if (url.pathname === "/api/method/login") {
+      const form = new URLSearchParams(String(options.body)), login = form.get("usr");
+      if (!users[login] || form.get("pwd") !== "fixture-password") return json(401, {});
+      return json(200, { message: "Logged In" }, {
+        "set-cookie": "sid=fixture-" + encodeURIComponent(login) + "; Path=/; HttpOnly",
+      });
+    }
+    if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
+      const match = String(options.headers?.Cookie || "").match(/sid=fixture-([^;]+)/);
+      return json(200, { message: match ? decodeURIComponent(match[1]) : "Guest" });
+    }
+    if (method === "POST" && url.pathname === "/api/resource/Task") {
+      if (controls.taskPost === "reject") return json(403, { message: "Synthetic Task write denied" });
+      const row = { ...body, name: "TASK-INTERNAL-" + String(++createdCount).padStart(4, "0"),
+        modified: "2026-12-02 10:00:00", _assign: "[]" };
+      tasks.push(row);
+      await controls.afterTaskPost?.(row);
+      if (controls.taskPost === "lost") throw new Error("Synthetic lost Task creation response");
+      return json(200, { data: row });
+    }
+    if (method === "POST" && url.pathname === "/api/method/frappe.desk.form.assign_to.add") {
+      assert.equal(body.args.doctype, "Task");
+      assert.equal(body.args.notify, 0, "Native assignment must not send test notifications");
+      assert.equal(body.args.assign_to.length, 1);
+      const row = { name: "TODO-CREATED-" + events.length, reference_type: "Task",
+        reference_name: body.args.name, allocated_to: body.args.assign_to[0], status: "Open" };
+      if (controls.assignmentPost === "reject") return json(403, { message: "Synthetic assignment denied" });
+      if (controls.assignmentPost === "lost_late") {
+        pendingAssignments.push(row);
+        throw new Error("Synthetic lost assignment response");
+      }
+      todos.push(row);
+      if (controls.assignmentPost === "lost_confirmed") throw new Error("Synthetic lost assignment response");
+      return json(200, { message: [row] });
+    }
+    const resource = url.pathname.match(/^\/api\/resource\/([^/]+)(?:\/(.+))?$/);
+    if (resource && method === "GET") {
+      const type = decodeURIComponent(resource[1]), id = resource[2] ? decodeURIComponent(resource[2]) : null;
+      const rows = type === "User" ? Object.values(users) : type === "Company" ? companies :
+        type === "Project" ? projects : type === "Task" ? tasks : type === "ToDo" ? todos : type === "File" ? files : null;
+      if (rows) {
+        if (id) {
+          const row = rows.find(value => value.name === id);
+          return row ? json(200, { data: row }) : json(404, {});
+        }
+        return json(200, { data: page(rows.filter(row => matches(row, filters)), url) });
+      }
+    }
+    throw new Error("Unexpected synthetic route/write: " + method + " " + url.pathname);
+  };
+  try {
+    const timer = config.timer ? { available: true, supportsIdempotency: true,
+      start: async input => {
+        timerEvents.push(structuredClone(input));
+        return config.timer(input, { users, tasks, todos, timerEvents });
+      }, ...config.timerFlags } : null;
+    const serviceOptions = { rootDir: directory, internalTaskTimer: timer };
+    if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
+    service = createErpSupportService(serviceOptions);
+    inspectDb = new DatabaseSync(dbPath);
+    workItems = createWorkItemRegistry({ db: inspectDb, erpSite: SITE });
+    applications = createApplicationRegistry({ db: inspectDb, erpSite: SITE });
+    workItems.record({ erpTaskId: CLIENT_TASK, origin: "CLIENT_TICKET", customerVisible: true },
+      { actor: ADMIN, reason: "Synthetic existing Client scope" });
+    workItems.record({ erpTaskId: OWN_TASK, origin: "INTERNAL", customerVisible: false },
+      { actor: ADMIN, reason: "Synthetic existing Staff scope" });
+    app = applications.createApplication({ code: "INTERNAL_APP", name: "Internal fixture application",
+      category: "WEB", owner: STAFF, company: COMPANY, projectIds: [PROJECT] },
+    { actor: ADMIN, reason: "Synthetic reviewed application" });
+    otherApp = applications.createApplication({ code: "FOREIGN_APP", name: "Foreign fixture application",
+      category: "INTEGRATION", owner: OTHER, company: OTHER_COMPANY, projectIds: [OTHER_PROJECT] },
+    { actor: ADMIN, reason: "Synthetic other application" });
+    applications.assignPrimary({ erpTaskId: OWN_TASK, origin: "INTERNAL", company: COMPANY,
+      projectId: PROJECT, applicationId: app.id }, { actor: ADMIN, reason: "Synthetic initial binding", expectedRevision: 0 });
+    const login = async principal => {
+      const identity = await service.login(principal, "fixture-password");
+      return { identity, request: { headers: { authorization: "Bearer " + identity.sessionToken } } };
+    };
+    const sendJson = (response, status, value) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(value));
+    };
+    const routes = createSupportV2Routes({ service, sendJson, readJsonBody: async request => request.fixtureBody ?? {} });
+    const streamRoutes = createSupportV2Routes({ service, sendJson });
+    const route = async (path, request, { method = "GET", body, realStream = false,
+      rawBody, contentType = "application/json" } = {}) => {
+      const response = { status: null, headers: {}, bytes: Buffer.alloc(0),
+        writeHead(status, headers) { this.status = status; this.headers = headers; },
+        end(value) { this.bytes = Buffer.isBuffer(value) ? value : Buffer.from(String(value ?? "")); } };
+      const activeRequest = realStream ? Object.assign(Readable.from([rawBody ?? JSON.stringify(body ?? {})]),
+        request, { method, headers: { ...request?.headers, "content-type": contentType } }) :
+        { ...request, method, fixtureBody: body };
+      const handled = await (realStream ? streamRoutes : routes)(activeRequest, response,
+        new URL(path, "http://fixture-local.test"));
+      const text = response.bytes.toString();
+      let value = null;
+      try { value = text ? JSON.parse(text) : null; } catch { /* CSV remains text. */ }
+      return { ...response, text, value, handled };
+    };
+    const payload = (extra = {}) => ({ requestId: "internal-fixture-request-0001", projectId: PROJECT,
+      applicationId: app.id, subject: "Create internal synthetic work", details: "Synthetic internal work details.",
+      priority: "High", dueDate: "2026-12-10", start: false, ...extra });
+    const taskWrites = () => events.filter(event => event.method === "POST" && event.path === "/api/resource/Task");
+    const assignmentWrites = () => events.filter(event => event.method === "POST" &&
+      event.path === "/api/method/frappe.desk.form.assign_to.add");
+    await run({ service, login, route, payload, taskWrites, assignmentWrites, events, timerEvents,
+      controls, users, projects, tasks, todos, files, app, otherApp, applications, workItems,
+      inspectDb, manifest, enrollmentPath, pendingAssignments });
+  } finally {
+    service?.close();
+    inspectDb?.close();
+    globalThis.fetch = oldFetch;
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+const outcome = response => response.value?.result || response.value;
+const create = (f, request, body) => f.route("/api/support/internal-tasks", request, { method: "POST", body });
+const retry = (f, request, requestId, action) => f.route("/api/support/internal-tasks/" +
+  encodeURIComponent(requestId) + "/retry", request, { method: "POST", body: { action } });
+const requestStatus = (f, request, requestId) => f.route("/api/support/internal-tasks/" + encodeURIComponent(requestId), request);
+async function deniedBeforeNativeWrite(f, operation, expected = [403, 409, 422]) {
+  const tasks = f.taskWrites().length, assignments = f.assignmentWrites().length, timers = f.timerEvents.length;
+  const result = await operation();
+  assert.ok(expected.includes(result.status), "Expected rejection, received " + result.status + ": " + result.text);
+  assert.equal(f.taskWrites().length, tasks);
+  assert.equal(f.assignmentWrites().length, assignments);
+  assert.equal(f.timerEvents.length, timers);
+  return result;
+}
+
+test("internal options expose exact Staff project/application scope and eligible Admin recipients", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), admin = await f.login(ADMIN), client = await f.login(CLIENT);
+    const personal = await f.route("/api/support/internal-task-options", staff.request);
+    assert.equal(personal.status, 200, personal.text);
+    assert.equal(personal.value.creationAvailable, true);
+    assert.equal(personal.value.timerAvailable, false);
+    assert.deepEqual(personal.value.projects.map(row => row.id), [PROJECT]);
+    assert.deepEqual(personal.value.applications.map(row => row.id), [f.app.id]);
+    assert.deepEqual(personal.value.assignees.map(row => row.erpUser), [STAFF]);
+    assert.equal(personal.value.catalog.status, "complete");
+    const managed = await f.route("/api/support/internal-task-options", admin.request);
+    assert.equal(managed.status, 200, managed.text);
+    assert.deepEqual(new Set(managed.value.projects.map(row => row.id)), new Set([PROJECT, OTHER_PROJECT]));
+    assert.deepEqual(new Set(managed.value.assignees.map(row => row.erpUser)), new Set([ADMIN, STAFF, OTHER]));
+    assert.equal((await f.route("/api/support/internal-task-options", client.request)).status, 403);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+  });
+});
+
+test("internal native writes remain disabled by default with an explicit unavailable result", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const options = await f.route("/api/support/internal-task-options", request);
+    assert.equal(options.status, 200);
+    assert.equal(options.value.creationAvailable, false);
+    assert.ok(options.value.unavailableReason.length > 0);
+    await deniedBeforeNativeWrite(f, () => create(f, request, f.payload()), [503]);
+  }, { enabled: "default" });
+});
+
+test("Staff create-only persists private application-bound work, exact self assignment and replay-safe receipts", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), other = await f.login(OTHER);
+    const body = f.payload();
+    const created = await create(f, staff.request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.creation.status, "CREATED");
+    assert.equal(result.binding.status, "BOUND");
+    assert.equal(result.assignment.status, "CONFIRMED");
+    assert.equal(result.assignment.assignee, STAFF);
+    assert.equal(result.assignment.creatorAssigned, true);
+    assert.equal(result.timer.status, "NOT_REQUESTED");
+    assert.deepEqual(result.retryActions, []);
+    assert.ok(result.taskId);
+    const mapping = f.workItems.get(result.taskId);
+    assert.equal(mapping.origin, "INTERNAL");
+    assert.equal(mapping.customerVisible, false);
+    assert.equal(mapping.originatingSupportTicket, null);
+    assert.equal(f.applications.getPrimary(result.taskId).applicationId, f.app.id);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.taskWrites()[0].body.project, PROJECT);
+    assert.equal(f.taskWrites()[0].body.description, body.details);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.deepEqual(f.assignmentWrites()[0].body.args.assign_to, [STAFF]);
+    assert.equal(f.assignmentWrites()[0].body.args.notify, 0);
+    const stored = f.inspectDb.prepare("SELECT task_id FROM support_internal_create_requests WHERE erp_site=? AND creator=? AND request_id=?")
+      .get(SITE, STAFF, body.requestId);
+    assert.equal(stored.task_id, result.taskId);
+    const replay = await create(f, staff.request, body);
+    assert.equal(replay.status, 201, replay.text);
+    assert.equal(outcome(replay).taskId, result.taskId);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, { ...body, subject: "Different bound payload" }), [409]);
+    assert.equal((await requestStatus(f, other.request, body.requestId)).status, 404);
+    const myTasks = await f.route("/api/support/my-tasks", staff.request);
+    assert.equal(myTasks.status, 200, myTasks.text);
+    const own = myTasks.value.catalog.tasks.find(row => row.id === result.taskId);
+    assert.equal(own.origin, "INTERNAL");
+    assert.equal(own.application.id, f.app.id);
+    assert.equal(own.ownTimeSeconds, null);
+    assert.equal(own.ownTimeStatus, "unavailable");
+    assert.equal(own.canStart, false);
+  });
+});
+
+test("Client, forged fields, cross-project application and ordinary Assignee cross-assignment are denied before native writes", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), client = await f.login(CLIENT);
+    await deniedBeforeNativeWrite(f, () => create(f, client.request, f.payload()), [403]);
+    const invalid = [
+      { assignee: OTHER },
+      { projectId: OTHER_PROJECT, applicationId: f.otherApp.id },
+      { applicationId: f.otherApp.id },
+      { applicationId: "missing-application" },
+      { applicationId: "system:unclassified" },
+      { roles: ["Admin"] },
+      { origin: "CLIENT_TICKET", customerVisible: true },
+      { company: OTHER_COMPANY },
+      { start: "true" },
+      { dueDate: "2026-02-30" },
+    ];
+    for (let index = 0; index < invalid.length; index++) {
+      const body = f.payload({ requestId: "internal-denied-request-" + index, ...invalid[index] });
+      await deniedBeforeNativeWrite(f, () => create(f, staff.request, body));
+    }
+    for (const row of f.todos) if (row.allocated_to === STAFF) row.status = "Closed";
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request,
+      f.payload({ requestId: "internal-revoked-project-001" })), [403]);
+  });
+});
+
+test("Admin can create in a governed project for another eligible Assignee without gaining a personal timer", async () => {
+  await withFixture(async f => {
+    const admin = await f.login(ADMIN), other = await f.login(OTHER);
+    const body = f.payload({ projectId: OTHER_PROJECT, applicationId: f.otherApp.id, assignee: OTHER });
+    const created = await create(f, admin.request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.assignment.status, "CONFIRMED");
+    assert.equal(result.assignment.assignee, OTHER);
+    assert.equal(result.assignment.creatorAssigned, false);
+    assert.equal(result.timer.status, "NOT_REQUESTED");
+    assert.deepEqual(f.assignmentWrites()[0].body.args.assign_to, [OTHER]);
+    const adminTasks = await f.route("/api/support/my-tasks", admin.request);
+    assert.equal(adminTasks.status, 200, adminTasks.text);
+    assert.equal(adminTasks.value.catalog.tasks.some(row => row.id === result.taskId), false);
+    const otherTasks = await f.route("/api/support/my-tasks", other.request);
+    assert.equal(otherTasks.status, 200, otherTasks.text);
+    assert.equal(otherTasks.value.catalog.tasks.some(row => row.id === result.taskId), true);
+    await deniedBeforeNativeWrite(f, () => create(f, admin.request, {
+      ...body, requestId: "internal-other-start-denied", start: true,
+    }), [403]);
+  });
+});
+
+test("stale Admin roles, disabled recipients and removed enrollment cannot authorize a new internal Task", async () => {
+  await withFixture(async f => {
+    const admin = await f.login(ADMIN), staff = await f.login(STAFF);
+    assert.equal((await f.route("/api/support/internal-task-options", admin.request)).status, 200);
+    f.users[ADMIN].custom_support_admin = 0;
+    await deniedBeforeNativeWrite(f, () => create(f, admin.request, f.payload({ assignee: OTHER })), [403]);
+    f.users[ADMIN].custom_support_admin = 1;
+    for (const assignee of [CLIENT, DISABLED, UNENROLLED, "assignee", "assignee@foreign.test"]) {
+      await deniedBeforeNativeWrite(f, () => create(f, admin.request, f.payload({
+        requestId: "internal-recipient-" + f.events.length, assignee,
+      })), [422, 403]);
+    }
+    f.manifest.principals = f.manifest.principals.filter(row => row.erpUser !== OTHER);
+    writeFileSync(f.enrollmentPath, JSON.stringify(f.manifest));
+    await deniedBeforeNativeWrite(f, () => create(f, admin.request, f.payload({
+      requestId: "internal-enrollment-removed", assignee: OTHER,
+    })), [422, 403]);
+    f.users[STAFF].custom_support_portal_enabled = 0;
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, f.payload()), [403]);
+  });
+});
+
+test("application archival during native validation is detected before the Task POST", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    let changed = false;
+    f.controls.onGet = url => {
+      if (!changed && url.pathname === "/api/resource/Project/" + PROJECT) {
+        changed = true;
+        f.applications.updateApplication(f.app.id, { state: "ARCHIVED" },
+          { actor: ADMIN, reason: "Synthetic concurrent archive", expectedRevision: 1 });
+      }
+    };
+    await deniedBeforeNativeWrite(f, () => create(f, request, f.payload()), [409]);
+    assert.equal(changed, true);
+  });
+});
+
+test("failed native assignment retains the already-created Task ID and retries never create or assign twice", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    f.controls.assignmentPost = "reject";
+    const body = f.payload();
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.creation.status, "CREATED");
+    assert.equal(result.binding.status, "BOUND");
+    assert.equal(result.assignment.status, "FAILED");
+    assert.ok(result.taskId);
+    assert.ok(result.retryActions.includes("assignment"));
+    assert.equal(f.workItems.get(result.taskId).customerVisible, false);
+    assert.equal(f.inspectDb.prepare("SELECT task_id FROM support_internal_create_requests WHERE creator=? AND request_id=?")
+      .get(STAFF, body.requestId).task_id, result.taskId);
+    const again = await retry(f, request, body.requestId, "assignment");
+    assert.equal(again.status, 200, again.text);
+    assert.equal(outcome(again).taskId, result.taskId);
+    assert.equal(outcome(again).assignment.status, "FAILED");
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    f.applications.updateApplication(f.app.id, { state: "ARCHIVED" },
+      { actor: ADMIN, reason: "Synthetic post-creation archive", expectedRevision: 1 });
+    const receipt = await requestStatus(f, request, body.requestId);
+    assert.equal(receipt.status, 200, receipt.text);
+    assert.equal(outcome(receipt).taskId, result.taskId);
+    await deniedBeforeNativeWrite(f, () => retry(f, request, body.requestId, "assignment"), [409]);
+  });
+});
+
+test("a lost assignment response is reconciled by later exact Open ToDo readback without a second assignment POST", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    f.controls.assignmentPost = "lost_late";
+    const body = f.payload();
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const taskId = outcome(created).taskId;
+    assert.equal(outcome(created).assignment.status, "FAILED");
+    assert.equal(f.pendingAssignments.length, 1);
+    const replay = await create(f, request, body);
+    assert.equal(outcome(replay).taskId, taskId);
+    assert.equal(f.assignmentWrites().length, 1);
+    f.todos.push(...f.pendingAssignments.splice(0));
+    const verified = await retry(f, request, body.requestId, "assignment");
+    assert.equal(verified.status, 200, verified.text);
+    assert.equal(outcome(verified).assignment.status, "CONFIRMED");
+    assert.equal(outcome(verified).assignment.creatorAssigned, true);
+    assert.equal(outcome(verified).taskId, taskId);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+  });
+});
+
+test("lost native Task creation stays uncertain without fabricated correlation or automatic duplicate creation", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), client = await f.login(CLIENT);
+    f.controls.taskPost = "lost";
+    const body = f.payload();
+    const uncertain = await create(f, staff.request, body);
+    assert.equal(uncertain.status, 202, uncertain.text);
+    assert.equal(outcome(uncertain).creation.status, "UNCERTAIN");
+    assert.equal(outcome(uncertain).taskId, null);
+    assert.deepEqual(outcome(uncertain).retryActions, []);
+    const replay = await create(f, staff.request, body);
+    assert.equal(replay.status, 202, replay.text);
+    assert.equal(outcome(replay).creation.status, "UNCERTAIN");
+    const reconcile = await retry(f, staff.request, body.requestId, "reconcile");
+    assert.equal(reconcile.status, 200, reconcile.text);
+    assert.equal(outcome(reconcile).creation.status, "UNCERTAIN");
+    assert.equal(outcome(reconcile).taskId, null);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 0);
+    const nativeCreated = f.tasks.find(row => row.name.startsWith("TASK-INTERNAL-"));
+    assert.ok(nativeCreated, "The fixture simulates a real native write with a lost reply.");
+    assert.equal((await f.route("/api/support/tasks/" + nativeCreated.name, client.request)).status, 404);
+    assert.equal((await requestStatus(f, staff.request, body.requestId)).status, 200);
+  });
+});
+
+test("an absent timer adapter keeps Start explicitly pending while preserving completed creation and assignment", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ start: true });
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.creation.status, "CREATED");
+    assert.equal(result.assignment.status, "CONFIRMED");
+    assert.equal(result.timer.status, "PENDING");
+    assert.ok(result.timer.error.length > 0);
+    assert.equal(result.retryActions.includes("start"), false);
+    const repeated = await retry(f, request, body.requestId, "start");
+    assert.equal(repeated.status, 200, repeated.text);
+    assert.equal(outcome(repeated).timer.status, "PENDING");
+    assert.equal(outcome(repeated).taskId, result.taskId);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.timerEvents.length, 0);
+  });
+});
+
+test("verified Create and Start uses the creator's exact Task/application and never repeats on create replay", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ start: true });
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.timer.status, "STARTED");
+    assert.equal(result.timer.id, "synthetic-timer-001");
+    assert.equal(result.assignment.creatorAssigned, true);
+    assert.equal(f.timerEvents.length, 1);
+    const input = f.timerEvents[0];
+    assert.equal(input.erpSite, SITE);
+    assert.equal(input.erpUser, STAFF);
+    assert.equal(input.taskId, result.taskId);
+    assert.equal(input.projectId, PROJECT);
+    assert.equal(input.applicationId, f.app.id);
+    assert.equal(input.company, COMPANY);
+    assert.match(input.idempotencyKey, /^support-internal-start:/);
+    assert.equal(outcome(await create(f, request, body)).timer.id, result.timer.id);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.timerEvents.length, 1);
+  }, { timer: async input => ({ verified: true, id: "synthetic-timer-001",
+    taskId: input.taskId, erpUser: input.erpUser }) });
+});
+
+test("an uncertain timer Start retries only the existing Task through the same idempotency key", async () => {
+  const remoteTimers = new Map();
+  let first = true;
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ start: true });
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const result = outcome(created);
+    assert.equal(result.timer.status, "UNCERTAIN");
+    assert.deepEqual(result.retryActions, ["start"]);
+    const recovered = await retry(f, request, body.requestId, "start");
+    assert.equal(recovered.status, 200, recovered.text);
+    assert.equal(outcome(recovered).timer.status, "STARTED");
+    assert.equal(outcome(recovered).taskId, result.taskId);
+    assert.equal(f.timerEvents.length, 2);
+    assert.equal(f.timerEvents[0].idempotencyKey, f.timerEvents[1].idempotencyKey);
+    assert.equal(remoteTimers.size, 1);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.events.some(event => event.method === "POST" && /Timesheet/.test(event.path)), false);
+  }, { timer: async input => {
+    if (!remoteTimers.has(input.idempotencyKey)) remoteTimers.set(input.idempotencyKey, "synthetic-recovered-timer");
+    if (first) { first = false; throw new Error("Synthetic lost timer response"); }
+    return { verified: true, id: remoteTimers.get(input.idempotencyKey), taskId: input.taskId, erpUser: input.erpUser };
+  } });
+});
+
+test("Start retry after assignment revocation cannot reopen a native assignment or start time", async () => {
+  let first = true;
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ start: true });
+    const created = await create(f, request, body);
+    const taskId = outcome(created).taskId;
+    assert.equal(outcome(created).timer.status, "UNCERTAIN");
+    const native = f.todos.find(row => row.reference_type === "Task" && row.reference_name === taskId);
+    native.status = "Closed";
+    const denied = await retry(f, request, body.requestId, "start");
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.value.result, undefined);
+    assert.equal(denied.text.includes(taskId), false);
+    const retained = await requestStatus(f, request, body.requestId);
+    assert.equal(retained.status, 200, retained.text);
+    assert.equal(outcome(retained).taskId, taskId);
+    assert.equal(outcome(retained).assignment.status, "FAILED");
+    assert.equal(f.timerEvents.length, 1);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(native.status, "Closed");
+  }, { timer: async input => {
+    if (first) { first = false; throw new Error("Synthetic uncertain Start"); }
+    return { verified: true, id: "should-not-start", taskId: input.taskId, erpUser: input.erpUser };
+  } });
+});
+
+test("an ERP auto-assignment cannot be recreated by retries after its native revocation", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ start: true });
+    f.controls.afterTaskPost = row => {
+      f.todos.push({ name: "TODO-ERP-AUTO-ASSIGNED", reference_type: "Task",
+        reference_name: row.name, allocated_to: STAFF, status: "Open" });
+    };
+    const created = await create(f, request, body);
+    assert.equal(created.status, 201, created.text);
+    const taskId = outcome(created).taskId;
+    assert.equal(outcome(created).assignment.status, "CONFIRMED");
+    assert.equal(outcome(created).timer.status, "UNCERTAIN");
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(f.timerEvents.length, 1);
+    const native = f.todos.find(row => row.name === "TODO-ERP-AUTO-ASSIGNED");
+    native.status = "Closed";
+    const denied = await retry(f, request, body.requestId, "start");
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.value.result, undefined);
+    assert.equal(denied.text.includes(taskId), false);
+    const retained = await requestStatus(f, request, body.requestId);
+    assert.equal(retained.status, 200, retained.text);
+    assert.equal(outcome(retained).taskId, taskId);
+    assert.equal(outcome(retained).assignment.status, "FAILED");
+    const assignment = await retry(f, request, body.requestId, "assignment");
+    assert.equal(assignment.status, 200, assignment.text);
+    assert.equal(outcome(assignment).taskId, taskId);
+    assert.equal(outcome(assignment).assignment.status, "FAILED");
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(f.timerEvents.length, 1);
+    assert.equal(native.status, "Closed");
+    assert.equal(f.todos.some(row => row.reference_type === "Task" &&
+      row.reference_name === taskId && row.allocated_to === STAFF && row.status === "Open"), false);
+  }, { timer: async () => { throw new Error("Synthetic lost auto-assigned timer response"); } });
+});
+
+test("new internal work stays absent from Client counts, lists, direct access, attachments and exports", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), client = await f.login(CLIENT);
+    const created = await create(f, staff.request, f.payload());
+    assert.equal(created.status, 201, created.text);
+    const taskId = outcome(created).taskId;
+    f.files.push({ name: "FILE-INTERNAL", attached_to_doctype: "Task", attached_to_name: taskId,
+      is_private: 1, file_name: "synthetic-internal.txt", file_url: "/private/files/synthetic-internal.txt", file_size: 3 });
+    const baseline = await f.service.overview(client.request);
+    assert.equal(baseline.summary.totalTasks, 1);
+    assert.deepEqual(baseline.tasks.map(row => row.id), [CLIENT_TASK]);
+    const list = await f.route("/api/support/tasks", client.request);
+    assert.equal(list.status, 200, list.text);
+    assert.equal(list.value.total, 1);
+    assert.deepEqual(list.value.tasks.map(row => row.id), [CLIENT_TASK]);
+    const exported = await f.route("/api/support/tasks/export", client.request);
+    assert.equal(exported.status, 200, exported.text);
+    assert.match(exported.text, new RegExp(CLIENT_TASK));
+    assert.equal(exported.text.includes(taskId), false);
+    const before = f.events.length;
+    for (const path of [
+      "/api/support/tasks/" + taskId,
+      "/api/support/tasks/" + taskId + "/attachments",
+      "/api/support/tasks/" + taskId + "/attachments/FILE-INTERNAL/content",
+    ]) assert.equal((await f.route(path, client.request)).status, 404);
+    assert.equal(f.events.slice(before).some(event => event.path.includes("/File") || event.path.startsWith("/private/files/")), false);
+    assert.equal((await requestStatus(f, client.request, f.payload().requestId)).status, 403);
+    assert.equal(f.events.some(event => /Notification|sendmail|whatsapp/i.test(event.path)), false);
+  });
+});
+
+test("internal HTTP routes enforce authentication, safe JSON parsing and explicit method/request errors", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    assert.equal((await f.route("/api/support/internal-task-options", {})).status, 401);
+    assert.equal((await f.route("/api/support/internal-tasks", request, { method: "DELETE" })).status, 405);
+    assert.equal((await f.route("/api/support/internal-tasks/%", request)).status, 400);
+    assert.equal((await requestStatus(f, request, "unknown-internal-request")).status, 404);
+    for (const [options, status] of [
+      [{ rawBody: "{", realStream: true }, 400],
+      [{ rawBody: "{}", realStream: true, contentType: "text/plain" }, 415],
+      [{ rawBody: " ".repeat(65537), realStream: true }, 413],
+    ]) {
+      const result = await f.route("/api/support/internal-tasks", request, { method: "POST", ...options });
+      assert.equal(result.status, status, result.text);
+    }
+    assert.equal(f.taskWrites().length, 0);
+    const valid = await f.route("/api/support/internal-tasks", request,
+      { method: "POST", realStream: true, body: f.payload() });
+    assert.equal(valid.status, 201, valid.text);
+    assert.equal(outcome(valid).creation.status, "CREATED");
+    await deniedBeforeNativeWrite(f, () => retry(f, request, f.payload().requestId, "create"), [422]);
+  });
+});
+

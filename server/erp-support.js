@@ -7,6 +7,8 @@ import { createWorkItemRegistry, normalizeErpSite, canClientAccessTask, assertCl
   canEmitClientIntakeAlert } from "./support-work-items.js";
 import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./support-enrollments.js";
 import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-applications.js";
+import { createSupportAssignmentCatalog } from "./support-assignment-catalog.js";
+import { createInternalTaskWorkflow } from "./support-internal-create.js";
 
 const trim = (value) => String(value ?? "").trim();
 const hashToken = (token) => createHash("sha256").update(token).digest("hex");
@@ -30,7 +32,8 @@ const readJson = async (response) => {
   return data;
 };
 
-export function createErpSupportService({ rootDir }) {
+export function createErpSupportService({ rootDir, internalTaskTimer = null,
+  internalCreateEnabled = process.env.SUPPORT_INTERNAL_CREATE_ENABLED === "1" }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
   const apiSecret = trim(process.env.ERPNEXT_SUPPORT_API_SECRET || process.env.ERPNEXT_API_SECRET);
@@ -155,6 +158,32 @@ export function createErpSupportService({ rootDir }) {
     }
     throw new Error("Support result limit reached; narrow the ERP dataset.");
   };
+  // Shared exact-personal catalog, adapted from the preserved DevPulse reader.
+  // No stale assignment data is served by the Support boundary.
+  const catalogPage = async (doctype, { fields, filters, orderBy, start, limit }) => {
+    const query = new URLSearchParams({ fields: JSON.stringify(fields), filters: JSON.stringify(filters),
+      order_by: orderBy || "name asc", limit_start: String(start), limit_page_length: String(limit) });
+    const response = await erpRequest("GET", "/api/resource/" + encodeURIComponent(doctype) + "?" + query);
+    if (!Array.isArray(response.data)) {
+      throw Object.assign(new Error("ERP returned an invalid assignment page."), { status: 503 });
+    }
+    return response.data;
+  };
+  const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
+    getWorkItem: id => workItems.get(id), getPrimary: id => applications.getPrimary(id),
+    getApplication: id => applications.getApplication(id), maxPages: 40,
+    ...(typeof internalTaskTimer?.readOwnTime === "function"
+      ? { readOwnTime: scope => internalTaskTimer.readOwnTime(scope) } : {}) });
+  const timerAvailable = () => internalTaskTimer?.available === true &&
+    internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
+  const personalCatalog = async session => {
+    const catalog = await assignmentCatalog.read(session, { fresh: true, allowStale: false });
+    // A catalog's assignment eligibility cannot activate an unconfigured timer.
+    return { ...catalog, tasks: catalog.tasks.map(task => ({ ...task,
+      canStart: timerAvailable() && task.canStart,
+      unavailableReason: task.unavailableReason || (timerAvailable() ? "" : "Time tracking is not available yet.") })) };
+  };
+
   // Frappe denies service-token access to its built-in Administrator User (403).
   // For that *exact* principal only, read the User record through the session
   // created by the successful ERPNext password login. Never grant a support
@@ -706,7 +735,7 @@ export function createErpSupportService({ rootDir }) {
   };
   const overview = async (request) => {
     const session = await requireSession(request);
-    if (session.accountKind === "Staff" && !session.isSupportAdmin) return buildMyTasksOverview(session);
+    if (session.accountKind === "Staff" && !session.isSupportAdmin) return buildMyTasksOverview(session, request);
     const supportedCustomers = session.isSupportAdmin ? await getSupportedCustomers() : [session.customer];
     const projects = await getAccessibleProjects(session, supportedCustomers);
     const projectByName = new Map(projects.map((project) => [project.name, project]));
@@ -891,54 +920,41 @@ export function createErpSupportService({ rootDir }) {
     };
   };
 
-  const buildMyTasksOverview = async session => {
-    const ids = [...await assignedTaskIds(session)];
-    const tasks = [];
-    for (let start = 0; start < ids.length; start += 200) {
-      const batch = await erpListAll("Task", {
-        fields: ["name", "subject", "status", "description", "project", "priority", "exp_end_date", "modified", "_assign"],
-        filters: [["name", "in", ids.slice(start, start + 200)]], orderBy: "modified desc",
-      });
-      const allowed = new Set(ids.slice(start, start + 200));
-      tasks.push(...batch.filter(task => allowed.has(task.name)));
+  const buildMyTasksOverview = async (session, request) => {
+    const catalog = await personalCatalog(session);
+    const current = await requireSession(request);
+    requireCapability(current, "staff:tasks:read");
+    if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
+      throw Object.assign(new Error("Support permissions changed. Refresh your workspace."), {
+        status: 409, code: "SUPPORT_ROLE_CHANGED" });
     }
-    const uniqueTasks = [...new Map(tasks.map(task => [task.name, task])).values()];
-    const taskCards = uniqueTasks.map(task => ({
-      id: task.name, erpTaskId: task.name, title: task.subject || task.name,
-      stage: task.status || "Open", project: task.project || "", company: "",
-      deadline: task.exp_end_date || null, description: task.description || "",
-      priority: task.priority || "Medium", updatedAt: task.modified,
-      assignedUsers: [session.erpUser], assignedTo: session.fullName || session.erpUser,
-      origin: workItems.get(task.name)?.origin || "ERP_IMPORT", isClientIntake: false, syncStatus: "ERPNext",
+    const taskCards = catalog.tasks.map(task => ({
+      ...task, stage: task.status || "Unknown", project: task.projectName || task.projectId,
+      applicationId: task.application?.id || null, applicationName: task.application?.name || null,
+      deadline: task.dueDate, assignedUsers: [session.erpUser],
+      assignedTo: session.fullName || session.erpUser, isClientIntake: false, syncStatus: "ERPNext",
     }));
-    const projectIds = [...new Set(taskCards.map(task => task.project).filter(Boolean))];
-    const projectDetails = new Map();
-    for (let start = 0; start < projectIds.length; start += 200) {
-      const wanted = new Set(projectIds.slice(start, start + 200));
-      const rows = await erpListAll("Project", { fields: ["name", "project_name", "status"],
-        filters: [["name", "in", [...wanted]]], orderBy: "name asc" });
-      rows.filter(project => wanted.has(project.name)).forEach(project => projectDetails.set(project.name, project));
-    }
-    const projects = projectIds.map(id => {
-      const related = taskCards.filter(task => task.project === id);
+    const projects = catalog.projects.map(project => {
+      const related = taskCards.filter(task => task.projectId === project.id);
       const completed = related.filter(task => /completed|closed/i.test(task.stage)).length;
-      return { id, title: projectDetails.get(id)?.project_name || id, erpProjectId: id,
-        stage: projectDetails.get(id)?.status || "Unknown", totalTasks: related.length,
-        openTasks: related.filter(task => !/completed|closed|cancelled/i.test(task.stage)).length,
+      return { ...project, title: project.name, erpProjectId: project.id, stage: project.status || "Unknown",
+        totalTasks: related.length, openTasks: related.filter(task => !/completed|closed|cancelled/i.test(task.stage)).length,
         inProgressTasks: related.filter(task => /progress|pending|working/i.test(task.stage)).length,
         completedTasks: completed, blockedTasks: related.filter(task => /blocked|hold/i.test(task.stage)).length,
         progress: related.length ? Math.round(completed * 100 / related.length) : 0 };
     });
     const active = taskCards.filter(task => !/completed|closed|cancelled/i.test(task.stage));
-    return { ...identityPayload(session), tasks: taskCards, projects, tickets: [], companies: [],
-      login: session.login, clientCode: session.isSupportAdmin ? "ADMIN" : "STAFF",
-      companyName: "ABiT Support Team", summary: { totalTasks: taskCards.length,
-        activeTasks: active.length, openTickets: 0, activeProjects: projects.length,
-        completedTasks: taskCards.filter(task => /completed|closed/i.test(task.stage)).length,
-        blockedItems: taskCards.filter(task => /blocked|hold/i.test(task.stage)).length,
-        lastUpdated: new Date().toISOString() } };
+    return { ...identityPayload(current), tasks: taskCards, projects, catalog, tickets: [], companies: [],
+      login: current.login, clientCode: current.isSupportAdmin ? "ADMIN" : "STAFF",
+      companyName: current.isSupportAdmin ? "ABiT Support Admin" : "ABiT Support Team",
+      summary: { totalTasks: catalog.status === "error" ? null : taskCards.length,
+        activeTasks: catalog.status === "error" ? null : active.length,
+        openTickets: 0, activeProjects: projects.length,
+        completedTasks: catalog.status === "error" ? null : taskCards.filter(task => /completed|closed/i.test(task.stage)).length,
+        blockedItems: catalog.status === "error" ? null : taskCards.filter(task => /blocked|hold/i.test(task.stage)).length,
+        lastUpdated: catalog.verifiedAt ? new Date(catalog.verifiedAt).toISOString() : null } };
   };
-  const myTasks = async request => buildMyTasksOverview(await requireSession(request));
+  const myTasks = async request => buildMyTasksOverview(await requireSession(request), request);
   const getTask = async (request, taskId) => {
     const session = await requireSession(request);
     const task = await getAccessibleTask(session, taskId);
@@ -1192,6 +1208,231 @@ export function createErpSupportService({ rootDir }) {
       { actor: authorized.erpUser, reason: body.reason, expectedRevision: body.expectedRevision }) };
   };
 
+
+  // Native writes stay opt-in for a reviewed target; no second time writer.
+  const internalWritesEnabled = internalCreateEnabled === true;
+  const internalSession = async request => {
+    const session = await requireSession(request);
+    requireCapability(session, "staff:task:create");
+    return session;
+  };
+  const internalIdentity = async ctx => {
+    const session = await internalSession(ctx.request);
+    if (session.erpUser !== ctx.erpUser) throw applicationError("Support identity changed.", 403);
+    return session;
+  };
+  const strictOptionRows = async (doctype, fields, filters) => {
+    const values = [], seen = new Set();
+    for (let start = 0; start < 20000; start += 500) {
+      const rows = await catalogPage(doctype, { fields, filters, orderBy: "name asc", start, limit: 500 });
+      let added = 0;
+      for (const row of rows) {
+        exactIdentifier(row.name, "ERP record");
+        if (!seen.has(row.name)) { seen.add(row.name); values.push(row); added++; }
+      }
+      if (rows.length > 500 || (start > 0 && rows.length && !added)) {
+        throw applicationError("ERP option pages could not be verified.", 503);
+      }
+      if (rows.length < 500) return values;
+    }
+    throw applicationError("ERP option paging safety limit reached; no complete list was verified.", 503);
+  };
+  const internalProjectRows = async (session, catalog) => {
+    if (!session.isSupportAdmin) return catalog.status === "complete" && !catalog.readOnly
+      ? catalog.projects.filter(project => project.canCreate).map(project => ({
+        id: project.id, name: project.name, company: project.company })) : [];
+    const rows = await strictOptionRows("Project",
+      ["name", "project_name", "company", "status", "is_active"], [["is_active", "=", "Yes"]]);
+    return rows.filter(project => project.is_active === "Yes" &&
+      typeof project.company === "string" && project.company &&
+      !/^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || ""))
+      .map(project => ({ id: project.name, name: project.project_name || project.name, company: project.company }));
+  };
+  const getInternalTaskOptions = async request => {
+    const session = await internalSession(request);
+    const catalog = await personalCatalog(session);
+    const projects = await internalProjectRows(session, catalog);
+    const scopedApplications = applications.listApplications().filter(application =>
+      projects.some(project => project.company === application.company &&
+        application.projectIds.includes(project.id)));
+    const allowedProjectIds = new Set(scopedApplications.flatMap(application => application.projectIds));
+    const assignees = session.isSupportAdmin ? await applicationOwners()
+      : [{ erpUser: session.erpUser, fullName: session.fullName }];
+    const current = await internalSession(request);
+    if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
+      throw applicationError("Support permissions changed. Refresh before continuing.", 409);
+    }
+    const availableProjects = projects.filter(project => allowedProjectIds.has(project.id));
+    const creationAvailable = internalWritesEnabled && availableProjects.length > 0 && assignees.length > 0;
+    return { ...identityPayload(current), catalog, projects: availableProjects,
+      applications: scopedApplications, assignees, creationAvailable,
+      unavailableReason: !internalWritesEnabled
+        ? "Internal task creation is currently unavailable. Contact your Support Admin."
+        : !availableProjects.length ? "An active application in an allowed ERP project is required."
+        : !assignees.length ? "No eligible Assignee could be verified." : "",
+      timerAvailable: timerAvailable(),
+      timerUnavailableReason: timerAvailable() ? "" : "Time tracking is not available yet. You can create the task without starting a timer." };
+  };
+  const checkedInternalApplication = (payload, company) => {
+    const selected = applications.getApplication(payload.applicationId);
+    if (!selected || selected.isSystem || selected.state !== "ACTIVE" ||
+        !selected.projectIds.includes(payload.projectId) ||
+        (company !== undefined && selected.company !== company)) {
+      throw applicationError("Select an active application mapped to this ERP Project.", 409);
+    }
+    return selected;
+  };
+  const validateInternalTarget = async (ctx, payload, stage) => {
+    const session = await internalIdentity(ctx);
+    if (stage.stage !== "status" && !internalWritesEnabled) {
+      throw applicationError("Internal task creation is currently unavailable. Contact your Support Admin.", 503);
+    }
+    if (payload.assignee !== session.erpUser) requireCapability(session, "admin:manage");
+    if (stage.stage === "status") {
+      const existing = applications.getApplication(payload.applicationId);
+      if (!existing) throw applicationError("Recorded application requires review.", 409);
+      return { company: existing.company };
+    }
+    const selected = checkedInternalApplication(payload);
+    const [project] = await verifyApplicationProjects(selected.company, [payload.projectId]);
+    if (/^(completed|closed|cancelled|canceled|hold|on hold|on-hold)$/i.test(project.status || "")) {
+      throw applicationError("New internal work is unavailable in this project's current state.", 409);
+    }
+    if (!session.isSupportAdmin) {
+      const catalog = await personalCatalog(session);
+      if (catalog.status !== "complete" || catalog.readOnly ||
+          !catalog.projects.some(row => row.id === payload.projectId && row.canCreate)) {
+        throw applicationError("This ERP Project is not currently assigned to your user.", 403);
+      }
+    }
+    if (stage.taskId) {
+      const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(stage.taskId))).data;
+      if (!task || task.name !== stage.taskId || task.project !== payload.projectId ||
+          task.subject !== payload.subject) {
+        throw applicationError("The created Task requires scope reconciliation before continuing.", 409);
+      }
+      if (stage.stage !== "status" && /^(completed|closed|cancelled|canceled|hold|on hold|on-hold|pending review)$/i.test(task.status || "")) {
+        throw applicationError("The created Task is not currently eligible for this action.", 409);
+      }
+    }
+    await verifiedApplicationOwner(payload.assignee);
+    const current = await internalIdentity(ctx);
+    if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
+    checkedInternalApplication(payload, selected.company);
+    return { company: selected.company };
+  };
+  db.exec("CREATE TABLE IF NOT EXISTS support_internal_assignment_attempts (erp_site TEXT NOT NULL, erp_user TEXT NOT NULL, request_id TEXT NOT NULL, erp_task_id TEXT NOT NULL, assignee TEXT NOT NULL, guarded_at TEXT NOT NULL, dispatched INTEGER NOT NULL CHECK(dispatched IN (0,1)), confirmed_at TEXT, PRIMARY KEY(erp_site,erp_user,request_id))");
+  const nativeAssignmentProof = async (taskId, assignee) => {
+    const rows = await strictOptionRows("ToDo",
+      ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", taskId],
+        ["allocated_to", "=", assignee], ["status", "=", "Open"]]);
+    return rows.some(row => row.reference_type === "Task" && row.reference_name === taskId &&
+      row.allocated_to === assignee && row.status === "Open");
+  };
+  const ensureInternalAssignment = async (ctx, { taskId, payload, requestId, company, verifyOnly = false }) => {
+    const current = await internalIdentity(ctx);
+    if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
+    const assignee = payload.assignee;
+    if (verifyOnly) {
+      if (assignee !== ctx.erpUser || !(await nativeAssignmentProof(taskId, ctx.erpUser))) {
+        throw applicationError("The creator is not currently assigned to this Task.", 403);
+      }
+      return { verified: true, assignee, creatorAssigned: true };
+    }
+    if (!(await nativeAssignmentProof(taskId, assignee))) {
+      const previous = db.prepare("SELECT * FROM support_internal_assignment_attempts WHERE erp_site=? AND erp_user=? AND request_id=?").get(erpSite, ctx.erpUser, requestId);
+      if (previous && (previous.erp_task_id !== taskId || previous.assignee !== assignee)) {
+        throw applicationError("The assignment request requires reconciliation.", 409);
+      }
+      if (!previous) {
+        await verifiedApplicationOwner(assignee);
+        const authorized = await internalIdentity(ctx);
+        if (assignee !== authorized.erpUser) requireCapability(authorized, "admin:manage");
+        checkedInternalApplication(payload, company);
+        db.prepare("INSERT INTO support_internal_assignment_attempts (erp_site,erp_user,request_id,erp_task_id,assignee,guarded_at,dispatched) VALUES(?,?,?,?,?,?,1)").run(erpSite, ctx.erpUser, requestId, taskId, assignee, new Date().toISOString());
+        try {
+          await erpRequest("POST", "/api/method/frappe.desk.form.assign_to.add", {
+            args: { assign_to: [assignee], doctype: "Task", name: taskId,
+              description: "Internal Support assignment", notify: 0 } });
+        } catch { /* Exact native readback alone determines success. */ }
+      }
+      if (!(await nativeAssignmentProof(taskId, assignee))) {
+        throw applicationError("Assignment is pending native readback; do not recreate the Task.", 503);
+      }
+    }
+    // A native auto-assignment is also a completed assignment operation. Record
+    // its guard so a later revoked ToDo can never be silently re-created.
+    const confirmedAt = new Date().toISOString();
+    db.prepare("INSERT OR IGNORE INTO support_internal_assignment_attempts (erp_site,erp_user,request_id,erp_task_id,assignee,guarded_at,dispatched,confirmed_at) VALUES(?,?,?,?,?,?,0,?)")
+      .run(erpSite, ctx.erpUser, requestId, taskId, assignee, confirmedAt, confirmedAt);
+    db.prepare("UPDATE support_internal_assignment_attempts SET confirmed_at=? WHERE erp_site=? AND erp_user=? AND request_id=?")
+      .run(confirmedAt, erpSite, ctx.erpUser, requestId);
+    assignmentCatalog.invalidate();
+    return { verified: true, assignee,
+      creatorAssigned: assignee === ctx.erpUser && await nativeAssignmentProof(taskId, ctx.erpUser) };
+  };
+  const internalTasks = createInternalTaskWorkflow({ db, erpSite, providers: {
+    validate: validateInternalTarget,
+    createTask: async (ctx, { payload, company }) => {
+      await verifiedApplicationOwner(payload.assignee);
+      const current = await internalIdentity(ctx);
+      if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
+      checkedInternalApplication(payload, company);
+      const data = (await erpRequest("POST", "/api/resource/Task", {
+        subject: payload.subject, description: payload.details, project: payload.projectId,
+        status: "Open", priority: payload.priority,
+        ...(payload.dueDate ? { exp_end_date: payload.dueDate } : {}),
+      })).data;
+      // Persist this ID before any subsequent binding or assignment await.
+      return { taskId: exactIdentifier(data?.name, "created ERP Task ID") };
+    },
+    bindPrivateTask: async (ctx, { taskId, payload, company }) => {
+      workItems.record({ erpTaskId: taskId, origin: "INTERNAL", customerVisible: false },
+        { actor: ctx.erpUser, reason: "Durable internal creation; exclude Client views and intake alerts" });
+      const before = applications.getPrimary(taskId);
+      if (before && before.applicationId !== payload.applicationId) {
+        throw applicationError("Primary application changed; review before continuing.", 409);
+      }
+      applications.assignPrimary({ erpTaskId: taskId, origin: "INTERNAL", company,
+        projectId: payload.projectId, applicationId: payload.applicationId },
+        { actor: ctx.erpUser, reason: "Bind required application to the new Internal Task",
+          expectedRevision: before?.revision ?? 0 });
+      assignmentCatalog.invalidate();
+      return { verified: true };
+    },
+    ensureAssignment: ensureInternalAssignment,
+    startTimerSupportsIdempotency: timerAvailable(),
+    ...(timerAvailable() ? { startTimer: async (ctx, value) => {
+      const current = await internalIdentity(ctx);
+      if (value.payload.assignee !== current.erpUser) {
+        throw applicationError("A creator can start only their own assigned Task.", 403);
+      }
+      checkedInternalApplication(value.payload, value.company);
+      return internalTaskTimer.start({ erpSite, erpUser: current.erpUser,
+        requestId: value.requestId, idempotencyKey: value.idempotencyKey, taskId: value.taskId,
+        projectId: value.payload.projectId, applicationId: value.payload.applicationId,
+        company: value.company, description: value.payload.details || value.payload.subject });
+    } } : {}),
+    // W01 found no native correlation field. Lost create stays UNCERTAIN.
+  } });
+  const internalContext = async request => {
+    const session = await internalSession(request);
+    return { erpUser: session.erpUser, erpSite, request };
+  };
+  const createInternalTask = async (request, rawBody) => {
+    const ctx = await internalContext(request);
+    const body = applicationBody(rawBody, ["requestId", "projectId", "applicationId", "subject", "details",
+      "priority", "dueDate", "assignee", "start"]);
+    return internalTasks.execute(ctx, { ...body, assignee: body.assignee ?? ctx.erpUser });
+  };
+  const getInternalTaskRequest = async (request, requestId) =>
+    internalTasks.status(await internalContext(request), requestId);
+  const retryInternalTask = async (request, requestId, rawBody) => {
+    const body = applicationBody(rawBody, ["action"]);
+    return internalTasks.retry(await internalContext(request), requestId, { action: body.action });
+  };
+
   return {
     enabled: true,
     login,
@@ -1203,6 +1444,7 @@ export function createErpSupportService({ rootDir }) {
     requireSession,
     myTasks, getTask, taskList, exportTasks, getTaskAttachments, downloadAttachment,
     listApplications, createApplication, updateApplication, getTaskApplication, updateTaskApplication,
+    getInternalTaskOptions, createInternalTask, getInternalTaskRequest, retryInternalTask,
     close: () => db.close(),
     // Official ERPNext reset page manages email links and password security.
     recoveryUrl: baseUrl + "/login#forgot",

@@ -1,6 +1,7 @@
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
+import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 const supportPortalHosts = new Set(["support.abitcons.com", "support.abit.ai"]);
 const isDedicatedSupportHost = supportPortalHosts.has(window.location.hostname.toLowerCase());
 if (isDedicatedSupportHost) {
@@ -125,6 +126,9 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
             : "Request was rejected (HTTP " + response.status + ").");
     const error = new Error(message);
     error.status = response.status;
+    if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
+      error.result = data.result;
+    }
     throw error;
   }
 
@@ -763,6 +767,11 @@ if (supportPortal) {
   });
   topToolbar.querySelector("[data-premium-search]")?.addEventListener("input", (event) => {
     const query = event.target.value.trim().toLowerCase();
+    if (activeSupportTabName === "my-tasks" && verifiedSupportAccess.isStaff) {
+      personalTaskFilters = { ...personalTaskFilters, query: event.target.value };
+      renderPersonalTasks();
+      return;
+    }
     const rows = supportPortal.querySelectorAll(".sp-task-table tbody tr, [data-support-tasks] [data-task-card]");
     rows.forEach((row) => {
       row.hidden = Boolean(query && !row.textContent.toLowerCase().includes(query));
@@ -793,6 +802,9 @@ if (supportPortal) {
   let verifiedSessionToken = "";
   let activeSupportTabName = "dashboard";
   let personalTasks = [];
+  let personalTaskOverview = null;
+  let personalTaskFilters = {};
+  let personalTaskError = "";
   let roleRefreshRetries = 0;
   const staffView = document.createElement("section");
   staffView.className = "support-view";
@@ -879,6 +891,85 @@ if (supportPortal) {
     event.preventDefault();
     if (!syncApplicationIdentity()) return;
     await applicationsController.save(applicationFormValues(form));
+  });
+  const internalView = document.createElement("section");
+  internalView.className = "support-view";
+  internalView.dataset.supportView = "internal-task";
+  internalView.hidden = true;
+  supportViews[0]?.parentElement?.append(internalView);
+  supportViews.push(internalView);
+  const internalNav = document.createElement("button");
+  internalNav.className = "support-app-nav__item";
+  internalNav.type = "button";
+  internalNav.dataset.supportTab = "internal-task";
+  internalNav.innerHTML = '<span aria-hidden="true">'+icon("plus")+'</span>New Internal Task';
+  internalNav.hidden = true;
+  staffNav.after(internalNav);
+  supportTabButtons.push(internalNav);
+  const hasFreshInternalAccess = () => Boolean(verifiedSupportAccess.canCreateInternalTask && verifiedSupportUser &&
+    verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  let internalRecoveryStorage = null;
+  try { internalRecoveryStorage = window.sessionStorage; } catch { /* Creation fails closed if recovery cannot be saved. */ }
+  const internalController = createSupportInternalController({
+    request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true }),
+    storage: internalRecoveryStorage,
+    onChange: state => {
+      if (!hasFreshInternalAccess() || !state.authorized) {
+        internalView.innerHTML = "";
+        internalView.hidden = true;
+        internalNav.hidden = true;
+        return;
+      }
+      internalView.innerHTML = renderSupportInternalTask(state);
+    },
+    onAccessLost: error => {
+      renderSignedOut();
+      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Internal task access changed. Refreshing your workspace.", true);
+      if (error?.status === 401) persistSupportUser(null);
+      else loadSupportOverview({ silent: true });
+    },
+    onOutcome: outcome => {
+      if (outcome.creation.status === "CREATED" && outcome.assignment.status === "CONFIRMED") loadSupportOverview({ silent: true });
+    },
+  });
+  const syncInternalIdentity = () => internalController.setIdentity(
+    hasFreshInternalAccess() ? verifiedSupportUser : null,
+    hasFreshInternalAccess() ? verifiedSessionToken : ""
+  );
+  const internalFormValues = form => {
+    const data = new FormData(form);
+    const draft = internalController.getState().draft || {};
+    return { subject: data.get("subject") || "", details: data.get("details") || "", projectId: data.get("projectId") || "",
+      applicationId: data.get("applicationId") || "", assignee: data.get("assignee") ?? draft.assignee,
+      priority: data.get("priority") || "Medium", dueDate: data.get("dueDate") || null };
+  };
+  internalView.addEventListener("click", event => {
+    if (!syncInternalIdentity()) return;
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.hasAttribute("data-internal-refresh")) {
+      const form = internalView.querySelector("[data-internal-task-form]");
+      if (form && !internalController.getState().submission) internalController.change(internalFormValues(form));
+      internalController.load();
+    } else if (button.hasAttribute("data-internal-status")) internalController.checkStatus();
+    else if (button.hasAttribute("data-internal-resubmit")) internalController.sendOriginal();
+    else if (button.hasAttribute("data-internal-retry")) internalController.retry(button.dataset.internalRetry);
+    else if (button.hasAttribute("data-internal-new")) {
+      if (internalController.newDraft()) internalView.querySelector('[name="subject"]')?.focus();
+    } else if (button.hasAttribute("data-internal-my-tasks")) activateSupportTab("my-tasks");
+  });
+  internalView.addEventListener("change", event => {
+    if (!syncInternalIdentity() || !["projectId", "assignee"].includes(event.target.name)) return;
+    const form = event.target.closest("[data-internal-task-form]");
+    const fieldName = event.target.name;
+    if (form && internalController.change(internalFormValues(form))) internalView.querySelector('[name="' + fieldName + '"]')?.focus();
+  });
+  internalView.addEventListener("submit", async event => {
+    const form = event.target.closest("[data-internal-task-form]");
+    if (!form) return;
+    event.preventDefault();
+    if (!syncInternalIdentity()) return;
+    await internalController.submit(internalFormValues(form), event.submitter?.value === "start");
   });
   const originalTaskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3')?.textContent || "Tasks";
   const accountEyebrow = supportPortal.querySelector('.support-account-card .eyebrow');
@@ -1009,6 +1100,7 @@ if (supportPortal) {
 
   const activateSupportTab = (tabName = "dashboard") => {
     const applicationAccess = syncApplicationIdentity();
+    syncInternalIdentity();
     const permittedTab = tabName === "applications" && applicationAccess
       ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
@@ -1025,6 +1117,7 @@ if (supportPortal) {
       view.classList.toggle("is-active", active);
     });
     if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
+    if (validTab === "internal-task" && !internalController.getState().options) internalController.load();
     if (isDedicatedSupportHost) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -1469,10 +1562,39 @@ if (supportPortal) {
     const task=event.target.closest("[data-admin-open-task]");
     if (task) openSupportTask(task.dataset.adminOpenTask);
   });
+  const renderPersonalTasks = () => {
+    staffView.innerHTML = verifiedSupportAccess.isStaff
+      ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters) : "";
+  };
+  const applyStaffFilters = event => {
+    if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
+    const form = event.target.closest("[data-staff-task-filters]");
+    if (!form || (event.type === "input" && event.target.name !== "query") ||
+        (event.type === "change" && event.target.name === "query")) return;
+    const focused = event.target.name;
+    const cursor = focused === "query" ? event.target.selectionStart : null;
+    personalTaskFilters = Object.fromEntries(new FormData(form));
+    renderPersonalTasks();
+    const field = staffView.querySelector('[name="' + focused + '"]');
+    field?.focus();
+    if (focused === "query" && cursor !== null) field?.setSelectionRange(cursor, cursor);
+  };
+  staffView.addEventListener("input", applyStaffFilters);
+  staffView.addEventListener("change", applyStaffFilters);
+  staffView.addEventListener("submit", event => { if (event.target.closest("[data-staff-task-filters]")) event.preventDefault(); });
   staffView.addEventListener("click", (event) => {
-    if (!verifiedSupportAccess.isStaff) return;
+    if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
     const task = event.target.closest("[data-staff-open-task]");
-    if (task) { openSupportTask(task.dataset.staffOpenTask, personalTasks); return; }
+    if (task) {
+      const catalog = supportMyTaskCatalog(personalTaskOverview);
+      const row = catalog.tasks.find(item => (item.erpTaskId || item.id) === task.dataset.staffOpenTask);
+      if (!task.disabled && catalog.status === "complete" && catalog.freshness === "fresh" && !catalog.readOnly && row && row.available !== false) {
+        openSupportTask(task.dataset.staffOpenTask, personalTasks);
+      }
+      return;
+    }
+    if (event.target.closest("[data-staff-filter-reset]")) { personalTaskFilters = {}; renderPersonalTasks(); return; }
+    if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
     if (event.target.closest("[data-staff-refresh]")) loadSupportOverview();
   });
   const renderSignedOut = () => {
@@ -1480,6 +1602,10 @@ if (supportPortal) {
     verifiedSupportUser = null;
     verifiedSessionToken = "";
     personalTasks = [];
+    personalTaskOverview = null;
+    personalTaskFilters = {};
+    personalTaskError = "";
+    internalController.setIdentity(null, "");
     applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
@@ -1546,6 +1672,7 @@ if (supportPortal) {
       verifiedSupportAccess = supportWorkspaceAccess(null);
       verifiedSupportUser = null;
       applicationsController.setIdentity(null, "");
+      internalController.setIdentity(null, "");
       setSupportVisibility(false);
       setFormDisabled(true);
     }
@@ -1568,6 +1695,7 @@ if (supportPortal) {
       roleRefreshRetries = 0;
       const currentUser = verifiedSupportUser;
       syncApplicationIdentity();
+      syncInternalIdentity();
       syncSupportWorkspaceRoute(currentUser);
       setSupportVisibility(true);
       topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
@@ -1594,8 +1722,12 @@ if (supportPortal) {
       setAuthStatus("Signed in as " + signedInName + ".");
       setFormDisabled(!access.canCreateClientTask);
       personalTasks = Array.isArray(myTasks?.tasks) ? myTasks.tasks : [];
-      staffView.innerHTML = access.isStaff ? renderSupportMyTasks(myTasks, currentUser, myTasksError) : "";
-      renderAdminOverview(overview, { tasks: personalTasks, error: myTasksError });
+      personalTaskOverview = myTasks;
+      personalTaskError = myTasksError;
+      if (needsLanding) personalTaskFilters = {};
+      renderPersonalTasks();
+      const assignmentNotice = myTasksError || (access.isStaff ? supportMyTasksNotice(myTasks) : "");
+      renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice });
       renderClientOverview(overview);
       sidebarLinks.innerHTML = renderSupportSidebar(overview, access.isAdmin);
       renderMetrics(overview.summary);
@@ -1605,7 +1737,7 @@ if (supportPortal) {
       renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
       activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName);
       const updated = formatSyncTime(overview.summary?.lastUpdated);
-      setAlert(myTasksError || ("Workspace synced" + (updated ? " " + updated : "") + "."), Boolean(myTasksError));
+      setAlert(assignmentNotice || ("Workspace synced" + (updated ? " " + updated : "") + "."), Boolean(assignmentNotice));
     } catch (error) {
       if (getStoredAuthToken() !== requestedToken) return;
       const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";
@@ -1849,7 +1981,10 @@ forgotPasswordButton?.addEventListener("click", async () => {
   });
 
   window.addEventListener("abit-auth-change", () => {
-    if (verifiedSessionToken !== getStoredAuthToken()) applicationsController.setIdentity(null, "");
+    if (verifiedSessionToken !== getStoredAuthToken()) {
+      applicationsController.setIdentity(null, "");
+      internalController.setIdentity(null, "");
+    }
     loadSupportOverview();
     startSupportRefresh();
   });
