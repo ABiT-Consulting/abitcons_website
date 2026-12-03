@@ -16,6 +16,7 @@ import { TimeSessionStore } from "../server/vendor/devpulse/time-session-store.m
 const SITE = "https://client-intake-erp.test";
 const CLIENT = "client@intake.test", OTHER = "other@intake.test";
 const ADMIN = "admin@intake.test", STAFF = "assignee@intake.test";
+const API_PRINCIPAL = ADMIN, API_AUTHORIZATION = "token synthetic-key:synthetic-secret";
 const MESSAGE_SENDER = "971500000009", MESSAGE_SECRET = "synthetic-intake-message-hmac";
 const MESSAGE_TOKEN = "ExactPerRecipientToken".repeat(3);
 const MESSAGE_WA = { reviewed: true, application: "support", accountId: "intake-support-meta",
@@ -70,7 +71,7 @@ async function withFixture(run, config = {}) {
     return op === "=" ? row[field] === value : op === "in" ? value.includes(row[field]) :
       op === "!=" ? row[field] !== value : op === "like" ? true : false;
   });
-  globalThis.fetch = async (input, options = {}) => {
+  const syntheticFetch = globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input)), method = options.method || "GET";
     assert.equal(url.origin, SITE, "Every native call stays inside the synthetic ERP fixture.");
     const filters = JSON.parse(url.searchParams.get("filters") || "[]");
@@ -85,7 +86,9 @@ async function withFixture(run, config = {}) {
     }
     if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
       const match = String(options.headers?.Cookie || "").match(/sid=fixture-([^;]+)/);
-      return json(200, { message: match ? decodeURIComponent(match[1]) : "Guest" });
+      const principal = match ? decodeURIComponent(match[1]) :
+        options.headers?.Authorization === API_AUTHORIZATION ? API_PRINCIPAL : "Guest";
+      return json(200, { message: principal });
     }
     if (url.pathname === "/api/resource/Task" && method === "POST") {
       const task = { ...body, name: "INTAKE-TASK-" + (++sequence), modified: "2026-12-02T10:00:00Z", _assign: "[]" };
@@ -98,8 +101,9 @@ async function withFixture(run, config = {}) {
       assert.equal(body.args.doctype, "Task");
       assert.equal(body.args.notify, 0);
       assert.equal(body.args.assign_to.length, 1);
+      assert.equal(options.headers?.Authorization, API_AUTHORIZATION);
       const row = { name: "INTAKE-ASSIGNMENT-" + events.length, reference_type: "Task",
-        reference_name: body.args.name, allocated_to: body.args.assign_to[0], status: "Open" };
+        reference_name: body.args.name, allocated_to: body.args.assign_to[0], assigned_by: API_PRINCIPAL, status: "Open" };
       todos.push(row);
       return json(200, { message: [row] });
     }
@@ -223,8 +227,21 @@ async function withFixture(run, config = {}) {
     },
     reconcileDelivery: async () => undefined,
   } : null;
+  // Synthetic admission is local to this intercepted .test fixture. The real
+  // service still denies business writes when no reviewed callback is supplied.
+  const assertSyntheticMutationAdmission = event => {
+    assert.equal(process.env.ERPNEXT_SUPPORT_URL, SITE);
+    assert.ok(new URL(SITE).hostname.endsWith(".test"));
+    assert.equal(globalThis.fetch, syntheticFetch);
+    assert.equal(event.method, "POST");
+    assert.ok(["/api/resource/Task", "/api/resource/Timesheet", "/api/method/upload_file",
+      "/api/method/frappe.desk.form.assign_to.add"].includes(event.path),
+    "Only this fixture's synthetic business operations may be admitted.");
+  };
   const openService = () => {
     const options = { rootDir: root, ticketNotifications: transport, messagingTransport,
+      assertNativeMutationAdmission: Object.hasOwn(config, "assertNativeMutationAdmission")
+        ? config.assertNativeMutationAdmission : assertSyntheticMutationAdmission,
       ...(config.timer ? { internalTaskTimer: { available: true, supportsIdempotency: true,
         start: async () => { throw new Error("This eligibility test must never start a timer."); } } } : {}) };
     if (config.workflow) {
@@ -286,6 +303,23 @@ async function withFixture(run, config = {}) {
 }
 const post = (f, identity, payload) => f.route("POST", "/api/support/tickets", identity, payload);
 const status = (f, identity, id) => f.route("GET", "/api/support/ticket-intake/" + id, identity);
+
+test("Client Task writes without a native mutation admission callback remain denied before dispatch", async () => {
+  for (const assertNativeMutationAdmission of [null, undefined]) {
+    await withFixture(async f => {
+      const client = await f.login(CLIENT);
+      assert.equal(client.erpUser, CLIENT, "Cookie authentication remains the Client identity.");
+      const result = await post(f, client, f.payload());
+      assert.equal(result.status, 503, JSON.stringify(result.value));
+      assert.notEqual(result.value.success, true);
+      assert.equal(f.taskWrites().length, 0);
+      assert.equal(f.tasks.length, 0);
+      assert.equal(f.uploadCount, 0);
+      assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_work_items").get().n, 0);
+      assert.equal(f.events.some(event => event.method === "POST" && event.path !== "/api/method/login"), false);
+    }, { assertNativeMutationAdmission });
+  }
+});
 
 test("Client route preserves verified 201 shape, application attribution and exact same-request replay", async () => {
   await withFixture(async f => {

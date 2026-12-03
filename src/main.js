@@ -1579,7 +1579,7 @@ if (supportPortal) {
     const doc = parser.parseFromString(source, "text/html");
     doc.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
     doc.querySelectorAll("p, div, li, hr").forEach((node) => {
-      if (node.tagName === "LI") node.prepend("Ã¢â‚¬Â¢ ");
+      if (node.tagName === "LI") node.prepend("\u2022 ");
       node.append("\n");
     });
     return (doc.body.textContent || "")
@@ -1624,7 +1624,7 @@ if (supportPortal) {
             const body = cleanRichText(item.content || "");
             const isEmail = item.type === "email" || item.type === "email-log";
             const label = isEmail
-              ? ("Email" + (item.direction ? " Â· " + item.direction : ""))
+              ? ("Email" + (item.direction ? " \u00b7 " + item.direction : ""))
               : (item.activityType || "Activity");
             return '<article class="support-thread-item ' + (isEmail ? "is-email" : "is-activity") + '">' +
               '<div class="support-thread-item__meta">' +
@@ -2247,7 +2247,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
     if (!selectedFilesBox) return;
     selectedFilesBox.hidden = files.length === 0;
     selectedFilesBox.innerHTML = files
-      .map((file) => `<span>Ã°Å¸â€œÅ½ ${escapeText(file.name)} <small>${(file.size / 1024 / 1024).toFixed(1)} MB</small></span>`)
+      .map((file) => `<span>\u{1f4ce} ${escapeText(file.name)} <small>${(file.size / 1024 / 1024).toFixed(1)} MB</small></span>`)
       .join("");
   });
 

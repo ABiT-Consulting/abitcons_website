@@ -69,7 +69,7 @@ jobs:
             artifact: support-dependency-audit
   - job: ValidateSupportCandidate
     displayName: Validate isolated Support candidate
-    condition: eq('${{ parameters.auditDependencies }}', 'false')
+    condition: and(succeeded(), eq('${{ parameters.auditDependencies }}', 'false'))
     timeoutInMinutes: 20
     steps:
       - checkout: self
@@ -156,7 +156,9 @@ jobs:
           else
             test_files=(tests/*.test.mjs)
           fi
-          node --test --test-reporter=spec --test-reporter=junit \
+          # Bound the full runner as well as inherited file timeouts; individual
+          # dispatch-wait tests also bound their individual awaited checkpoints.
+          node --test --test-timeout=300000 --test-reporter=spec --test-reporter=junit \
             --test-reporter-destination=stdout \
             --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/node-tests.xml" \
             "${test_files[@]}"
@@ -174,7 +176,22 @@ jobs:
           import xml.etree.ElementTree as ET
 
           directory = Path(os.environ["SUPPORT_TEST_EVIDENCE"])
-          tree = ET.parse(directory / "node-tests.xml")
+          print("##vso[task.setvariable variable=supportTestReportAvailable]false")
+          try:
+              tree = ET.parse(directory / "node-tests.xml")
+          except (FileNotFoundError, ET.ParseError) as error:
+              unavailable = {"available": False,
+                             "reason": "missing" if isinstance(error, FileNotFoundError) else "incomplete_xml",
+                             "validationComplete": False,
+                             "jobStatus": os.environ.get("SUPPORT_JOB_STATUS", "unknown")}
+              if directory.is_dir():
+                  (directory / "test-report-unavailable.json").write_text(json.dumps(unavailable, indent=2) + "\n")
+              print("SUPPORT_TEST_REPORT_UNAVAILABLE " + json.dumps(unavailable))
+              if unavailable["jobStatus"].lower() in {"failed", "canceled", "cancelled"}:
+                  # Keep the originating failure/cancellation; absence is not a
+                  # second failed test or a successful synthetic test run.
+                  raise SystemExit(0)
+              raise SystemExit("Synthetic validation has no complete test report")
           root = tree.getroot()
           if root.tag != "testsuites":
               raise SystemExit("Unexpected Node JUnit document root")
@@ -200,14 +217,16 @@ jobs:
           tree.write(directory / "tests.xml", encoding="utf-8", xml_declaration=True)
           (directory / "test-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           print("SUPPORT_TEST_REPORT " + json.dumps(summary))
+          print("##vso[task.setvariable variable=supportTestReportAvailable]true")
           PYXML
         condition: always()
         displayName: Normalize Node JUnit for Azure test publication
         env:
           SUPPORT_TEST_EVIDENCE: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          SUPPORT_JOB_STATUS: $(Agent.JobStatus)
 
       - task: PublishTestResults@2
-        condition: always()
+        condition: and(always(), eq(variables['supportTestReportAvailable'], 'true'))
         inputs:
           testResultsFormat: JUnit
           testResultsFiles: tests.xml

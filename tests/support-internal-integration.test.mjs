@@ -97,7 +97,8 @@ async function withFixture(run, config = {}) {
     name: line.name || doc.name + "-DETAIL-" + index })) });
   let timerStore, nativeProviders, timeMs = Date.UTC(2026, 11, 2, 7, 0, 0);
   const events = [], timerEvents = [], pendingAssignments = [], relayEvents = [];
-  const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null, timesheetMode: "success" };
+  const controls = { taskPost: "success", assignmentPost: "success", onGet: null, afterTaskPost: null, timesheetMode: "success",
+    nativeApiPrincipal: ADMIN };
   let service, inspectDb, workItems, applications, app, otherApp, createdCount = 0;
   const matches = (row, filters) => filters.every(filter => {
     if (filter.length === 4) {
@@ -129,7 +130,9 @@ async function withFixture(run, config = {}) {
     }
     if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
       const match = String(options.headers?.Cookie || "").match(/sid=fixture-([^;]+)/);
-      return json(200, { message: match ? decodeURIComponent(match[1]) : "Guest" });
+      const apiPrincipal = options.headers?.Authorization === "token synthetic-key:synthetic-secret"
+        ? controls.nativeApiPrincipal : "Guest";
+      return json(200, { message: match ? decodeURIComponent(match[1]) : apiPrincipal });
     }
     if (method === "POST" && url.pathname === "/api/resource/Task") {
       if (controls.taskPost === "reject") return json(403, { message: "Synthetic Task write denied" });
@@ -207,6 +210,7 @@ async function withFixture(run, config = {}) {
     }
     throw new Error("Unexpected synthetic route/write: " + method + " " + url.pathname);
   };
+  const syntheticFetch = globalThis.fetch;
   try {
     const timer = config.timer ? { available: true, supportsIdempotency: true,
       start: async input => {
@@ -218,7 +222,18 @@ async function withFixture(run, config = {}) {
       assignmentContract: config.contractMissing !== true ? { version: 1, environment: "DEV", verified: true, erpSite: SITE,
         nativeNotificationsSuppressed: true, assignmentApi: "frappe.desk.form.assign_to", reviewId: "synthetic-contract",
         reviewedBy: "fixture-only", expiresAt: "2099-01-01T00:00:00Z", approvedDevProjectIds: config.approvedDevProjectIds || [PROJECT, OTHER_PROJECT] } : null };
-    serviceOptions.assertNativeMutationAdmission = config.assertNativeMutationAdmission ?? null;
+    // These integration cases use only the exact fake ERP origin asserted by fetch.
+    // Explicit admission belongs to the fixture; an absent production callback must
+    // continue to deny writes. Preserve explicit null for the denial regression.
+    serviceOptions.assertNativeMutationAdmission = Object.hasOwn(config, "assertNativeMutationAdmission")
+      ? config.assertNativeMutationAdmission : event => {
+        assert.equal(new URL(SITE).hostname.endsWith(".test"), true);
+        assert.equal(globalThis.fetch, syntheticFetch);
+        assert.equal(event.method, "POST");
+        assert.ok(new Set(["/api/resource/Task", "/api/resource/Timesheet",
+          "/api/method/frappe.desk.form.assign_to.add", "/api/method/frappe.desk.form.assign_to.remove"])
+          .has(event.path), "Only explicit fake ERP mutation routes may be admitted.");
+      };
     serviceOptions.nativeMutationRuntimeIdentity = config.nativeMutationRuntimeIdentity || null;
     serviceOptions.clientIntakeAdapter = config.clientIntakeAdapter || null;
     serviceOptions.legacyTimeProvenanceConfiguration = config.legacyTimeProvenanceConfiguration || null;
@@ -1506,7 +1521,23 @@ const nativeGateHold = (f, ready) => {
     entered();
     await continued;
   };
-  return { waiting, release };
+  return { release, async waitFor(operation) {
+    let timeout;
+    try {
+      await Promise.race([
+        waiting,
+        Promise.resolve(operation).then(result => {
+          throw new Error("Synthetic native gate was not reached before the operation finished: " +
+            (result?.status ?? "no response status"));
+        }),
+        new Promise((_, reject) => { timeout = setTimeout(() =>
+          reject(new Error("Synthetic native gate was not reached within 10 seconds.")), 10000); }),
+      ]);
+    } catch (error) {
+      release();
+      throw error;
+    } finally { clearTimeout(timeout); }
+  } };
 };
 const closedNativeGate = () => { throw Object.assign(Error("Synthetic DEV runtime is stopping"), {
   status: 503, code: "SUPPORT_DEV_RUNTIME_STOPPING",
@@ -1519,7 +1550,7 @@ test("DEV native mutation gate blocks Task creation whose native validation cros
     const hold = nativeGateHold(f, () => f.inspectDb.prepare(
       "SELECT creation_status FROM support_internal_create_requests WHERE request_id=?").get(requestId)?.creation_status === "CREATING");
     const pending = create(f, request, f.payload({ requestId }));
-    await hold.waiting; admissionOpen = false; hold.release();
+    await hold.waitFor(pending); admissionOpen = false; hold.release();
     const response = await pending;
     assert.equal(outcome(response).creation.status, "UNCERTAIN");
     assert.equal(f.taskWrites().length, 0);
@@ -1541,7 +1572,7 @@ test("DEV native mutation gate blocks an assignment after awaited native pre-dis
       "SELECT add_dispatched FROM support_assignment_commands WHERE request_id=?").get(requestId)?.add_dispatched === 1);
     const pending = f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request, { method: "POST",
       body: { requestId, action: "ASSIGN", assignee: STAFF, expectedVersion: state.version } });
-    await hold.waiting; admissionOpen = false; hold.release();
+    await hold.waitFor(pending); admissionOpen = false; hold.release();
     const response = await pending;
     assert.equal(response.status, 503, response.text);
     assert.equal(response.value.assignment.verified, false);
@@ -1563,7 +1594,7 @@ test("DEV shutdown between reassignment add and remove preserves the exact parti
     const pending = f.route("/api/support/tasks/" + OWN_TASK + "/assignment", request, { method: "POST",
       body: { requestId, action: "REASSIGN", assignee: OTHER, expectedVersion: state.version,
         reason: "Synthetic shutdown during a reviewed handoff" } });
-    await hold.waiting; admissionOpen = false; hold.release();
+    await hold.waitFor(pending); admissionOpen = false; hold.release();
     const response = await pending;
     assert.equal(response.status, 503, response.text);
     assert.equal(f.assignmentWrites().length, 1);
@@ -1615,7 +1646,7 @@ test("native Timesheet adapter rechecks its trusted dispatch callback after awai
     const pending = f.nativeProviders.createTimesheet(scope, body, {
       assertDispatch: () => { calls++; if (!open) closedNativeGate(); },
     });
-    await hold.waiting; open = false; hold.release();
+    await hold.waitFor(pending); open = false; hold.release();
     await assert.rejects(pending, { code: "SUPPORT_DEV_RUNTIME_STOPPING" });
     assert.equal(calls, 1);
     assert.equal(f.timesheets.length, 0);
@@ -1852,4 +1883,32 @@ test("native DEV internal assignment uses complete projected ToDo identities for
     assert.equal(observedRelated, true);
     assert.equal(f.taskWrites().length, 1); assert.equal(f.assignmentWrites().length, 1);
   }, { ...options, projectToDoFields: true });
+});
+
+test("missing runtime admission denies internal native creation without fabricating success", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const result = await create(f, request, f.payload({ requestId: "missing-runtime-admission-001" }));
+    assert.equal(outcome(result).creation.status, "UNCERTAIN");
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(f.timesheets.length, 0);
+  }, { assertNativeMutationAdmission: null });
+});
+
+test("an unverified native API principal cannot dispatch a portal assignment", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(ADMIN);
+    const state = await f.service.getAssignmentState(request, CLIENT_TASK);
+    const before = JSON.stringify(f.todos);
+    f.controls.nativeApiPrincipal = "Guest";
+    const result = await f.route("/api/support/tasks/" + CLIENT_TASK + "/assignment", request, {
+      method: "POST", body: { requestId: "unverified-native-api-principal-001", action: "ASSIGN",
+        assignee: STAFF, expectedVersion: state.version },
+    });
+    assert.equal(result.status, 503, result.text);
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(JSON.stringify(f.todos), before);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 0);
+  }, { assignment: true });
 });
