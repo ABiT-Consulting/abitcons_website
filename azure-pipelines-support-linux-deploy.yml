@@ -1,7 +1,16 @@
-# Manual infrastructure readiness only. No application activation is enabled here.
+# Manual dedicated-agent readiness and explicitly isolated service rollback rehearsal.
+# Public-route activation is not performed by this pipeline.
 # The tested application identity is pinned independently of this YAML's Git revision.
 trigger: none
 pr: none
+
+parameters:
+  - name: operation
+    type: string
+    default: readiness
+    values:
+      - readiness
+      - rollbackRehearsal
 
 name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -35,10 +44,10 @@ jobs:
             const expected = Object.freeze({
               projectId: 'dbd9c8f3-4866-4d86-b98d-d274870f7ff9',
               definitionId: 194,
-              buildId: 10828,
-              sourceRevision: '13a1416bbdd39d416ffadff9452afb9523dbef4a',
+              buildId: 10850,
+              sourceRevision: '383b4176e5518382926a6b2d141e5672d1f15ba8',
               sourceBranch: 'refs/heads/dev/support-v2-w01-20261201',
-              artifactId: 6008,
+              artifactId: 6026,
               artifactName: 'support-dev-candidate'
             });
             assert.equal(os.hostname(), 'abit-dev-linux', 'Unexpected deployment host');
@@ -51,7 +60,11 @@ jobs:
             for (const path of [
               '/run/docker.sock',
               '/run/containerd/containerd.sock',
-              '/srv/abit-dev-linux'
+              '/srv/abit-dev-linux',
+              '/opt/abit-support/configuration',
+              '/opt/abit-support/evidence',
+              '/var/lib/abit-support',
+              '/var/lib/abit-support-rehearsal'
             ]) {
               let accessible = false;
               try { fs.accessSync(path, fs.constants.R_OK); accessible = true; }
@@ -106,3 +119,66 @@ jobs:
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           PIPELINE_DEFINITION_SOURCE_REVISION: $(Build.SourceVersion)
+
+      - ${{ if eq(parameters.operation, 'rollbackRehearsal') }}:
+        - task: Bash@3
+          displayName: Rehearse exact isolated backend unit recovery
+          inputs:
+            targetType: inline
+            script: |
+              set -euo pipefail
+              umask 077
+              /usr/local/bin/node --input-type=module <<'NODE'
+              import assert from 'node:assert/strict';
+              import fs from 'node:fs';
+              import { execFileSync } from 'node:child_process';
+
+              const unit = 'abit-support-release-rehearsal.service';
+              const unitPath = '/etc/systemd/system/' + unit;
+              const receiptPath = '/run/abit-support-release/rehearsal-result.json';
+              const expected = {
+                buildId: 10850,
+                sourceRevision: '383b4176e5518382926a6b2d141e5672d1f15ba8',
+                artifactId: 6026
+              };
+              function rootControlled(path, directory = false) {
+                const stat = fs.lstatSync(path);
+                assert.equal(fs.realpathSync(path), path, 'A canonical sealed path is required');
+                assert.equal(stat.isSymbolicLink(), false);
+                assert.equal(stat.uid, 0, 'Rehearsal control must be root-owned');
+                assert.equal(stat.mode & 0o022, 0, 'Rehearsal control must not be group/world writable');
+                assert.equal(directory ? stat.isDirectory() : stat.isFile(), true);
+              }
+              rootControlled(unitPath);
+              execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
+                { encoding: 'utf8', timeout: 330000, stdio: ['ignore', 'pipe', 'pipe'] });
+              const properties = Object.fromEntries(execFileSync('/usr/bin/systemctl',
+                ['show', unit, '--property=ActiveState,SubState,Result,ExecMainStatus'],
+                { encoding: 'utf8', timeout: 10000 }).trim().split('\n').map(line => {
+                  const split = line.indexOf('=');
+                  return [line.slice(0, split), line.slice(split + 1)];
+                }));
+              assert.equal(properties.ActiveState, 'active');
+              assert.equal(properties.SubState, 'exited');
+              assert.equal(properties.Result, 'success');
+              assert.equal(properties.ExecMainStatus, '0');
+              rootControlled('/run/abit-support-release', true);
+              rootControlled(receiptPath);
+              const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+              assert.equal(receipt.evidenceKind, 'ACTUAL_ISOLATED_BACKEND_UNIT_RESTORE');
+              assert.equal(receipt.buildId, expected.buildId);
+              assert.equal(receipt.sourceRevision, expected.sourceRevision);
+              assert.equal(receipt.artifactId, expected.artifactId);
+              assert.equal(receipt.applicationStarted, true);
+              assert.equal(receipt.exactHealthVerified, true);
+              assert.equal(receipt.serviceStopped, true);
+              assert.equal(receipt.restoredDefinition, true);
+              assert.equal(receipt.restoredServiceAbsent, true);
+              assert.equal(receipt.isolatedStatePreserved, true);
+              assert.equal(receipt.nativeWrites, 0);
+              assert.equal(receipt.productionRouteChanged, false);
+              assert.equal(receipt.productionServiceChanged, false);
+              assert.equal(receipt.liveDevPulseChanged, false);
+              assert.equal(receipt.syntheticBusinessDependencies, true);
+              console.log(JSON.stringify(receipt, null, 2));
+              NODE
