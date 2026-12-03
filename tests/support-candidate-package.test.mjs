@@ -33,7 +33,12 @@ function fixture(t){
   source("dist/index.html",'<html><script type="module" src="/assets/app.js"></script><link href="/assets/app.css"></html>');
   source("dist/assets/app.js","console.log('fixture');");source("dist/assets/app.css","body{color:black}");
   const pwa={"bootstrap.js":"export const fixture=true;","configuration.json":JSON.stringify(CONFIG),"icon-192.png":"synthetic-png192",
-    "icon-512.png":"synthetic-png512","manifest.webmanifest":'{"name":"Fixture"}',"sw.js":"// no API caching","unconfigured.html":"Disabled"};
+    "icon-512.png":"synthetic-png512","manifest.webmanifest":'{"id":"/support-dev","start_url":"/support-dev/unconfigured.html","name":"Fixture"}',
+    "sw.js":"// no API caching","unconfigured.html":"Disabled"};
+  pwa["build-profile.json"]=JSON.stringify({schemaVersion:1,environment:"DEV",applicationId:"ai.abit.supportportal.dev",
+    origin:"",configurationSha256:"",basePath:"/support-dev/",productName:"ABiT Support Portal DEV",reviewId:null,
+    bootstrapSha256:hash(pwa["bootstrap.js"]),assetsSha256:Object.fromEntries(
+      ["manifest.webmanifest","sw.js","icon-192.png","icon-512.png","unconfigured.html"].map(name=>[name,hash(pwa[name])]))});
   for(const[name,value]of Object.entries(pwa))write(join(pwaArtifact,name),value);
   const validationManifest=join(base,"validation.json");
   const evidence=()=>{
@@ -57,6 +62,11 @@ test("W16 packages exact backend/frontend/locked files and same-build disabled P
   assert.equal(manifest.runtime,"Node24");assert.equal(manifest.entrypoint,"server/index.js");
   assert.equal(manifest.externalConfigurationRequired,true);assert.equal(manifest.productionApproved,false);
   assert.ok(manifest.files.some(row=>row.path==="platforms/support-dev/pwa/dist/bootstrap.js"));
+  const profilePath="platforms/support-dev/pwa/dist/build-profile.json";
+  assert.ok(manifest.files.some(row=>row.path===profilePath));
+  const profile=JSON.parse(readFileSync(join(f.output,profilePath)));
+  assert.equal(profile.environment,"DEV");assert.equal(profile.origin,"");
+  assert.equal(profile.bootstrapSha256,hash(readFileSync(join(f.output,"platforms/support-dev/pwa/dist/bootstrap.js"))));
   assert.ok(manifest.files.some(row=>row.path==="package-lock.json"));
   assert.ok(manifest.files.some(row=>row.path==="scripts/install-support-backend.mjs" && row.origin===`git:${f.environment.BUILD_SOURCEVERSION}`));
 });
@@ -103,6 +113,58 @@ test("W16 another-build or modified PWA cannot be combined with candidate source
   assert.throws(()=>f.run(),/PWA evidence/);f.write(path,proof);
   f.write(join(f.pwaArtifact,"bootstrap.js"),"modified bootstrap");assert.throws(()=>f.run(),/PWA hash/);
 });
+
+test("W16 PWA must include exactly the current profile and no unexpected artifact",t=>{
+  for(const mode of ["missing-profile","unexpected-file"]){
+    const f=fixture(t);
+    if(mode==="missing-profile")rmSync(join(f.pwaArtifact,"build-profile.json"));
+    else f.write(join(f.pwaArtifact,"unexpected.js"),"// unreviewed extra artifact");
+    assert.throws(()=>f.run(),/PWA artifact contains unexpected or missing file/);
+    assert.equal(existsSync(f.output),false);
+  }
+});
+test("W16 regenerated PWA evidence cannot approve a different profile identity or activation",t=>{
+  for(const change of [{environment:"PRODUCTION"},{applicationId:"ai.other.app"},{origin:"https://support.example.test"},
+    {configurationSha256:"a".repeat(64)},{basePath:"/support-app/"},{reviewId:"unexpected-review"},
+    {productName:"Another application"},{unknown:"extra profile field"}]){
+    const f=fixture(t),path=join(f.pwaArtifact,"build-profile.json"),profile=JSON.parse(readFileSync(path));
+    f.write(path,{...profile,...change});f.evidence();
+    assert.throws(()=>f.run(),/PWA build profile is not the exact disabled DEV identity/);
+    assert.equal(existsSync(f.output),false);
+  }
+});
+test("W16 PWA profile hashes and manifest identity remain mandatory after evidence is regenerated",t=>{
+  for(const mode of ["bootstrap-hash","asset-hash","missing-asset","extra-asset","manifest-identity"]){
+    const f=fixture(t),path=join(f.pwaArtifact,"build-profile.json"),profile=JSON.parse(readFileSync(path));
+    if(mode==="bootstrap-hash")profile.bootstrapSha256="0".repeat(64);
+    if(mode==="asset-hash")profile.assetsSha256["sw.js"]="0".repeat(64);
+    if(mode==="missing-asset")delete profile.assetsSha256["sw.js"];
+    if(mode==="extra-asset")profile.assetsSha256["extra.js"]="0".repeat(64);
+    if(mode==="manifest-identity"){
+      const bytes=JSON.stringify({id:"/support-app",start_url:"/support-app/",name:"Wrong environment"});
+      f.write(join(f.pwaArtifact,"manifest.webmanifest"),bytes);profile.assetsSha256["manifest.webmanifest"]=hash(bytes);
+    }
+    f.write(path,profile);f.evidence();
+    assert.throws(()=>f.run(),mode==="bootstrap-hash"?/PWA build profile bootstrap hash/:
+      mode==="manifest-identity"?/PWA manifest is not the disabled DEV package/:/PWA build profile static asset set or hash/);
+    assert.equal(existsSync(f.output),false);
+  }
+});
+test("W16 installed verification rejects an invalid PWA profile even with internally recomputed checksums",t=>{
+  const f=fixture(t);f.run();
+  const profileName="platforms/support-dev/pwa/dist/build-profile.json",profilePath=join(f.output,profileName);
+  const profile=JSON.parse(readFileSync(profilePath));profile.environment="PRODUCTION";
+  chmodSync(profilePath,0o644);f.write(profilePath,profile);
+  const manifestPath=join(f.output,"support-candidate-manifest.json"),manifest=JSON.parse(readFileSync(manifestPath));
+  const row=manifest.files.find(row=>row.path===profileName),bytes=readFileSync(profilePath);
+  row.bytes=bytes.length;row.sha256=hash(bytes);manifest.contentDigest=hash(JSON.stringify(manifest.files));
+  chmodSync(manifestPath,0o644);f.write(manifestPath,manifest);
+  const sums=manifest.files.map(row=>row.sha256+"  "+row.path);
+  sums.push(hash(readFileSync(manifestPath))+"  support-candidate-manifest.json");
+  chmodSync(join(f.output,"SHA256SUMS"),0o644);f.write(join(f.output,"SHA256SUMS"),sums.join("\n")+"\n");
+  assert.throws(()=>verifySupportCandidate(f.output),/PWA build profile is not the exact disabled DEV identity/);
+});
+
 test("W16 reviewed or nonempty runtime platform configuration is never activated by artifact packaging",t=>{
   const f=fixture(t);f.source(CONFIGS[0],{...CONFIG,reviewed:true,origin:"https://dev.example.test"});
   f.commit();f.evidence();assert.throws(()=>f.run(),/disabled/);

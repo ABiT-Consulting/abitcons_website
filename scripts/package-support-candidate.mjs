@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 const BRANCH="refs/heads/dev/support-v2-w01-20261201";
 const hash=v=>createHash("sha256").update(v).digest("hex"),json=v=>JSON.stringify(v);
 const fail=message=>{throw new Error(message);};
-const PWA=["bootstrap.js","configuration.json","icon-192.png","icon-512.png","manifest.webmanifest","sw.js","unconfigured.html"];
+const PWA_STATIC=["manifest.webmanifest","sw.js","icon-192.png","icon-512.png","unconfigured.html"];
+const PWA=["bootstrap.js","build-profile.json","configuration.json",...PWA_STATIC];
 const CONFIGS=["platforms/support-dev/configuration.example.json","platforms/support-dev/desktop/configuration.json",
   "platforms/support-dev/android/app/src/main/assets/configuration.json","platforms/support-dev/ios/SupportPortalDev/configuration.json"];
 const SOURCE=new Set([".js",".mjs",".cjs",".json",".md",".java",".swift",".gradle",".properties",".xml",".plist",".pbxproj",".xcscheme",".png",".webmanifest",".html"]);
@@ -50,6 +51,31 @@ function disabled(bytes){
     c.applicationId!=="ai.abit.supportportal.dev"||!Array.isArray(c.externalOrigins)||c.externalOrigins.length||
     Object.keys(c).some(k=>!["schemaVersion","environment","reviewed","applicationId","origin","startPath","externalOrigins"].includes(k)))
     fail("Only the existing disabled non-secret Support DEV configuration may be packaged.");return c;
+}
+// The separately built PWA carries an exact disabled DEV profile. Keep its
+// identity and every compiled/static hash bound at both seal and installed readback.
+function verifyDisabledPwa(read){
+  const profile=JSON.parse(read("build-profile.json")),expectedKeys=[
+    "schemaVersion","environment","applicationId","origin","configurationSha256",
+    "basePath","productName","reviewId","bootstrapSha256","assetsSha256"];
+  if(!profile||typeof profile!=="object"||Array.isArray(profile)||
+    json(Object.keys(profile).sort())!==json(expectedKeys.sort())||
+    profile.schemaVersion!==1||profile.environment!=="DEV"||
+    profile.applicationId!=="ai.abit.supportportal.dev"||profile.origin!==""||
+    profile.configurationSha256!==""||profile.basePath!=="/support-dev/"||
+    profile.productName!=="ABiT Support Portal DEV"||profile.reviewId!==null)
+    fail("PWA build profile is not the exact disabled DEV identity.");
+  if(profile.bootstrapSha256!==hash(read("bootstrap.js")))
+    fail("PWA build profile bootstrap hash differs from compiled output.");
+  const assets=profile.assetsSha256;
+  if(!assets||typeof assets!=="object"||Array.isArray(assets)||
+    json(Object.keys(assets).sort())!==json([...PWA_STATIC].sort())||
+    PWA_STATIC.some(name=>assets[name]!==hash(read(name))))
+    fail("PWA build profile static asset set or hash differs from output.");
+  disabled(read("configuration.json"));
+  const manifest=JSON.parse(read("manifest.webmanifest"));
+  if(manifest.id!=="/support-dev"||manifest.start_url!=="/support-dev/unconfigured.html")
+    fail("PWA manifest is not the disabled DEV package.");
 }
 const runtimeRoot=p=>safe(p)&&/^node_modules\/(?:@[^/]+\/)?[^/]+(?:\/node_modules\/(?:@[^/]+\/)?[^/]+)*$/.test(p)&&
   !p.split("/").some(part=>part.startsWith("."));
@@ -244,6 +270,7 @@ export function packageSupportCandidate({root,output,pwaArtifact,validationManif
   for(const r of proof.artifacts){if(!PWA.includes(r.path))fail("Unexpected PWA evidence path.");
     const bytes=regular(join(pwaArtifact,r.path));if(bytes.length!==r.bytes||hash(bytes)!==r.sha256)fail("PWA hash differs from evidence.");
     if(r.path==="configuration.json")disabled(bytes);add("platforms/support-dev/pwa/dist/"+r.path,bytes,"azure-pwa:"+ci.buildId);}
+  verifyDisabledPwa(name=>records.get("platforms/support-dev/pwa/dist/"+name).bytes);
   add("evidence/frontend-validation.json",regular(validationManifest),"azure-validation:"+ci.buildId);
   add("evidence/pwa-build-evidence.json",regular(join(pwaArtifact,"build-evidence.json")),"azure-pwa:"+ci.buildId);
   add("CANDIDATE-README.md",Buffer.from("# Support DEV candidate\n\nThis is a sealed candidate artifact, not deployment or acceptance.\n\n"+
@@ -288,6 +315,10 @@ export function verifySupportCandidate(path){
       !runtimeFile(r.path,r.origin,m.runtimeDependencyLockSha256,runtimePackages)))
       fail("Manifest path is private or unsafe.");const bytes=regular(join(path,r.path));
     if(bytes.length!==r.bytes||hash(bytes)!==r.sha256)fail("Candidate content hash mismatch.");}
+  const pwaPrefix="platforms/support-dev/pwa/dist/";
+  if(json(m.files.filter(row=>row.path.startsWith(pwaPrefix)).map(row=>row.path.slice(pwaPrefix.length)).sort())!==
+    json([...PWA].sort()))fail("Candidate PWA contains unexpected or missing files.");
+  verifyDisabledPwa(name=>regular(join(path,pwaPrefix+name)));
   for(const dependency of runtimePackages){
     verifyReviewedRuntimeData(join(path,dependency.path),dependency);
     const metadata=readJson(join(path,dependency.path,"package.json"));

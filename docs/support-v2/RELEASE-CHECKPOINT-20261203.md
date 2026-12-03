@@ -43,6 +43,8 @@ Azure10825 at64cc24e3 published TestRun1002325 with907/907 passed cases and a cl
 
 Inspection of the80 exact production npm tarballs verified their SHA512 lock identities. Only the pinned @postalsys/vmc1.1.5 package contains the offending build/test certificate assets. Its runtime reads compiled data/root-store.json, not those raw inputs. The packager now omits only that exact name/version/integrity's reviewed build/test paths, retains runtime code and pinned compiled root data, and continues to reject arbitrary keys, PEMs, databases and environment files. Four focused negative/positive tests cover this distinction.
 
+Azure10827 at4f900332 published TestRun1002326 with911/911 passed cases and a clean audit. Dependency sealing cleared; the candidate gate then found that the PWA producer now emits build-profile.json while its consumer still expected the old seven-file layout. The consumer now validates the complete eight-file disabled DEV profile, exact configuration identity, bootstrap/static hashes and manifest route at sealing and installed readback. Unexpected files and forged/activated profiles still fail. Four additional tests cover this contract.
+
 ## Production runtime and transport
 
 The new production backend/ledger adapter runs on Linux beside the authoritative DevPulse ledger. The existing public frontdoor is Windows. A Support-specific authenticated private transport ending on Linux loopback must therefore be installed and verified before cutover.
