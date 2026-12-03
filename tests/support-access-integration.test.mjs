@@ -25,7 +25,8 @@ const jsonResponse = (status, data, headers = {}) => new Response(JSON.stringify
 const statusIs = status => error => error.status === status;
 const hidden = error => error.status === 404 && error.message === "Task not found.";
 
-async function withFixture(run, { enrollStaff = true } = {}) {
+async function withFixture(run, config = {}) {
+  const { enrollStaff = true } = config;
   const directory = mkdtempSync(join(tmpdir(), "support-access-fixture-"));
   const dbPath = join(directory, "candidate.sqlite");
   const enrollmentPath = join(directory, "enrollments.json");
@@ -107,7 +108,7 @@ async function withFixture(run, { enrollStaff = true } = {}) {
     operator === "=" ? row[field] === value : operator === "in" ? value.includes(row[field]) : true);
   const page = (rows, url) => rows.slice(Number(url.searchParams.get("limit_start") || 0),
     Number(url.searchParams.get("limit_start") || 0) + Number(url.searchParams.get("limit_page_length") || 500));
-  globalThis.fetch = async (input, options = {}) => {
+  const syntheticFetch = globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input));
     const method = options.method || "GET";
     const filters = JSON.parse(url.searchParams.get("filters") || "[]");
@@ -203,8 +204,36 @@ async function withFixture(run, { enrollStaff = true } = {}) {
     }
     throw new Error("Unmocked fixture request: " + method + " " + url.pathname);
   };
+  // Explicitly admit only intercepted fixture mutations. This does not supply
+  // a runtime grant to the application or allow a request to reach real ERP.
+  const assertSyntheticMutationAdmission = event => {
+    assert.equal(process.env.ERPNEXT_SUPPORT_URL, SITE);
+    assert.equal(new URL(SITE).hostname, "support-access-erp.test");
+    assert.equal(globalThis.fetch, syntheticFetch);
+    assert.equal(event.method, "POST");
+    assert.ok(["/api/resource/Task", "/api/resource/Comment", "/api/resource/Notification%20Log",
+      "/api/method/upload_file"].includes(event.path), "Only this fixture's intercepted writes are admitted.");
+    if (event.path === "/api/resource/Task") {
+      assert.ok(projects.some(project => project.name === event.body.project));
+    } else if (event.path === "/api/resource/Comment") {
+      assert.equal(event.body.reference_doctype, "Task");
+      assert.ok(tasks.some(task => task.name === event.body.reference_name));
+      assert.ok(Object.hasOwn(users, event.body.comment_email));
+    } else if (event.path === "/api/resource/Notification%20Log") {
+      assert.equal(event.body.document_type, "Task");
+      assert.ok(tasks.some(task => task.name === event.body.document_name));
+      assert.ok(Object.hasOwn(users, event.body.for_user));
+      assert.ok(Object.hasOwn(users, event.body.from_user));
+    } else {
+      assert.equal(event.body.doctype, "Task");
+      assert.equal(event.body.is_private, "1");
+      assert.ok(tasks.some(task => task.name === event.body.docname));
+    }
+  };
   try {
-    service = createErpSupportService({ rootDir: directory });
+    service = createErpSupportService({ rootDir: directory,
+      assertNativeMutationAdmission: Object.hasOwn(config, "assertNativeMutationAdmission")
+        ? config.assertNativeMutationAdmission : assertSyntheticMutationAdmission });
     seedDb = new DatabaseSync(dbPath);
     registry = createWorkItemRegistry({ db: seedDb, erpSite: SITE });
     registry.importReviewedLegacy([
@@ -242,6 +271,28 @@ async function withFixture(run, { enrollStaff = true } = {}) {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+test("access writes remain closed without explicit runtime admission while Client reads still work", async () => {
+  for (const assertNativeMutationAdmission of [null, undefined]) {
+    await withFixture(async ({ service, login, events, tasks, registry }) => {
+      const { request: client } = await login(CLIENT);
+      const { request: admin } = await login(ADMIN);
+      assert.equal((await service.getTask(client, IDS.visible)).task.id, IDS.visible);
+      const initialCount = tasks.length;
+      await assert.rejects(service.addTaskReply(client, IDS.visible, { message: "Unadmitted fixture reply" }),
+        { status: 503, code: "SUPPORT_NATIVE_RUNTIME_REQUIRED" });
+      const notification = await service.notifyTaskAssignees(admin, IDS.visible, { message: "Unadmitted fixture notice" });
+      assert.deepEqual(notification, { success: false, notified: 0, failed: 1, recipients: [] });
+      await assert.rejects(service.createTask(client, {
+        requestId: "5a417d9c-bd70-43b8-b329-9b5fe3e25320", projectId: "PROJECT-A",
+        subject: "Unadmitted fixture intake", message: "Must never reach the intercepted ERP write",
+      }), error => error.status === 503 && error.intake?.state === "PENDING_SYNC" && error.intake?.taskId === null);
+      assert.equal(tasks.length, initialCount);
+      assert.equal(registry.get("TASK-CREATED-1"), null);
+      assert.equal(events.some(event => event.method === "POST" && event.path !== "/api/method/login"), false);
+    }, { assertNativeMutationAdmission });
+  }
+});
 
 test("Client overview, counts, project progress, search and CSV include only reviewed visible tasks", async () => {
   await withFixture(async ({ service, login }) => {

@@ -23,6 +23,7 @@ function fixture(t){
   source("server/index.js","import 'node:http';\n");source("server/erp-support.js","export const fixture=true;\n");
   source("server/vendor/devpulse/pdf-lib.cjs","module.exports={};\n");source("platforms/support-dev/runtime-policy.cjs","module.exports={};\n");
   source("scripts/package-support-candidate.mjs","// Synthetic package source fixture\n");
+  source("scripts/install-support-backend.mjs","// Synthetic tracked installer fixture; never executed\n");
   source("docs/support-v2/W16-release-runbook.md","# Fixture review-only runbook\n");
   for(const path of CONFIGS)source(path,CONFIG);
   const environment={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
@@ -57,6 +58,14 @@ test("W16 packages exact backend/frontend/locked files and same-build disabled P
   assert.equal(manifest.externalConfigurationRequired,true);assert.equal(manifest.productionApproved,false);
   assert.ok(manifest.files.some(row=>row.path==="platforms/support-dev/pwa/dist/bootstrap.js"));
   assert.ok(manifest.files.some(row=>row.path==="package-lock.json"));
+  assert.ok(manifest.files.some(row=>row.path==="scripts/install-support-backend.mjs" && row.origin===`git:${f.environment.BUILD_SOURCEVERSION}`));
+});
+test("W16 a missing tracked backend installer cannot be sealed as a complete candidate",t=>{
+  const f=fixture(t);
+  rmSync(join(f.root,"scripts/install-support-backend.mjs"));
+  f.commit();f.evidence();
+  assert.throws(()=>f.run(),/Required tracked runtime component is missing/);
+  assert.equal(existsSync(f.output),false);
 });
 test("W16 packaging rejects unauthorized CI definition branch trigger commit and runtime",()=>{
   const valid={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
@@ -98,9 +107,23 @@ test("W16 reviewed or nonempty runtime platform configuration is never activated
   const f=fixture(t);f.source(CONFIGS[0],{...CONFIG,reviewed:true,origin:"https://dev.example.test"});
   f.commit();f.evidence();assert.throws(()=>f.run(),/disabled/);
 });
-test("W16 new external runtime dependency or mismatched lock requires explicit packaging review",t=>{
-  const f=fixture(t);f.source("package.json",{...f.pkg,dependencies:{"unreviewed-module":"1.0.0"}});
-  f.commit();f.evidence();assert.throws(()=>f.run(),/matching root lock|runtime dependencies/);
+test("W16 installed runtime dependencies need matching committed declarations and lock metadata",t=>{
+  for(const mode of ["unlocked-package","mismatched-declarations"]){
+    const f=fixture(t),name="unreviewed-module",version="1.0.0";
+    const pkg={...f.pkg,devDependencies:{},dependencies:{[name]:version}};
+    const rootEntry=mode==="mismatched-declarations"?{...pkg,dependencies:{}}:pkg;
+    const lock={name:pkg.name,version:pkg.version,lockfileVersion:3,packages:{"":rootEntry}};
+    if(mode==="mismatched-declarations")lock.packages["node_modules/"+name]={version,
+      integrity:"sha512-"+createHash("sha512").update("synthetic fixture identity only").digest("base64")};
+    f.source("package.json",pkg);f.source("package-lock.json",lock);f.commit();f.evidence();
+    // The module is physically present but untracked; installation alone cannot
+    // authorize it for the sealed production dependency closure. No npm install.
+    f.source("node_modules/"+name+"/package.json",{name,version});
+    assert.throws(()=>f.run(),mode==="unlocked-package"
+      ? /Installed runtime package metadata differs from the committed lockfile/
+      : /Runtime dependency declarations differ from the exact lockfile/);
+    assert.equal(existsSync(f.output),false);
+  }
 });
 test("W16 output overwrite and symbolic artifact files are rejected",t=>{
   const f=fixture(t);f.run();assert.throws(()=>f.run(),/never overwritten/);

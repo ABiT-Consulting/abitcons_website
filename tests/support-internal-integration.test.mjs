@@ -1789,12 +1789,14 @@ test("native DEV denies old Client create reply and Admin notification paths whi
   await withFixture(async f => {
     const client = await f.login(CLIENT), admin = await f.login(ADMIN), staff = await f.login(STAFF);
     await assert.rejects(f.service.addTaskReply(client.request, CLIENT_TASK, { message: "Synthetic denied reply" }),
-      { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+      { status: 503, message: "Client reply scope is not configured for this runtime." });
     const notify = await f.service.notifyTaskAssignees(admin.request, OWN_TASK, { message: "Synthetic denied alert" });
     assert.equal(notify.success, false); assert.equal(notify.notified, 0); assert.equal(notify.failed, 1);
     await assert.rejects(f.service.createTask(client.request, { requestId: "a86cc0fd-845c-4db6-95c8-6213395994da",
       projectId: PROJECT, subject: "Synthetic client mutation", message: "Must not reach native ERP", priority: "2", attachments: [] }),
-    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+    error => error.status === 503 && error.intake?.state === "PENDING_SYNC" &&
+      error.intake.requestId === "a86cc0fd-845c-4db6-95c8-6213395994da" && error.intake.taskId === null &&
+      error.intake.retryable === false);
     assert.equal(f.inspectDb.prepare("SELECT state FROM support_client_intakes WHERE request_id=?")
       .get("a86cc0fd-845c-4db6-95c8-6213395994da").state, "UNCERTAIN");
     assert.equal(f.taskWrites().length, 0);
@@ -1809,7 +1811,10 @@ test("native DEV denies delegated Client creation before an external adapter can
     const client = await f.login(CLIENT);
     await assert.rejects(f.service.createTask(client.request, { requestId: "a86cc0fd-845c-4db6-95c8-6213395994db",
       projectId: PROJECT, subject: "Synthetic delegated mutation", message: "Must remain unsent", attachments: [] }),
-    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+    error => error.status === 503 && error.intake?.state === "PENDING_SYNC" &&
+      error.intake.requestId === "a86cc0fd-845c-4db6-95c8-6213395994db" && error.intake.taskId === null);
+    assert.equal(f.inspectDb.prepare("SELECT state FROM support_client_intakes WHERE request_id=?")
+      .get("a86cc0fd-845c-4db6-95c8-6213395994db").state, "UNCERTAIN");
     assert.equal(delegated, 0); assert.equal(f.taskWrites().length, 0);
   }, { ...scopedNativeOptions(), clientIntakeAdapter: { supportsNativeCorrelation: true,
     createTask: async () => { delegated++; throw Error("Unsafe delegated call"); },

@@ -37,6 +37,8 @@ This checkpoint corrects the isolated fixtures, including negative cases that ke
 
 These are synthetic fixture corrections. The real runtime's mutation, role, tenant and writer-ownership guards remain unchanged.
 
+Azure10824 at18c7b13c completed its full source-test pass and published TestRun1002324:905 cases,887 passed,18 failed,zero incomplete. The remaining failures identified13 fixture packages without the newly required installer,3 access cases without explicit synthetic admission, and2 assertions expecting the older rejection point instead of the earlier Client-scope denial/pending receipt. The next revision corrects those fixtures and adds missing-installer and missing-admission negative coverage. It does not change the production guards or claim a passed release.
+
 ## Production runtime and transport
 
 The new production backend/ledger adapter runs on Linux beside the authoritative DevPulse ledger. The existing public frontdoor is Windows. A Support-specific authenticated private transport ending on Linux loopback must therefore be installed and verified before cutover.
