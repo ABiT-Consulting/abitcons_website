@@ -177,7 +177,8 @@ test("Staff external time UI offers only the fixed link and cannot post timer co
   assert.match(html, /https:\/\/devpulse\.abit\.ai\/timelog/);
   assert.match(html, /In-portal timers are not enabled/);
   assert.doesNotMatch(html, /data-time-start|data-time-shared-start|data-time-manual-save|data-time-action/);
-  await assert.rejects(() => controller.startTime({}), /authoritative timer/);
+  assert.equal(await controller.startTime({}), null);
+  assert.match(controller.getState().error, /authoritative timer/);
   assert.equal(requests.length, 1);
   controller.setIdentity(client, "synthetic-client-session");
   assert.equal(renderSupportTime(controller.getState()), "");
