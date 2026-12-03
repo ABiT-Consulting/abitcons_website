@@ -63,7 +63,7 @@ const fixtures = [
   { id: "my-tasks-internal", screen: "my-tasks", noExternalLinks: true,
     requiredControls: ['[data-staff-track-time="FIXTURE-TASK-1"]', '[data-staff-track-time="FIXTURE-TASK-2"]'],
     html: renderSupportMyTasks({ ...internalIdentity, catalog: internalCatalog }, internalIdentity) },
-  { id: "time-configured", screen: "time", noExternalLinks: true,
+  { id: "time-configured", screen: "time", noExternalLinks: true, expandDetails: true,
     requiredForm: "[data-time-start]",
     requiredControls: ["[data-time-shared-start]", "[data-time-independent-start]", "[data-time-manual-save]",
       "[data-support-timer-display]", '[data-time-action="stop"]'],
@@ -190,6 +190,13 @@ try {
         if (!metrics.controls.length && fixture.id !== "install") failures.push("No visible control in expected screen");
         if (metrics.controls.some(row => row.height < 36 || row.width < 28)) failures.push("Visible control smaller than36px high/28px wide");
         if (metrics.overlaps.length) failures.push("Overlapping controls");
+        // Exercise the actual expanded weight controls, not the retained layout
+        // rectangles of inputs hidden inside closed native <details>.
+        if (fixture.id === "time-configured") {
+          const expanded = await evaluate("document.querySelectorAll('[data-time-shared-start] details[open], [data-time-manual-save] details[open]').length");
+          if (expanded !== 2 || metrics.controls.filter(row => row.name.startsWith("weight:")).length !== 4)
+            failures.push("Shared/manual effort weights were not fully expanded and measured");
+        }
         if (viewport.width <= 700 && metrics.formGrids.some(row => row.columns.trim().split(/\s+/).length > 1))
           failures.push("Mobile form/filter grid must stack to one readable column");
         if (fixture.noForms && metrics.forms !== 0) failures.push("Unavailable feature exposed a form");
