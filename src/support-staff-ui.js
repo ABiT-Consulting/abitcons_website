@@ -223,10 +223,14 @@ export function renderSupportMyTasks(overview, user, error = "", filters = {}) {
     const enabled = actionable && task.available !== false && Boolean(task.erpTaskId || task.id);
     const reason = !enabled ? task.unavailableReason || "Refresh the assignment catalog before opening this task." : "";
     const time = externalUrl && task.ownTimeStatus !== "verified" ? "View in DevPulse" : ownTaskTime(task);
+    const track = enabled && !externalUrl && supportWorkspaceAccess(user).canRecordTime && task.canStart === true && task.application?.id
+      ? '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-staff-track-time="' +
+        escapeHtml(task.erpTaskId || task.id) + '" aria-label="Track time for ' + escapeHtml(task.erpTaskId || task.id) + '">' +
+        icon("clock") + ' Track time</button></div>' : "";
     return '<tr><td><button class="sp-task-link" type="button" data-staff-open-task="' + escapeHtml(task.erpTaskId || task.id) +
       '"' + (enabled ? "" : ' disabled title="' + escapeHtml(reason) + '"') + '><strong>' +
       escapeHtml(task.title || task.erpTaskId || task.id) + '</strong><small>' + escapeHtml(task.erpTaskId || task.id) +
-      '</small></button>' + (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + '</small>' : "") +
+      '</small></button>' + (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + '</small>' : "") + track +
       '</td><td>' + escapeHtml(task.company || "—") + '</td><td>' + escapeHtml(task.projectName || task.projectId || "Unavailable") +
       '</td><td>' + escapeHtml(task.application?.name || "Unclassified") + '</td><td>' +
       escapeHtml(task.source || task.origin || "Unavailable") + '</td><td>' + statusPill(task.status || "Unavailable") +

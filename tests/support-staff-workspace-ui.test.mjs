@@ -29,6 +29,13 @@ test("fresh partial task catalogs keep verified rows usable while affected rows 
   assert.match(html, /data-staff-open-task="FIXTURE-2" disabled/);
   assert.match(supportMyTasksNotice({ catalog }), /1 assigned task reference/);
   assert.doesNotMatch(supportMyTasksNotice({ catalog }), /deleted/i);
+  const internalIdentity = { ...identity, externalTimeTracking: null };
+  const timedCatalog = { ...catalog, tasks: catalog.tasks.map(task => ({ ...task, canStart: true, application: { id: "APP-1" } })) };
+  const internalHtml = renderSupportMyTasks({ ...internalIdentity, catalog: timedCatalog }, internalIdentity);
+  assert.match(internalHtml, /data-staff-track-time="FIXTURE-1"/);
+  assert.doesNotMatch(internalHtml, /data-staff-track-time="FIXTURE-2"/);
+  assert.doesNotMatch(renderSupportMyTasks({ ...identity, catalog: timedCatalog }, identity), /data-staff-track-time/);
+  assert.doesNotMatch(renderSupportMyTasks({ ...internalIdentity, catalog: { ...timedCatalog, freshness: "stale" } }, internalIdentity), /data-staff-track-time/);
   for (const change of [{ freshness: "stale" }, { readOnly: true }, { status: "incomplete" }, { complete: true }]) {
     assert.equal(supportTaskCatalogActionable({ ...catalog, ...change }), false);
   }

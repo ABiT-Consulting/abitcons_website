@@ -658,3 +658,47 @@ test("fresh partial catalogs allow eligible Staff/Admin single timers but deny a
   await f.controller.loadTime(); const before = f.calls.length;
   assert.equal(await f.controller.startTime(startInput()), null); assert.equal(f.calls.length, before);
 });
+
+
+test("Track time re-reads the exact eligible row and prefills only; Start remains one explicit POST", async () => {
+  const f = await timeReady();
+  const before = f.calls.length;
+  const selected = await f.controller.selectTimeTask(TASK);
+  assert.equal(selected.id, TASK);
+  assert.equal(f.calls.length, before + 1);
+  assert.equal(f.calls.at(-1).path, "/api/support/time");
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
+  assert.equal(f.controller.getState().selectedTimeTaskId, TASK);
+  assert.match(renderSupportTime(f.controller.getState()), new RegExp('<option value="' + TASK + '" selected>'));
+  await f.controller.startTime(startInput());
+  const posts = f.calls.filter(call => call.method === "POST");
+  assert.equal(posts.length, 1); assert.equal(posts[0].payload.taskId, TASK);
+  const revoked = await timeReady();
+  revoked.state.time.catalog.tasks[0].canStart = false;
+  assert.equal(await revoked.controller.selectTimeTask(TASK), null);
+  assert.equal(revoked.controller.getState().selectedTimeTaskId, "");
+  assert.equal(revoked.calls.some(call => call.method === "POST"), false);
+  const pending = await timeReady({ handle: (path, args) => {
+    if (path === "/api/support/time" && args.method === "POST") throw Object.assign(new Error("Uncertain Start"), { status: 503 });
+  } });
+  await pending.controller.startTime(startInput());
+  const requestId = pending.controller.getState().startCommand.requestId, attempts = pending.calls.length;
+  assert.equal(await pending.controller.selectTimeTask("TASK-OTHER"), null);
+  assert.equal(pending.calls.length, attempts);
+  assert.equal(pending.controller.getState().startCommand.requestId, requestId);
+  assert.match(renderSupportTime(pending.controller.getState()), /name="description" value="Authorized work"/);
+});
+
+test("a pending task-to-timer selection cannot cross an account or session change", async () => {
+  const response = deferred();
+  let pause = false;
+  const f = await timeReady({ handle: (path, args) => pause && path === "/api/support/time" && !args.method ? response.promise : undefined });
+  pause = true;
+  const selecting = f.controller.selectTimeTask(TASK);
+  f.controller.setIdentity({ ...staff, erpUser: "other@example.test" }, "other-session");
+  response.resolve(time());
+  assert.equal(await selecting, null);
+  assert.equal(f.controller.getState().selectedTimeTaskId, "");
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
+});

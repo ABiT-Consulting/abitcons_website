@@ -10,7 +10,7 @@ export function supportDevPulseTransitionResponse(request, {
   if (!enabled || publicOrigin !== TARGET_ORIGIN) return null;
   const host = String(request.headers?.host || "").toLowerCase();
   const forwardedHost = String(request.headers?.["x-forwarded-host"] || "").toLowerCase();
-  if ((forwardedHost || host) !== LEGACY_HOST) return null;
+  if (host !== LEGACY_HOST && forwardedHost !== LEGACY_HOST) return null;
   const base = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
@@ -21,7 +21,8 @@ export function supportDevPulseTransitionResponse(request, {
     status, headers: { ...base, "Content-Type": "application/json; charset=utf-8" },
     body: request.method === "HEAD" ? "" : JSON.stringify(value),
   });
-  if (!loopback(request.socket?.remoteAddress) ||
+  if (forwardedHost && forwardedHost !== LEGACY_HOST ||
+      !loopback(request.socket?.remoteAddress) ||
       String(request.headers?.["x-forwarded-proto"] || "").toLowerCase() !== "https" ||
       request.headers?.origin && request.headers.origin !== "https://" + LEGACY_HOST) {
     return json(403, { error: "This retired origin requires its existing HTTPS route.",

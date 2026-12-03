@@ -47,3 +47,14 @@ test("migration handler cannot broaden the Support origin or non-handoff modes",
     { headers: { host: "devpulse.abit.ai", "x-forwarded-proto": "https", origin: "https://foreign.test" } },
   ]) assert.equal(supportDevPulseTransitionResponse(request(altered), mode).status, 403);
 });
+
+
+test("a legacy actual Host cannot bypass retirement using a conflicting forwarded Host", () => {
+  const response = supportDevPulseTransitionResponse({ method: "POST", url: "/api/support/time/start",
+    headers: { host: "devpulse.abit.ai", "x-forwarded-host": "support.abit.ai", "x-forwarded-proto": "https",
+      origin: "https://support.abit.ai" }, socket: { remoteAddress: "127.0.0.1" } },
+    { enabled: true, publicOrigin: "https://support.abit.ai" });
+  assert.equal(response.status, 403);
+  assert.equal(JSON.parse(response.body).code, "DEVPULSE_TRANSITION_ORIGIN_DENIED");
+  assert.equal(response.headers.Location, undefined);
+});

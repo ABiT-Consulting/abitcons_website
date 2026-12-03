@@ -20,7 +20,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   onVerified = () => {}, randomId = () => globalThis.crypto.randomUUID() }) {
   let identity = null, token = "", generation = 0;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
+    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
   const emit = () => onChange(copy(state));
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
@@ -51,7 +51,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!same) {
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
       state.externalTimeTracking = valid && supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       emit();
     } else {
@@ -195,7 +195,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       throw error;
     }
   });
-  const loadTime = () => operation(false, async stamp => {
+  const readTime = async stamp => {
     const result = await request("/api/support/time");
     if (!current(stamp)) return;
     if (result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
@@ -215,8 +215,38 @@ export function createSupportOperationsController({ request, onChange = () => {}
         active: retain(result.multi?.active, state.time.multi.active),
         history: retain(result.multi?.history, state.time.multi.history) };
     }
-    state.time = result; emit(); return result;
-  });
+    state.time = result;
+    if (state.selectedTimeTaskId && (!supportTaskCatalogActionable(result.catalog) ||
+        !result.catalog.tasks.some(row => row.id === state.selectedTimeTaskId && row.canStart === true && row.available !== false))) {
+      state.selectedTimeTaskId = "";
+      state.notice = "The previously selected task is no longer eligible for a new timer. Choose a currently assigned task.";
+    }
+    emit(); return result;
+  };
+  const loadTime = () => operation(false, readTime);
+  const selectTimeTask = requestedId => {
+    if (state.busy) {
+      state.notice = "A time request is still being verified. Your selected task has not changed; wait for that result before choosing another task.";
+      emit(); return Promise.resolve(null);
+    }
+    return operation(false, async stamp => {
+      if (!access().canRecordTime) fail("Your current account cannot record time.");
+      const taskId = String(requestedId || "").trim();
+      if (!taskId) fail("Choose an assigned task to track time.");
+      if (state.startCommand && state.startCommand.input.taskId !== taskId) {
+        fail("Reconcile the existing timer Start before selecting another task.");
+      }
+      const time = await readTime(stamp);
+      if (!current(stamp)) return;
+      if (time.available !== true || !supportTaskCatalogActionable(time.catalog)) fail("Refresh the timer and assigned-task list before selecting work.");
+      const row = time.catalog.tasks.find(item => (item.id === taskId || item.erpTaskId === taskId) &&
+        item.canStart === true && item.available !== false && item.application?.id);
+      if (!row) fail("This task is no longer eligible for time tracking in your current assignment list.");
+      state.selectedTimeTaskId = row.id;
+      state.notice = "Selected task: " + (row.title || row.id) + " (" + row.id + "). Enter the activity and work description, then select Start.";
+      emit(); return copy(row);
+    });
+  };
   const startTime = values => operation(false, async stamp => {
     if (state.time?.available !== true || !supportTaskCatalogActionable(state.time?.catalog)) {
       fail("The authoritative timer and a fresh assigned-task list are required.");
@@ -458,7 +488,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     return submitMulti(pending.kind, pending.input);
   };
   return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, assign, reconcileAssignment,
-    loadTime, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
+    loadTime, selectTimeTask, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
 const renderAssignmentRecovery = (pending, busy) => {
@@ -514,10 +544,10 @@ function renderSupportTimeContent(state) {
     renderSupportStaffError(state.error)+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
     (time?.available===false?'<p role="status">Time tracking is not available in this workspace.</p>':'')+
     '<form data-time-start><label>Assigned task<select name="taskId" required'+(canStart ? busy:' disabled')+'><option value="">Choose task</option>'+
-    tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
+    tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'"'+(row.id === (state.startCommand?.input.taskId || state.selectedTimeTaskId) ? ' selected' : '')+'>'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
     '<label>Activity<select name="activity" required'+(canStart?busy:' disabled')+'>'+
-    (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'">'+esc(row.name)+'</option>').join('')+'</select></label>'+
-    '<label>Description<input name="description" required maxlength="1000"'+(canStart?busy:' disabled')+'></label>'+
+    (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name === state.startCommand?.input.activity ? ' selected' : '')+'>'+esc(row.name)+'</option>').join('')+'</select></label>'+
+    '<label>Description<input name="description" value="'+esc(state.startCommand?.input.description || '')+'" required maxlength="1000"'+(canStart?busy:' disabled')+'></label>'+
     '<button class="sp-plain-btn" type="submit"'+(canStart?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
     rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+

@@ -1958,6 +1958,23 @@ if (supportPortal) {
   staffView.addEventListener("submit", event => { if (event.target.closest("[data-staff-task-filters]")) event.preventDefault(); });
   staffView.addEventListener("click", (event) => {
     if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
+    const track = event.target.closest("[data-staff-track-time]");
+    if (track) {
+      const catalog = supportMyTaskCatalog(personalTaskOverview);
+      const row = catalog.tasks.find(item => (item.erpTaskId || item.id) === track.dataset.staffTrackTime);
+      if (track.disabled || !verifiedSupportAccess.canRecordTime || !supportTaskCatalogActionable(catalog) ||
+          !row || row.available === false || row.canStart !== true || !row.application?.id || !syncOperationsIdentity()) return;
+      // Selection performs one fresh read; the Start form remains the only mutation.
+      const selection = operationsController.selectTimeTask(track.dataset.staffTrackTime);
+      activateSupportTab("time");
+      selection.then(selected => {
+        if (selected && freshOperations() && activeSupportTabName === "time" &&
+            operationsController.getState().selectedTimeTaskId === selected.id) {
+          operationViews.time.querySelector('[data-time-start] [name="description"]')?.focus();
+        }
+      });
+      return;
+    }
     const task = event.target.closest("[data-staff-open-task]");
     if (task) {
       const catalog = supportMyTaskCatalog(personalTaskOverview);
