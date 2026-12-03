@@ -2,7 +2,108 @@
 
 Date: 3 December 2026, Asia/Dubai
 
-The owner has authorized the live release in the current conversation. This checkpoint records the verified target and corrections; it does not assert that a deployment or native acceptance has occurred.
+## Live technical release — verified 3 December, 16:23 Dubai
+
+**The owner-authorized limited release is live at https://support.abit.ai. Independent public verification at 16:23:36 Dubai (12:23:36 UTC) matched build 10868, source `01a87bd5947b0baff37a9ac747d88be197ee4c97` and release `support-prod-20261203-01a87bd5`. Full DevPulse consolidation and original T01–T28 acceptance remain open.**
+
+The public verification passed eight checks: exact backend identity, both new published assets, fresh HTML with `Cache-Control: no-store`, both retained cached Client assets, signed-out API rejection (401), and existing DevPulse availability (200). A separate service readback at 16:25 Dubai verified both Linux services active/running, enabled and running as `mcpdev`.
+
+**Azure activation build 10877 remains Failed.** Its original receipt verified backend identity, the application seed and transport before its final public-verification failure. The later independent public proof establishes the live technical release; it does not rewrite that pipeline history or establish signed-in business acceptance. The read-only reconciliation completed at 16:28:44 Dubai and recorded `LIVE_VERIFIED_AFTER_FINAL_PUBLIC_PROBE_FAILURE`. The historical public-probe exception remains undetermined because its underlying HTTP/network error was not retained; a later identical Node fetch returned 200 with unchanged headers/proxy. That later result does not reconstruct the earlier failure.
+
+### Scope authorized for the first release
+
+| Area | First-release behavior | Boundary |
+| --- | --- | --- |
+| Roles and screens | Existing Client screen retained. Admin includes Assignee functions; ordinary Assignee receives no Admin rights. No Team Lead product role. | Preserve native permissions and existing human identities; no service/AI enrollment. Authenticated Client and ordinary Assignee acceptance remain pending. |
+| My Tasks and internal work | Personal assigned task list, Staff/Admin workspace, **Create Only**, internal/client isolation and initial assignment to an approved existing user. | No new Support Start/Stop or reassignment. |
+| Applications | Two neutral **General Work / OTHER** defaults, one per existing Company, mapped to its reviewed Projects. | Existing DevPulse application inventory/history is not claimed migrated. Existing task/time attribution remains unchanged. |
+| Initial assignment | Reviewed native assignment contract and native readback before confirmation. | `ASSIGN_REMOVE` is excluded; no bypass of an existing owner's running clock. |
+| Time tracking | Link to **https://devpulse.abit.ai/timelog**. | `EXTERNAL_DEVPULSE_EXISTING`; existing apps/services/clocks preserved. Support owns **zero time writers** and does not open the DevPulse ledger. |
+| Notifications | Preserve native ERP notification/governance behavior under `PRESERVE_NATIVE_DEFAULTS`. | New Support WhatsApp/email workers and reply-to-assign automation are **off**; no recipient test send is claimed. |
+| Platforms | Existing DevPulse application access continues. | New Windows/Android/macOS/PWA/native iPhone/iPad signing, distribution and physical-device acceptance remain pending. |
+
+Reviewed inventory: **10 Clients, 187 legacy Client Tasks, five human Admins, 192 active Company-mapped Projects, two Companies**. The sealed preparation requires fresh native comparison and exact reviewed visibility before activation. Scope differences require review; they never silently enlarge visibility or permissions.
+
+### Exact validation evidence
+
+Application validation bound to the live release:
+
+- Source `01a87bd5947b0baff37a9ac747d88be197ee4c97`.
+- [Azure build 10868](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10868), Test Run **1002529**, **933/933 passed**, zero failed/errors/skipped.
+- Artifact **6046**; content digest `608163a6a5e5900575f69f2599b1dfab7fd11d966bbedc775135a3ecd3c315ee`.
+- Manifest SHA-256 `283d5a2de4db21d9c722eb5dc242c86346d2b54807f6c4fae950b85e688714a9`.
+- Private `final-validation-10868.json` SHA-256 `a659329722192d47b5d524bafe4c578cb220f60d2348ed1a3d01d235b657e348`.
+- Native systemd parser results **100000/100001/100002** passed for the corrected generated unit and rejection of both formerly quoted scalar paths, including an ignored EnvironmentFile warning with exit zero.
+- Client compatibility results **100224/100225/100223** passed: original cached ticket/private-attachment payload, explicit invalid/null request-ID rejection, and supplied valid-ID replay respectively.
+
+[Actual isolated rehearsal 10864](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10864) completed install, application start, exact health, outside-network denial, clean stop, new-unit removal and state preservation. It exercised **build 10863 / `d09badd7` / artifact 6039**, with synthetic dependencies and zero native writes. Result SHA-256: `ab0434298e0dfb3b117bdfec991150bf2af82f2ff0a4af189d7070b2c8cf271d`.
+
+Final build 10868 reuses that evidence with an explicit exact-change review. **2,847 critical files in each artifact were rehashed; 2,846 are identical.** The sole difference is the reviewed `server/erp-support.js` crypto import and missing-request-ID compatibility branch. Installer, bootstrap, production runtime, dependencies, strict intake validation and application-seed module are unchanged. The actual new Azure run covers the changed boundary. The proof `support-rehearsal-10864-final-10868-delta-binding-20261203.json` has SHA-256 `f028f5c826f835df556ebe6426b39a0db34fac08ef393ecc4cd9631ce4f89504`. **A second rehearsal on source `01a87bd5` is not claimed.**
+
+Earlier rehearsal 10854 found the invalid quoted WorkingDirectory; `fd8ecf6b` corrected it. Rehearsal 10860 found the ignored quoted EnvironmentFile; `d09badd7` corrected it and added warning-sensitive native parser validation. Those incomplete attempts remain historical evidence, not successful rollback proofs. Sealed artifacts are never edited.
+
+### Preservation and release classification
+
+Client source/API parity, reviewed tenant visibility and both retained original hashed public assets support the owner's limited technical release. New HTML already uses `Cache-Control: no-store`; the original cached JavaScript and CSS remain available. The original JavaScript omits `requestId` on ticket creation. The final backend allocates one server UUID only when that field is absent, while supplied valid IDs and explicit invalid/null rejection retain the strict existing intake behavior. Original reply and private-attachment payload shapes are preserved. **A lost-response retry from an old tab cannot guarantee client-driven deduplication until the frontend is refreshed; equal submissions are not collapsed by content.** This compatibility evidence does not establish full W06 acceptance. **Authenticated Client dashboard, tickets, replies, attachments and account/project regression have not been observed.** No fabricated browser session, password reset or API-only reconstruction is presented as signed-in UI acceptance.
+
+Classification: **`OWNER_DIRECTED_LIMITED_TECHNICAL_RELEASE`**. Keep `authenticatedClientUiAccepted=false`, `fullT01T28Accepted=false`, native timer acceptance false and fully accepted work packages at zero until separate evidence closes them.
+
+The existing Cloudflare/Windows front door now uses the dedicated authenticated Support transport to Linux `127.0.0.1:18190`. DNS and the central ChatGPT relay are unchanged. The normal Node ERP connection is verified as `mimran@abitcons.com`; the earlier different Python-client 403 does not describe this application transport.
+
+### Actual cutover and recovery
+
+[Windows capture build 10876](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10876) quiesced only the old Support origin/supervisor and captured the final encrypted two-database snapshot. The old databases remained unchanged, both snapshot integrity checks were valid, and no native writes or DevPulse operations occurred in that capture. The dedicated Windows Support SSH transport was made automatic without restarting its processes or changing its keys/configuration.
+
+[Linux activation build 10877](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10877) installed the exact candidate, verified backend identity, seeded the two defaults through the existing registry API and verified transport. Its original final receipt is preserved as `RECONCILIATION_REQUIRED` / `productionVerified=false`. The independent public proof and subsequent service readback establish that the application and route are live. The original failed build is not relabeled successful.
+
+- Live configuration SHA-256: `2a05391ca1f19ce5b2ba7482cc01ee21f229d52e4539c1c9f7161623523eaad3`.
+- Application seed receipt SHA-256: `e303129a5571dfb00627f9edc2c165745cfd3bdf5e67cf3774883dceeeb984c1`.
+- `abit-support-backend.service` and `abit-support-transport.service`: active/running, enabled, `mcpdev`; service evidence was read without restarting them.
+
+**Rollback must not rewind databases, replay native task/time writes or automatically restart an old writer.** Reconcile local/native outcomes and Client privacy before restoring the prior route. DevPulse remains the existing time writer throughout; an earlier historical empty-clock observation is not authority to stop it.
+
+### Verified ERP register
+
+ERP readback at **16:24:14 Dubai** recorded the live release on W01 and W16 while keeping both **Working**. Their existing assignments, dates, descriptions and collaborators were preserved. Notes: W01 `ehq4irn1jc`; W16 `eicur29v71`.
+
+| ERP status | Count | Packages |
+| --- | ---: | --- |
+| Working | 7 | W01, W05, W07, W10, W11, W12, W16 |
+| Pending Review | 8 | W02, W03, W04, W08, W09, W13, W14, W15 |
+| Overdue | 1 | W06; original deadline retained |
+| Completed with full acceptance | **0** | None |
+| Total | **16** | W01–W16 |
+
+**This technical release newly completed zero full-scope work packages.** Installed features, source-test passes, public deployment and package-specific business acceptance are separate evidence states.
+
+### Final evidence references
+
+Operational evidence is retained privately in the existing Support logs and corresponding root-sealed evidence files. These records contain no credential values.
+
+| Record | SHA-256 | Meaning |
+| --- | --- | --- |
+| `public-release-verification-20261203.json` | `1299b1baeacf7a8dcb644e56d0b45b2b51c04979c8ee0ba452dba051d9bbfdfb` | Actual public identity, assets, signed-out protection and DevPulse availability passed |
+| `service-release-verification-20261203.json` | `d93e6449069d0b80fb162fd3e2cfad7798be8ce274690df78e9fc975b389a10d` | Both production services active/running/enabled |
+| `support-live-erp-readback-20261203.json` | `8e717b2f64c449efb11e3cf358417964f95bd0620421e7e5e31b423c0bb51f27` | W01/W16 progress notes, preservation and all 16 current statuses verified |
+| `production-activation-original-10877.json` | `67a35df9652d3551741cba7978ed05caa2cdf8f601a292f039936235282d1a48` | Preserved original activation failure; not altered to claim a successful pipeline |
+| `production-release-reconciliation-20261203.json` | `eda4d8b477026c22db44c094fb429945f1d275b7268f339da26759a76bea810d` | Later live verification linked to the unchanged failed-build history; no installer rerun, service restart or native business write |
+
+### Remaining full-scope acceptance
+
+- Authenticated Client and ordinary Assignee/Admin journeys, role/tenant/file/export isolation and unchanged Client UI.
+- Actual create → initial assignment → My Tasks readback and native task/comment/file recovery.
+- Reassignment with verified clock cutoff; integrated single/manual/shared/independent time, ERP Draft/nonbillable recording and authoritative history.
+- WhatsApp/email notifications and reply assignment using reviewed Hafilat references, recipients and sole-consumer ownership.
+- Native reports/export/voice, complete DevPulse application/history migration and all signed physical-device journeys.
+- Full T01–T28, final migration/rollback/observation, handover and package-specific ERP completion readback.
+
+**The public technical release and ERP progress notes are verified. Authenticated Client/native business journeys, device acceptance and full work-package completion remain unaccepted until their own evidence is recorded.**
+
+---
+
+## Historical investigation record
+
+The earlier sections below are retained as audit history. Their former target uncertainty, Python/Cloudflare-client blocker, test totals, writer-handoff plan and ERP status counts are superseded by the current limited-release scope above and are not current release acceptance.
 
 ## Current live target
 
