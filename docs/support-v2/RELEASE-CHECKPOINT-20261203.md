@@ -95,3 +95,41 @@ A fresh native metadata read established192 active, Company-mapped Projects in t
 Installed native time metadata is `America/Adak`, hours precision3, with a read-only User link and optional Employee link. The private metadata review records these facts without changing times, users, Companies, native schema or historical records. Actual workflow acceptance is still pending. Existing approved ERP/Client scope, effective hook evidence, exact state migration, current visibility delta, authenticated baseline, writer fencing and rollback evidence must be completed before activation; the preparation draft is deliberately non-executable.
 
 ERP W01 is Working after authoritative origin discovery. Progress note `4qmou23qm6` and status were read back. Build10828 results were recorded on W15 (`qhtgtnqnk5`) and W16 (`ql2bvdrcf3`), both Working, with status/note readback and assignment/date/description/collaborator preservation verified. No package has been marked Completed.
+
+
+## Installed ERP evidence and migration rehearsal
+
+Separate manual read-only Azure definition1019 observed the exact existing UBUNTU-CODEX agent242/group2430/pool109. Release8056 completed with116 installed callable definitions,43 source-file hashes,9 effective controllers and actual MariaDB schema; zero collector errors. Release8057 confirmed the current principal-policy booleans. The original observer definition950 remains unchanged.
+
+The installed versions are Frappe16.17.2, ERPNext16.16.0, HRMS16.8.0 and abit_ai_assistant0.2.0. Actual `erpnext-abit-backend-1` and `/home/frappe/frappe-bench/sites/erp.abit.ai` were verified. The inspection used a read-only database session; no business operation, source edit or service restart occurred. Routine framework cache reads/fills were explicitly recorded.
+
+Direct native ToDo add/cancel retains assignment history and Task._assign synchronization and avoids the legacy assign_to assignment-email wrapper. Actual governance audit/outbox behavior remains active and must be preserved. Client mentions and document-follow digests remain real native notification paths. The review supports a bounded fresh PROJ-0189/mimran self-assignment acceptance with controlled plain text and verified absence of exact Task followers; it does not establish blanket suppression for all192 Projects or Client content.
+
+Private evidence:
+
+- Complete report `support-native-hooks-report-release8056-20261203.json`, SHA256 `6a455dd86420c7b4407053090cdcf7ef967c0159d447a3756887cf38d645885b`.
+- Principal report `support-native-principal-policy-report-release8057-20261203.json`, SHA256 `f4c62ad6caadd2000722640e2f20f80067bc29d652d292c3f91789d2f5299407`.
+- Scoped review `support-native-assignment-notification-review-20261203.json`, SHA256 `9ab03b728c6bf3b1c44986a6982dd697df6ddd2e7cb8599e468155703853cb51`.
+
+The two current Windows Support databases were backed up through read-only SQLite online-backup connections, transferred with authenticated RSA-OAEP/AES-GCM encryption and verified on Linux. File bytes, integrity checks, schema and every table-count digest match. Temporary Windows copies/ciphertext and Linux ephemeral encryption keys were cleaned; private inactive snapshots remain0600. Original Windows process25428/start time and the running task were unchanged. A fresh quiesced snapshot is still required for cutover.
+
+The transferred three Support ERP values exactly match the existing approved Support coordinator configuration in a local constant-time comparison; no alternate credentials were introduced. A separate `Python-urllib/3.12` identity probe was denied by Cloudflare403/1010 `browser_signature_banned`, with owner_action_required. Further probes stopped. This is a specific blocked client request, not evidence of invalid credentials or a claim that every Linux integration is denied. No User-Agent, credential or egress substitution was used to bypass it.
+
+Migration receipt SHA256: `7afca434aec5e03d0f9c8cfbbe34db53e18f06580ef3aace13c8dbd3b1fb7fe6`.
+
+## Dedicated Azure execution route and final hold
+
+Dedicated Support pool125/queue2446/agent262 is registered and online using the official SHA-verified Microsoft5.282.0 agent under `mcpdev`. Service `abit-support-azure-agent.service` has NoNewPrivileges and restricted filesystem/device access. Only manual pipeline196 is authorized; broad pipeline permission is disabled. Agent registration used the existing verified SDK principal and native Azure-returned agent/OAuth metadata; no alternate user grant, binary patch or credential exposure occurred.
+
+Readiness build10830 pinned YAML revision73814f87 and separately pinned application13a1416b/build10828/artifact6008. It passed resource authorization but could not receive the organization's occupied sole private execution slot. After a bounded wait only this queued run was canceled; final result is completed/canceled, with no worker assigned and no script executed. Other jobs and capacity were preserved. Readiness therefore remains pending; online-agent status is not a deployment claim. No activation unit or Polkit release grant exists.
+
+The final public check returnedHTTP200 and `{"ok":true}` and still loaded the original `index-text-ceaacc0f65e4.js`. New backend service is not installed; new Linux forwarding remains disabled/inactive. No public cutover has occurred.
+
+Required remaining actions are consolidated:
+
+1. Authorized Client owner completes the normal CHT login in existing viewer connection2 so the existing authenticated Client baseline can be captured. No password/OTP belongs in chat. Viewer cleanup is3 December12:00 Asia/Dubai.
+2. Authorized Cloudflare owner reviews the specific ERP API1010 block; actual application's native ERP transport and create/assign/timer-write journey still require verification. Existing approved coordinator access is kept separate from the denied probe.
+3. Run the sole Support readiness/deployment lane when existing Azure private capacity is available; do not cancel unrelated jobs or buy capacity.
+4. Finalize the reviewed production assignment/Client scope, exact private configuration, current visibility delta, fresh state snapshot, actual DevPulse writer fence/lease, rollback and controlled public switch. None of these are inferred from915 source tests or from prepared infrastructure.
+
+Final ERP readback:2 Blocked (W01,W16),8 Pending Review,5 Working,1 Overdue,0 Completed. W06's old deadline remains preserved. New notes were read back on W01 `e3clb1jd66`, W07 `e3mmlcfsrb`, W14 `e413f0dda9`, W15 `e4hjs223r8` and W16 `e59lkntg8i`, with assignments, descriptions, dates and collaborators preserved. No full native acceptance, recipient test message or production release is claimed.
