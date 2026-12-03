@@ -14,6 +14,7 @@ parameters:
       - activateProduction
       - upgradeProduction
       - internalTimeUpgrade
+      - menuDownloadsUpgrade
 
 name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -48,15 +49,16 @@ jobs:
             // Production binds the separately validated cached-Client compatibility correction.
             const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const internalTime = process.env.SUPPORT_RELEASE_OPERATION === 'internalTimeUpgrade';
-            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime;
+            const menuDownloads = process.env.SUPPORT_RELEASE_OPERATION === 'menuDownloadsUpgrade';
+            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime || menuDownloads;
             let upgradePlan;
             if (upgrade) {
-              const path = internalTime ? '/opt/abit-support/control/internal-time-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
+              const path = menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : internalTime ? '/opt/abit-support/control/internal-time-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
               const st = fs.lstatSync(path);
               assert.ok(st.isFile() && !st.isSymbolicLink() && st.nlink === 1 && st.size <= 65536);
               assert.equal(fs.realpathSync(path), path); assert.equal(st.uid, 0); assert.equal(st.mode & 0o022, 0);
               upgradePlan = JSON.parse(fs.readFileSync(path, 'utf8'));
-              assert.equal(upgradePlan.purpose, internalTime ? 'SUPPORT_INTERNAL_TIME_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
+              assert.equal(upgradePlan.purpose, menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : internalTime ? 'SUPPORT_INTERNAL_TIME_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
               assert.equal(upgradePlan.approved, true);
               assert.match(upgradePlan.sourceRevision, /^[a-f0-9]{40}$/);
               assert.ok(Number.isInteger(upgradePlan.buildId) && Number.isInteger(upgradePlan.artifactId));
@@ -260,7 +262,7 @@ jobs:
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 
-      - ${{ if eq(parameters.operation, 'upgradeProduction') }}:
+      - ${{ if or(eq(parameters.operation, 'upgradeProduction'), eq(parameters.operation, 'menuDownloadsUpgrade')) }}:
         - task: Bash@3
           displayName: Upgrade the existing Support release while preserving live state
           inputs:
@@ -274,7 +276,8 @@ jobs:
               import { createHash } from 'node:crypto';
               import { execFileSync } from 'node:child_process';
               const unit = 'abit-support-release-production.service';
-              const planPath = '/opt/abit-support/control/upgrade-plan.json';
+              const menuDownloads = '${{ parameters.operation }}' === 'menuDownloadsUpgrade';
+              const planPath = menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
               const hash = bytes => createHash('sha256').update(bytes).digest('hex');
               function sealed(path, directory = false) {
                 const st = fs.lstatSync(path);
@@ -285,10 +288,10 @@ jobs:
               }
               sealed(planPath);
               const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
-              assert.equal(plan.purpose, 'SUPPORT_PRODUCTION_UPGRADE'); assert.equal(plan.approved, true);
+              assert.equal(plan.purpose, menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE'); assert.equal(plan.approved, true);
               assert.match(plan.sourceRevision, /^[a-f0-9]{40}$/);
               assert.equal(plan.controllerDropInPath, '/etc/systemd/system/' + unit + '.d/20-upgrade.conf');
-              assert.equal(plan.upgradeHelperPath, '/opt/abit-support/control/support-upgrade-production-20261203.mjs');
+              assert.equal(plan.upgradeHelperPath, menuDownloads ? '/opt/abit-support/control/support-upgrade-menu-downloads-20261203.mjs' : '/opt/abit-support/control/support-upgrade-production-20261203.mjs');
               for (const [path, expected] of [
                 ['/etc/systemd/system/' + unit, plan.controllerUnitSha256],
                 [plan.controllerDropInPath, plan.controllerDropInSha256]
@@ -306,13 +309,18 @@ jobs:
                 }));
               assert.equal(properties.ActiveState, 'active'); assert.equal(properties.SubState, 'exited');
               assert.equal(properties.Result, 'success'); assert.equal(properties.ExecMainStatus, '0');
-              const receiptPath = '/run/abit-support-release/upgrade-result.json';
+              const receiptPath = menuDownloads ? '/run/abit-support-release/menu-downloads-upgrade-result.json' : '/run/abit-support-release/upgrade-result.json';
               sealed('/run/abit-support-release', true); sealed(receiptPath);
               const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-              assert.equal(receipt.evidenceKind, 'SUPPORT_PRODUCTION_UPGRADE');
+              assert.equal(receipt.evidenceKind, menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
               for (const key of ['sourceRevision','buildId','artifactId','artifactDigest','releaseId']) assert.equal(receipt[key], plan[key]);
               for (const key of ['backendIdentityVerified','persistentStateIdentityVerified','transportVerified','publicOriginVerified','productionVerified']) assert.equal(receipt[key], true);
-              for (const key of ['stateReimported','applicationsReseeded','capabilitiesExpanded','ownsTimerWriter']) assert.equal(receipt[key], false);
+              for (const key of ['stateReimported','applicationsReseeded','capabilitiesExpanded']) assert.equal(receipt[key], false);
+              assert.equal(receipt.ownsTimerWriter, menuDownloads);
+              if (menuDownloads) {
+                assert.equal(receipt.timerMode, 'PRODUCTION_HANDOFF');
+                for (const key of ['sameLedgerVerified','ownerIdentityPreserved','zeroWorkGatePassed','noUserTimerPaused','retirementVerified','packageAssetsVerified']) assert.equal(receipt[key], true);
+              }
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 

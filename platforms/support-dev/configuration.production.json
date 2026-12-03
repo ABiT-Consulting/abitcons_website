@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "environment": "PRODUCTION",
+  "reviewed": true,
+  "applicationId": "ai.abit.supportportal",
+  "origin": "https://support.abit.ai",
+  "startPath": "/#support-portal",
+  "externalOrigins": [],
+  "reviewId": "support-internal-app-distribution-20261203",
+  "reviewedBy": "ABIT technical release review",
+  "expiresAt": "2027-12-03T09:00:00.000Z"
+}

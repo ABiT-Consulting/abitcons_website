@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "channel": "INTERNAL",
+  "reviewed": true,
+  "applicationId": "ai.abit.supportportal",
+  "origin": "https://support.abit.ai",
+  "reviewId": "support-internal-app-distribution-20261203",
+  "reviewedBy": "ABIT technical release review",
+  "expiresAt": "2027-12-03T09:00:00.000Z",
+  "version": "1.0.0",
+  "androidVersionCode": 1,
+  "windowsSigning": "unsigned-internal",
+  "macosSigning": "unsigned-internal",
+  "macosNotarized": false,
+  "androidSigning": "stable-support-key",
+  "iosDistribution": "PWA"
+}

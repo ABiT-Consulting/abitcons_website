@@ -27,8 +27,6 @@ jobs:
         displayName: Require manual isolated DEV build and disabled destination
       - pwsh: |
           $ErrorActionPreference = "Stop"
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:win -- --config.win.signAndEditExecutable=false
@@ -70,7 +68,6 @@ jobs:
         displayName: Require manual isolated DEV build and disabled destination
       - bash: |
           set -eu
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci --no-audit --no-fund
           npm run build:mac
           destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-macos-dev"

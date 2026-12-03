@@ -31,8 +31,8 @@ android {
         applicationId supportProfile.applicationId
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode supportProduction && supportProfile.versionCode ? supportProfile.versionCode : 1
+        versionName supportProduction && supportProfile.version ? supportProfile.version : '0.1.0'
         manifestPlaceholders = [supportAppLabel: supportProduction ? 'ABiT Support' : 'ABiT Support DEV']
         buildConfigField 'String', 'SUPPORT_ENVIRONMENT', JsonOutput.toJson(supportProfile.environment)
         buildConfigField 'String', 'SUPPORT_ORIGIN', JsonOutput.toJson(supportProfile.origin ?: '')

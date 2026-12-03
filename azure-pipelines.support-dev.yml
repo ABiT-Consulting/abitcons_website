@@ -9,6 +9,9 @@ parameters:
   - name: packagePlatforms
     type: boolean
     default: false
+  - name: packageInternalDistribution
+    type: boolean
+    default: false
   - name: validationScope
     type: string
     default: full
@@ -86,6 +89,11 @@ jobs:
           if [ "$(Build.SourceBranch)" != "refs/heads/dev/support-v2-w01-20261201" ]; then
             echo "Unexpected source branch for this isolated validation."
             exit 1
+          fi
+          if [ "${{ parameters.packageInternalDistribution }}" = "True" ] || [ "${{ parameters.packageInternalDistribution }}" = "true" ]; then
+            test "${{ parameters.validationScope }}" = "full"
+            test "${{ parameters.packagePlatforms }}" != "True"
+            test "${{ parameters.packagePlatforms }}" != "true"
           fi
           mkdir -p "$(Build.ArtifactStagingDirectory)/support-dev-evidence"
           mkdir -p "$(Agent.TempDirectory)/support-dev-fixtures"
@@ -348,6 +356,24 @@ jobs:
           artifact: support-dev-candidate
         displayName: Publish immutable DEV candidate and checksum manifest
 
+      - ${{ if eq(parameters.packageInternalDistribution, true) }}:
+        - bash: |
+            set -eu
+            node platforms/support-dev/scripts/internal-distribution.mjs pwa
+            node platforms/support-dev/scripts/prepare-config.mjs --config platforms/support-dev/configuration.production.json --platform pwa --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal --distribution-review platforms/support-dev/internal-distribution.json
+            node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
+            destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pwa-internal"
+            node platforms/support-dev/scripts/package-pwa.mjs "$destination" --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal
+            node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/pwa/configuration.json --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal
+          displayName: Build separately reviewed production PWA for Support including iPhone and iPad
+          env:
+            SUPPORT_INTERNAL_DISTRIBUTION: 'true'
+        - task: PublishPipelineArtifact@1
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-internal
+            artifact: support-pwa-internal
+          displayName: Publish exact production PWA without changing the sealed backend candidate
+
       - bash: |
           set -eu
           node --input-type=module -e '
@@ -377,3 +403,6 @@ jobs:
 
   - ${{ if eq(parameters.packagePlatforms, true) }}:
     - template: azure-pipelines.support-platforms.jobs.yml
+
+  - ${{ if eq(parameters.packageInternalDistribution, true) }}:
+    - template: azure-pipelines.support-internal-platforms.jobs.yml

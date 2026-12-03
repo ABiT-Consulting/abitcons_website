@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "applicationId": "ai.abit.supportportal",
+  "alias": "abit-support-release",
+  "signerSha256": "8d1ca1fba722035eb172d59e8c9643184357a83ee58b4634b3532d4536a849cb",
+  "storeType": "PKCS12",
+  "keyAlgorithm": "RSA",
+  "keySize": 3072,
+  "stableIdentity": true,
+  "newSupportIdentity": true,
+  "approvedSecretTransfer": true,
+  "privateMaterialPublished": false,
+  "secureFileName": "abit-support-android-release.p12",
+  "variableGroupName": "ABiT-Support-Android-Release",
+  "authorizedDefinitionId": 194,
+  "createdAt": "2026-12-03T17:32:09.385100+00:00"
+}
