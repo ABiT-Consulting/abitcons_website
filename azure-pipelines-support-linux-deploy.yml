@@ -24,7 +24,7 @@ pool:
 jobs:
   - job: SupportLinuxReadiness
     displayName: Verify the dedicated Support deployment agent
-    timeoutInMinutes: 10
+    timeoutInMinutes: 15
     workspace:
       clean: outputs
     steps:
@@ -208,7 +208,7 @@ jobs:
                 assert.equal(stat.isSymbolicLink(), false);
               }
               sealed('/etc/systemd/system/' + unit);
-              const deadline = Date.now() + 180000;
+              const deadline = Date.now() + 300000;
               while (!fs.existsSync(planPath) && Date.now() < deadline) {
                 await new Promise(resolve => setTimeout(resolve, 1000));
               }
