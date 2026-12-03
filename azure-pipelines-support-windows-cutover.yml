@@ -83,13 +83,13 @@ jobs:
                 throw 'Reconciliation differs from the exact reviewed bytes.'
               }
               $record = Get-Content -LiteralPath $review -Raw | ConvertFrom-Json
-              if ($record.sourceRevision -cne 'fd8ecf6bfe937d5017b878d75bf046fa660ae747') {
+              if ($record.sourceRevision -cne 'd09badd7b34f38698f95926e0748336ffa2535d7') {
                 throw 'Reconciliation source differs.'
               }
-              if ($record.releaseId -cne 'support-prod-20261203-fd8ecf6b') { throw 'Reconciliation release differs.' }
+              if ($record.releaseId -cne 'support-prod-20261203-d09badd7') { throw 'Reconciliation release differs.' }
               Seal-PrivateFile $review
               $global:LASTEXITCODE = 0
-              & $restore -ReconciliationFile $review -ExpectedReconciliationSha256 $expectedReviewHash -ExpectedReleaseId 'support-prod-20261203-fd8ecf6b' -Restore
+              & $restore -ReconciliationFile $review -ExpectedReconciliationSha256 $expectedReviewHash -ExpectedReleaseId 'support-prod-20261203-d09badd7' -Restore
               $callSucceeded = $?
               if (-not $callSucceeded -or $LASTEXITCODE -ne 0) { throw 'Reviewed origin restoration failed.' }
               exit 0
@@ -100,9 +100,9 @@ jobs:
             }
             $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
             $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
-            $expected = '4b9175b8935f2475962072c7a43725c1fca4251303da2ea4b7de0bcb5c08c9a6'
-            $prior = '8dc0423f1b51835af496d10c6cb990dd109b686709d52f0e8019929b6f00f9a3'
-            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-fd8ecf6b-20261203.ps1'
+            $expected = 'd7a12f61ab1f03726d24dd0ba87fbd171a60e2796ea03418634053dbd201eaeb'
+            $prior = '4b9175b8935f2475962072c7a43725c1fca4251303da2ea4b7de0bcb5c08c9a6'
+            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-d09badd7-20261203.ps1'
             Assert-RegularCanonicalFile $source
             $parent = Get-Item -LiteralPath (Split-Path -Parent $target)
             if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
