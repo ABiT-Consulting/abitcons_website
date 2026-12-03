@@ -346,3 +346,63 @@ Private receipts retained in the existing operational evidence locations:
 | `support-internal-time-public-frontend-10889.json` | `e1d0f7f3a1aad2d82cbdbcc85ae4401f02810faa946f90382a6608631fcd809e` |
 | `support-original-history-poststart-7b565bd9.json` | `6ee6a3ee018589986d3f464bc5e29fb347456a879e6f687b79282bb9ed1181b6` |
 | `support-internal-time-erp-notes-readback-7b565bd9-20261203.json` | `72623ff3566b79ea6408e79f7b0492872566a7b555f163a2cc69d8c1aee69aac` |
+
+
+---
+
+## DevPulse menu and App Downloads — live release and Azure verification passed
+
+**The new public release is independently verified, and its separate Azure verification-only run passed.** [Azure deployment10900](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10900) ran at **19:03 UTC / 23:03 Dubai on 3 December 2026**, using deployment YAML `918dfe4c90dd094052d80aaabfc83542e294bf04`, and activated `support-prod-20261203-9bf407aa`. The run then failed at `VERIFYING_PUBLIC_MENU_AND_APPS` with `PUBLIC_PWA_ASSET_DIFFERS`. Build10900 and its original failed receipt remain unchanged; this appendix does not mark that run successful.
+
+### Scope in the activated candidate
+
+One expandable **DevPulse** parent groups the nine new Admin entries: My Tasks, New Internal Task, My Time, Time Reports, Assistant, App Downloads, Approve and Assign, Applications and Messaging. Ordinary Assignees receive only their six permitted children. The original Support navigation remains in its existing order, with existing role visibility and company/project links preserved. Client navigation and renderer are unchanged. Native keyboard expansion/collapse, closed-child Tab exclusion and visible focus are covered by the current capture evidence.
+
+**App Downloads** uses the same Support account and fixed `https://support.abit.ai` destination. Staff-authenticated download responses are checked against reviewed size, headers and SHA-256 before saving; credentials are not placed in download URLs.
+
+| Platform | Azure10897 artifact | Published package |
+| --- | --- | --- |
+| Windows x64 | 6097 | EXE; no verified publisher; internal distribution |
+| Android | 6098 | Release APK; stable new Support signing identity; signature and non-debuggable package verified |
+| macOS Apple silicon and Intel | 6100 | Two ZIP applications; valid ad-hoc signatures, no verified publisher; not notarized |
+| PWA / iPhone / iPad | 6095 | Reviewed Support web app; Safari Add to Home Screen. No native iOS IPA is published. |
+
+### Exact validation and immutable publication
+
+- Application source `9bf407aa7d2ebb33e1d583a6d289cd665ae56954`; [Azure candidate10897](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10897), candidate artifact **6094**, Test Run **1002570**, **1000/1000 passed**.
+- Candidate content digest: `4067652a78c4310a61b658f1a26c8047e86596d218699ba683664242a41895e6`.
+- Visual artifact **6096**: all **28 current PNGs** and capture gates verified. Every PNG is byte-identical to the approved10895 set, so its visual review is reused exactly; no additional manual redraw inspection is claimed.
+- Immutable publication contains **four binaries and eight PWA files**, all bound to the same source/build. Publication and subsequent activation are recorded as separate actions.
+
+### Activation and manifest-verifier correction
+
+The original10900 receipt records successful local/public health for source `9bf407aa…`, build10897 and `PRODUCTION_HANDOFF`, with the new backend owning the timer writer. The zero-work and shutdown checks passed; **no user timer was paused**. The same ledger, owner and Portal state identities and recorded business-row fingerprints were preserved. Backend identity, transports, old DevPulse retirement and package-file verification passed. No data reimport, application reseed, capability expansion or automatic database restore occurred.
+
+The failed gate compared the served manifest against its pretty-printed artifact bytes. `server/support-platforms.js` intentionally serves compact JSON plus LF. Read-only diagnosis verified equality of every parsed manifest field **and exact equality to `JSON.stringify(parsedPackagedManifest) + LF`**; the other five public PWA assets matched their immutable bytes. This is a verifier serialization correction, without an application or manifest-content change.
+
+| Manifest representation | Bytes | SHA-256 |
+| --- | --- | --- |
+| Reviewed packaged JSON | 457 | `edfe89dffd1f5d53dc190bc466644cb0f0af390dd4872ffb88a6039ea45ba6a2` |
+| Expected and observed compact response | 349 | `6df0b5fa1e7c5dfe6394bb561939fe498845d7add8385905bb1a1ebfbc26bb45` |
+
+Independent public readback at **19:21:47 UTC / 23:21:47 Dubai on 3 December 2026** passed: live health reported source `9bf407aa7d2ebb33e1d583a6d289cd665ae56954`, build10897 and timer-writer ownership; the served HTML referenced `index-DDoEf42q.js` and `index-DSQwfQFx.css`, and both public assets matched their expected bytes and SHA-256. All four signed-out native download HEAD requests returned **401**, confirming authentication enforcement for those routes. This readback does not establish authenticated download use or physical-device acceptance.
+
+The separate **`verifyMenuDownloads`** operation, [Azure verification10902](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10902), **succeeded** using YAML commit `6c0fa57b7bc22cea03c469f322e117ae922b5cd6`. The official run readback records start **19:26:01.064 UTC** and finish **19:26:38.728 UTC / 23:26:38.728 Dubai on 3 December 2026**. Its sealed input pinned the original failed receipt and the published package receipt. Verification passed for exact public health, **eight public assets** including the compact manifest and frontend JS/CSS, required HTML asset references, and **four signed-out download HEAD responses of 401**. This run performed no activation, service changes or database operations; it records prior cutover proof separately from new public checks. The successful read-only reconciliation does not change build10900's failed status.
+
+| Private evidence / sealed input | SHA-256 |
+| --- | --- |
+| `final-validation-10897.json` | `03f1195d4e0e4c5c8c8e7dc4f2b639ed59c5bd08b43ce7da1b4acd79b409ea5b` |
+| `azure-hotfix-10897-staff-ui-visual-review.json` | `bc601a168ebf85cff364e1c9e14b24e72e4c017716c01219ccf7f97eea1491e4` |
+| `support-apps-publication-10897-9bf407aa.json` | `45d283ca317109afad65a0e71afad1f18df3fdc210855e63a14b35daf8aebc49` |
+| Original failed `production-menu-downloads-upgrade-9bf407aa.json` | `77990353c39980bd8082e2c33e30ac1da7bb58e592a202ed12a1cb6d4a6a0fa1` |
+| `menu-downloads-public-verification.json` | `cbfa55f23364a7e5849dce4b919afdacfb4b86696229fdebd3991a471c19d28f` |
+| `support-menu-downloads-public-readback-9bf407aa-20261203.json` | `4deecce347c4275c611edada5c6761b124d55e394239a9ec50f9caa59706d867` |
+| `support-menu-downloads-public-reconciliation-10902.json` | `2f7966453b070a0f0e0518a041b3ce8501c64e4685118710e513b3a6add9cd79` |
+
+The reconciliation receipt records `verifiedAtUtc: 2026-12-03T19:26:22.130Z`. Its content was reconstructed from the Azure verification step's timestamp-stripped JSON output; the source Azure log7 JSON SHA-256 is `d1ef4cf76fa8cfa66ff2603892ef210f096cea8dab9fa147fc75938f530476fd`. **Artifact6104** metadata and its successful Publish step were verified. This records step-output provenance, without claiming an artifact-payload download/readback.
+
+The original publication receipt remains sealed under `/opt/abit-support/evidence/`; its inspected package review is `9bc0c3d48de7ca2581e9a6ded4ef4fc603363d0a97b3b43de6951e6f349f6cbe`. The executed deployment plan SHA remains `c25949d4a0ae9de4af420e5d015d4ba3b757ebaf2f09ef21eea26de611cfbd4d`.
+
+### Remaining business acceptance
+
+Independent public readback and Azure10902 verification both passed. Package construction/signature checks and synthetic screenshots do not establish authenticated download use, physical-device installation, authenticated Client/Staff workflows or full W01–W16 / T01–T28 acceptance. Messaging automation and native iOS distribution remain separate outstanding scope. No package is marked fully Completed by this checkpoint.
