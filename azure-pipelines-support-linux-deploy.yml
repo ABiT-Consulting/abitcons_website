@@ -300,7 +300,7 @@ jobs:
               sealed(plan.upgradeHelperPath); assert.match(plan.upgradeHelperSha256, /^[a-f0-9]{64}$/);
               const planSha256 = hash(fs.readFileSync(planPath));
               execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
-                { encoding: 'utf8', timeout: 330000, stdio: ['ignore', 'pipe', 'pipe'] });
+                { encoding: 'utf8', timeout: menuDownloads ? 630000 : 330000, stdio: ['ignore', 'pipe', 'pipe'] });
               assert.equal(hash(fs.readFileSync(planPath)), planSha256, 'Sealed upgrade plan changed during execution');
               const properties = Object.fromEntries(execFileSync('/usr/bin/systemctl',
                 ['show', unit, '--property=ActiveState,SubState,Result,ExecMainStatus'],
