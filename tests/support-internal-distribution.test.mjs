@@ -19,7 +19,7 @@ test("internal unsigned desktops require a separate exact current Support review
   assert.equal(Object.hasOwn(metadata.build.mac,"identity"),false);
   await prepareProductionConfiguration({config,platform:"desktop",targetRoot:root,expectedOrigin:config.origin,applicationId:config.applicationId,distributionReview:review});
   metadata=JSON.parse(await readFile(join(root,"desktop/package.json")));
-  assert.equal(metadata.build.forceCodeSigning,false);assert.equal(metadata.build.mac.identity,null);
+  assert.equal(metadata.build.forceCodeSigning,false);assert.equal(metadata.build.mac.identity,"-");
   assert.equal(metadata.version,review.version);
   assert.equal(metadata.build.appId,"ai.abit.supportportal");
   assert.match(metadata.build.nsis.artifactName,/^ABiT-Support-/);assert.doesNotMatch(metadata.build.nsis.artifactName,/DEV/);

@@ -62,7 +62,7 @@ async function prepareConfiguration({ validated, platform, targetRoot = sourceRo
     if (production && !internal) {
       delete metadata.build.mac.identity; // Signing identity comes only from the approved build keychain/secret reference.
       metadata.build.mac.hardenedRuntime = true;
-    } else { metadata.build.mac.identity = null; delete metadata.build.mac.hardenedRuntime; }
+    } else { metadata.build.mac.identity = internal ? "-" : null; delete metadata.build.mac.hardenedRuntime; }
     metadata.build.publish = null;
     await write(join(root, "desktop", "package.json"), JSON.stringify(metadata, null, 2) + "\n");
     // Keep the recovered, committed native dependency tree. Preparation changes only package identity metadata.

@@ -140,7 +140,7 @@ const responseFor = (item, bytes = windows, headers = {}) => new Response(bytes,
 test("App Downloads shows verified installers while PWA is unavailable and has no bearerless download anchors", () => {
   const state = uiState(), html = renderSupportPlatformControls({ identity: staff, state });
   assert.match(html, /App Downloads/); assert.match(html, /data-platform-download="windows-x64"/);
-  assert.match(html, /data-platform-download="android"/); assert.match(html, /Unsigned · internal distribution/);
+  assert.match(html, /data-platform-download="android"/); assert.match(html, /No verified publisher · Internal distribution/);
   assert.match(html, /Signed APK/); assert.match(html, /iPhone &amp; iPad/); assert.match(html, /native iOS IPA is not published/);
   assert.doesNotMatch(html, /href="\/api\/support\/platforms\/downloads/);
   assert.doesNotMatch(html, /data-support-platform-action="install-pwa"/);

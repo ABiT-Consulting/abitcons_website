@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync, rmSync, mkdirSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -63,10 +63,18 @@ try {
     const file=join(directory,name), destination=join(temporary,name.replace(/[.]/g,"-"));mkdirSync(destination);
     let asarFile,signature;
     if(platform==="windows") {
-      const seven=require("7zip-bin").path7za;
-      execFileSync(seven,["x","-y","-bd",file,"-o"+destination],{stdio:"pipe",maxBuffer:4*1024*1024});
+      // The full hosted-image 7-Zip supplies NSIS support; reduced 7za can decode only the outer PE container.
+      const seven=join(process.env.ProgramFiles || "C:\\Program Files","7-Zip","7z.exe");
+      if(!existsSync(seven)||!lstatSync(seven).isFile()||lstatSync(seven).isSymbolicLink()||realpathSync(seven)!==seven)
+        throw new Error("The hosted Windows full 7-Zip executable is required.");
+      const formats=execFileSync(seven,["i"],{encoding:"utf8",maxBuffer:1024*1024});
+      if(!/\bNsis\b/i.test(formats))throw new Error("Full 7-Zip NSIS decoder is unavailable.");
+      execFileSync(seven,["x","-tNsis","-y","-bd",file,"-o"+destination],{stdio:"pipe",maxBuffer:4*1024*1024});
       let archives=walk(destination).filter(path=>/app-64[.]7z$/i.test(path));
-      if(archives.length!==1)throw new Error("NSIS x64 application archive missing.");
+      if(archives.length!==1){
+        console.error(JSON.stringify({nsisPayloadCount:archives.length,extractedBasenames:walk(destination).map(path=>basename(path)).slice(0,100)}));
+        throw new Error("NSIS x64 application archive missing.");
+      }
       const app=join(destination,"app");mkdirSync(app);
       execFileSync(seven,["x","-y","-bd",archives[0],"-o"+app,"resources/app.asar"],{stdio:"pipe",maxBuffer:4*1024*1024});
       const files=walk(app).filter(path=>path.endsWith("app.asar"));
@@ -93,8 +101,11 @@ try {
       const adhoc=details.status===0 && /Signature=adhoc/.test(text) && verify.status===0;
       const unsigned=details.status===1 && verify.status===1 && /code object is not signed at all/.test(text) &&
         /code object is not signed at all/.test(verifyText);
-      if(details.error || verify.error || (!adhoc && !unsigned))
+      if(details.error || verify.error || (!adhoc && !unsigned)) {
+        console.error(JSON.stringify({fileName:name,codesignDetailsExit:details.status,codesignVerifyExit:verify.status,
+          details:text.slice(-1800),verification:verifyText.slice(-1800),toolError:Boolean(details.error||verify.error)}));
         throw new Error("macOS signing state is invalid or unverified; no unsigned fallback.");
+      }
       const plist=join(app,"Contents","Info.plist");
       const readPlist=key=>execFileSync("/usr/libexec/PlistBuddy",["-c","Print :"+key,plist],{encoding:"utf8",maxBuffer:65536}).trim();
       const bundleId=readPlist("CFBundleIdentifier"), version=readPlist("CFBundleShortVersionString"), executable=readPlist("CFBundleExecutable");

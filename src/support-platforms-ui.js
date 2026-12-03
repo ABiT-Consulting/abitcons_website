@@ -54,7 +54,7 @@ const downloadCard = (identity, state, id) => {
   const type = packageTypes[id];
   let entry = null;
   try { entry = verifiedDownload(identity, state, id); } catch { /* No link to an unverified package. */ }
-  const label = entry ? (entry.signing === "signed" ? (id === "android" ? "Signed APK" : "Signed package") : "Unsigned · internal distribution") : "Package not published";
+  const label = entry ? (entry.signing === "signed" ? (id === "android" ? "Signed APK" : "Signed package") : "No verified publisher · Internal distribution") : "Package not published";
   const metadata = entry ? '<p class="support-platform-meta">Version ' + escapeHtml(entry.version) + " · " + humanBytes(entry.bytes) + '</p>' +
     '<p class="support-platform-meta">' + label + (id.startsWith("mac-") ? (entry.notarized ? " · Notarized" : " · Not notarized") : "") + '</p>' : "";
   const button = entry ? '<button type="button" class="sp-plain-btn support-staff-primary" data-platform-download="' + id + '">' + type.label + '</button>' :
