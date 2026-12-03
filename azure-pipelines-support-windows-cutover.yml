@@ -100,9 +100,9 @@ jobs:
             }
             $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
             $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
-            $expected = '2d620eb97e1a0b6c2affd07d9b4885f8bc42e48bb255272b8ff32423c37a643d'
-            $prior = '90a591ccb7258e5996efcf0a6834aaf0a3cac1205f9bd5dc6fcb012d3015a24f'
-            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-diagnostics-20261203.ps1'
+            $expected = '147b7ff98cfef8b0c8c79804c736f5523f8580b8db1309135c9e3cbfa5fdcbba'
+            $prior = '2d620eb97e1a0b6c2affd07d9b4885f8bc42e48bb255272b8ff32423c37a643d'
+            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-health-retry-20261203.ps1'
             Assert-RegularCanonicalFile $source
             $parent = Get-Item -LiteralPath (Split-Path -Parent $target)
             if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
