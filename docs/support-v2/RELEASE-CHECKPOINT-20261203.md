@@ -66,4 +66,32 @@ Private operational evidence is retained in the existing Support logs:
 - `support-production-origin-20261203.json`, SHA256 `d136c0215106e64445e955cf815c10348c14ccc299287846193dac5c1ce553a7`.
 - `support-frontend-preservation-20261203.json`, SHA256 `991fe42b5fbb2836ef824ec9be2690ef1ffa895762b27d4fb535af3e6751db2f`.
 
-Production services, DNS, business data and the central relay are unchanged at this checkpoint.
+The existing public Support application, DNS, business data and central relay remain unchanged. A dedicated Support transport was prepared separately as described below; forwarding and the new application backend remain stopped.
+
+
+## Verified candidate 10828
+
+The exact application source `13a1416bbdd39d416ffadff9452afb9523dbef4a` completed manual Azure definition194/build10828 successfully. TestRun1002327 has 915 individually verified Passed results. The mandatory locked dependency audit, candidate sealing and publication passed. All10 installed Azure preview checks passed; these verify the unauthenticated candidate and do not claim a native ERP or Client acceptance journey.
+
+Artifact6008 (`support-dev-candidate`) was obtained with its own fresh official Pipeline `signedContent` grant. All3,475 files (3,473 manifest content files) and55,491,129 bytes were verified, then the packaged verifier passed on Linux. The downloaded bytes match Azure's seal log:
+
+- Content digest: `04c80000f582ff4760739b73770fecc585da67c8a299437e835a9a233cbb6721`.
+- Manifest SHA256: `af5b5cd104ee7c287ecf55fd9c8077cd8311d2f421c5fc71fc80e7184f7881a4`.
+- Download receipt SHA256: `4027dad838082b5e1ccd3ca55fa68ef226984253d948513d22636c13a51d50fe`.
+- Private installed candidate: `/srv/abit-dev-linux/support-portal-dev/releases/build-10828-13a1416b`.
+
+The new `azure-pipelines-support-linux-deploy.yml` is a separate manual, checkout-free infrastructure readiness lane. It pins the tested application identity above independently of its own YAML/documentation revision. It cannot activate the backend: the exact root-sealed release/configuration and scoped activation unit are still required. Existing application-specific Azure agents are not reused.
+
+## Dedicated transport preparation
+
+A separate Support-only OpenSSH endpoint was prepared on DEV-02, using its own non-admin technical account, client key and pinned server host key. The new endpoint allows only the reviewed Linux source and remote loopback8140 forwarding; it exposes no shell, TTY, password, agent forwarding or file subsystem. A no-forward authentication probe passed. The Linux transport service runs as `mcpdev` when activated, but is presently disabled/inactive. The old Support Node8140 listener and all central relay services/keys remain unchanged.
+
+Preparation receipt SHA256: `a25819cea7e89ff765b6ed8030a63196f320c026527d034d92454d4db3da0507`.
+
+## Production configuration preparation
+
+A fresh native metadata read established192 active, Company-mapped Projects in the authorized API view,2 Companies,10 existing Clients and6 existing DevPulse/Support Staff migration candidates. The existing Client visibility inventory contains187 distinct legacy Task IDs. The private draft preserves them as `LEGACY_REVIEWED`; it does not falsely label them as newly created Client tickets. Client scope covers every existing Client and its exact Project/Company/Task mapping.
+
+Installed native time metadata is `America/Adak`, hours precision3, with a read-only User link and optional Employee link. The private metadata review records these facts without changing times, users, Companies, native schema or historical records. Actual workflow acceptance is still pending. Existing approved ERP/Client scope, effective hook evidence, exact state migration, current visibility delta, authenticated baseline, writer fencing and rollback evidence must be completed before activation; the preparation draft is deliberately non-executable.
+
+ERP W01 is Working after authoritative origin discovery. Progress note `4qmou23qm6` and status were read back. Build10828 results were recorded on W15 (`qhtgtnqnk5`) and W16 (`ql2bvdrcf3`), both Working, with status/note readback and assignment/date/description/collaborator preservation verified. No package has been marked Completed.

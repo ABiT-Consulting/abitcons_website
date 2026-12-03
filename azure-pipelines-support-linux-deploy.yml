@@ -1,0 +1,108 @@
+# Manual infrastructure readiness only. No application activation is enabled here.
+# The tested application identity is pinned independently of this YAML's Git revision.
+trigger: none
+pr: none
+
+name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
+
+pool:
+  name: ABIT-SUPPORT-PORTAL-LINUX
+  demands:
+    - Agent.Name -equals ABIT-SUPPORT-PORTAL-LINUX-01
+    - Agent.OS -equals Linux
+
+jobs:
+  - job: SupportLinuxReadiness
+    displayName: Verify the dedicated Support deployment agent
+    timeoutInMinutes: 10
+    workspace:
+      clean: outputs
+    steps:
+      - checkout: none
+
+      - task: Bash@3
+        displayName: Verify isolation and the pinned release candidate
+        inputs:
+          targetType: inline
+          script: |
+            set -euo pipefail
+            umask 077
+            /usr/local/bin/node --input-type=module <<'NODE'
+            import assert from 'node:assert/strict';
+            import fs from 'node:fs';
+            import os from 'node:os';
+
+            const expected = Object.freeze({
+              projectId: 'dbd9c8f3-4866-4d86-b98d-d274870f7ff9',
+              definitionId: 194,
+              buildId: 10828,
+              sourceRevision: '13a1416bbdd39d416ffadff9452afb9523dbef4a',
+              sourceBranch: 'refs/heads/dev/support-v2-w01-20261201',
+              artifactId: 6008,
+              artifactName: 'support-dev-candidate'
+            });
+            assert.equal(os.hostname(), 'abit-dev-linux', 'Unexpected deployment host');
+            assert.equal(process.platform, 'linux', 'A Linux agent is required');
+            assert.equal(process.arch, 'x64', 'Unexpected agent architecture');
+            assert.equal(process.getuid(), 999, 'The dedicated agent must run as mcpdev');
+            assert.match(process.version, /^v24\./, 'The installed Node 24 is required');
+            assert.match(fs.readFileSync('/proc/self/status', 'utf8'), /^NoNewPrivs:\s+1$/m,
+              'Agent jobs must inherit NoNewPrivileges');
+            for (const path of [
+              '/run/docker.sock',
+              '/run/containerd/containerd.sock',
+              '/srv/abit-dev-linux'
+            ]) {
+              let accessible = false;
+              try { fs.accessSync(path, fs.constants.R_OK); accessible = true; }
+              catch (error) {
+                assert.ok(['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR'].includes(error.code),
+                  'Unexpected isolation check failure');
+              }
+              assert.equal(accessible, false, 'An unrelated privileged runtime path is accessible');
+            }
+
+            const token = process.env.SYSTEM_ACCESSTOKEN;
+            assert.ok(token && token !== ('$' + '(System.AccessToken)'), 'An Azure job token is required');
+            const base = 'https://dev.azure.com/abit-consulting/' + expected.projectId;
+            async function read(path) {
+              const response = await fetch(base + path, {
+                headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+                redirect: 'error',
+                signal: AbortSignal.timeout(15000)
+              });
+              assert.equal(response.status, 200, 'Pinned Azure evidence read failed: HTTP ' + response.status);
+              const text = await response.text();
+              assert.ok(text.length <= 2000000, 'Azure evidence exceeds its expected bound');
+              return JSON.parse(text);
+            }
+            const build = await read('/_apis/build/builds/' + expected.buildId + '?api-version=7.1');
+            assert.equal(build.id, expected.buildId);
+            assert.equal(build.definition?.id, expected.definitionId);
+            assert.equal(build.sourceVersion, expected.sourceRevision);
+            assert.equal(build.sourceBranch, expected.sourceBranch);
+            assert.equal(build.status, 'completed');
+            assert.equal(build.result, 'succeeded');
+            const artifacts = await read('/_apis/build/builds/' + expected.buildId + '/artifacts?api-version=7.1');
+            const matches = (artifacts.value || []).filter(x => x.id === expected.artifactId);
+            assert.equal(matches.length, 1, 'Pinned artifact is missing or ambiguous');
+            assert.equal(matches[0].name, expected.artifactName);
+            assert.equal(matches[0].resource?.type, 'PipelineArtifact');
+
+            console.log(JSON.stringify({
+              infrastructureReadiness: 'verified',
+              host: os.hostname(),
+              serviceUser: 'mcpdev',
+              noNewPrivileges: true,
+              unrelatedRuntimePathsBlocked: true,
+              testedApplication: expected,
+              pipelineDefinitionSourceRevision: process.env.PIPELINE_DEFINITION_SOURCE_REVISION || null,
+              applicationCodeExecuted: false,
+              activationPerformed: false,
+              nativeAcceptancePerformed: false,
+              nextGate: 'Exact root-sealed release/config and activation-unit authorization'
+            }, null, 2));
+            NODE
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          PIPELINE_DEFINITION_SOURCE_REVISION: $(Build.SourceVersion)
