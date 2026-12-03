@@ -343,6 +343,54 @@ test("Client route preserves verified 201 shape, application attribution and exa
   });
 });
 
+test("cached original Client payload without requestId preserves ticket and private attachment creation", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT);
+    // Exact fields emitted by retained index-text-ceaacc0f65e4.js; no new controller.
+    const legacy = { subject: "Cached Client ticket", priority: "1", projectId: PROJECT,
+      message: "Unchanged Client form details", attachments: [{ fileName: "legacy.txt",
+        contentType: "text/plain", contentBase64: Buffer.from("Private legacy evidence").toString("base64") }] };
+    assert.equal(Object.hasOwn(legacy, "requestId"), false);
+    const created = await post(f, client, legacy);
+    assert.equal(created.status, 201, JSON.stringify(created.value));
+    assert.equal(created.value.success, true);
+    assert.match(created.value.intake.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(created.value.attachmentCount, 1);
+    assert.deepEqual(created.value.attachmentErrors, []);
+    assert.equal(f.files[0].is_private, 1);
+    assert.equal(f.workItems.get(created.value.task.id).origin, "CLIENT_TICKET");
+    assert.equal(f.workItems.get(created.value.task.id).customerVisible, true);
+    assert.equal(f.inspectDb.prepare("SELECT creator FROM support_client_intakes WHERE request_id=?")
+      .get(created.value.intake.requestId).creator, CLIENT);
+    // The allocated ID is durable and ordinary same-ID recovery stays idempotent.
+    const replay = await post(f, client, { ...legacy, requestId: created.value.intake.requestId });
+    assert.equal(replay.value.task.id, created.value.task.id);
+    assert.equal(f.taskWrites().length, 1); assert.equal(f.uploadCount, 1);
+    // A distinct legacy submission with equal content is not silently collapsed.
+    const another = await post(f, client, legacy);
+    assert.equal(another.status, 201, JSON.stringify(another.value));
+    assert.notEqual(another.value.intake.requestId, created.value.intake.requestId);
+    assert.notEqual(another.value.task.id, created.value.task.id);
+    assert.equal(f.taskWrites().length, 2); assert.equal(f.uploadCount, 2);
+    assert.equal(Object.hasOwn(legacy, "requestId"), false);
+  });
+});
+
+test("explicit invalid or null Client request IDs are rejected instead of replaced for compatibility", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT);
+    for (const requestId of [null, "", "not-a-uuid", 0, false]) {
+      const rejected = await post(f, client, f.payload({ requestId }));
+      assert.equal(rejected.status, 422, JSON.stringify(rejected.value));
+      assert.match(rejected.value.error, /canonical request UUID/);
+    }
+    await assert.rejects(() => f.service.createTask(f.request(client), f.payload({ requestId: undefined })),
+      { status: 422 });
+    assert.equal(f.taskWrites().length, 0); assert.equal(f.uploadCount, 0);
+    assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_client_intakes").get().n, 0);
+  });
+});
+
 test("Client timeout and restart retain the same uncertain intent without a second native Task", async () => {
   await withFixture(async f => {
     const identity = await f.login(CLIENT), payload = f.payload(); f.controls.taskMode = "lost";

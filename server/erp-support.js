@@ -4,7 +4,7 @@ import { createSupportPlatformService } from "./support-platforms.js";
 import { createSupportVoiceTextWorkflow } from "./support-report-intents.js";
 import { createSupportOwnTimeReader } from "./support-own-time.js";
 import { createSupportReportService } from "./support-report-service.js";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1036,6 +1036,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     // the unchanged form fields and its hidden durable request ID enter intake.
     const allowed = ["requestId", "subject", "message", "details", "priority", "projectId", "project", "attachments"];
     const input = Object.fromEntries(allowed.filter(key => Object.hasOwn(body, key)).map(key => [key, body[key]]));
+    // Previously loaded Client bundles omit the hidden ID. Allocate it once at
+    // this boundary; supplied IDs (including null/malformed) retain validation.
+    if (!Object.hasOwn(body, "requestId")) input.requestId = randomUUID();
     return clientIntake.execute(ctx, input);
   };
 
