@@ -154,7 +154,7 @@ html.support-host .support-staff-screen[data-support-staff-screen] [role=status]
   html.support-host .support-staff-header__copy { min-width: 0; flex-basis: calc(100% - 60px); }
   html.support-host .support-staff-screen[data-support-staff-screen] :where(.sp-panel,.support-card,.support-platform-install) { padding: 18px; gap: 18px; }
   html.support-host .support-staff-screen[data-support-staff-screen] .sp-panel-head { flex-direction: column; align-items: stretch; }
-  html.support-host .support-staff-screen[data-support-staff-screen] :where(form,.support-form-grid,.sp-filter-row,.support-staff-form-grid,.support-staff-channels) { grid-template-columns: minmax(0,1fr); }
+  html.support-host .support-staff-screen[data-support-staff-screen] :is(form,.support-form-grid,.sp-filter-row,.support-staff-form-grid,.support-staff-channels) { grid-template-columns: minmax(0,1fr); }
   html.support-host .support-staff-screen[data-support-staff-screen] .support-staff-unavailable { padding: 22px; gap: 22px; }
   html.support-host .support-staff-screen[data-support-staff-screen] .support-staff-unavailable__notes { grid-template-columns: minmax(0,1fr); padding: 18px; }
   html.support-host .support-staff-screen[data-support-staff-screen] .support-staff-unavailable__copy > a { width: 100%; }
