@@ -290,3 +290,59 @@ Required remaining actions are consolidated:
 4. Finalize the reviewed production assignment/Client scope, exact private configuration, current visibility delta, fresh state snapshot, actual DevPulse writer fence/lease, rollback and controlled public switch. None of these are inferred from915 source tests or from prepared infrastructure.
 
 Final ERP readback:2 Blocked (W01,W16),8 Pending Review,5 Working,1 Overdue,0 Completed. W06's old deadline remains preserved. New notes were read back on W01 `e3clb1jd66`, W07 `e3mmlcfsrb`, W14 `e413f0dda9`, W15 `e4hjs223r8` and W16 `e59lkntg8i`, with assignments, descriptions, dates and collaborators preserved. No full native acceptance, recipient test message or production release is claimed.
+
+
+## Live Support time integration — 3 December 2026, 19:42 Dubai
+
+Current production is **support-prod-20261203-7b565bd9** on `https://support.abit.ai`. Earlier release holds in this document are historical checkpoints. The user's existing explicit live-release authorization covers this timer and error-handling correction.
+
+### Shipped behavior
+
+Admin and ordinary Assignee time recording is integrated into Support. An eligible My Tasks row offers **Track time**, revalidates the selection through a fresh GET, and opens My Time with that task selected. **Start** remains an explicit action after activity and description selection. Single, shared, independent and manual time controls, native Draft time recording, and reports use the Support runtime. Configured internal screens do not send users to DevPulse for time entry.
+
+The old “Account server is unavailable. Please start the backend server.” message was emitted for a rejected fetch without proving that the backend was stopped. The replacement preserves accurate connectivity feedback, uses one bounded retry only for safe GET network/502–504 failures, and supports refresh/online recovery. Mutations and sign-in are not automatically replayed. Fresh, verified task rows remain usable when unrelated assignment references are unavailable. Sampled inaccessible ERP references returned PermissionError; no bulk role grant, assignment deletion or claim that every unavailable reference has the same cause was made.
+
+Existing task/application mappings remain authoritative. Where a task has no mapping, an unambiguous eligible Company/Project application is resolved without GET writes and bound only during an explicit authorized time action. Actual ERP child joins required `group_by=name` to avoid duplicate Timesheet parents; strict duplicate/order/paging validation remains enabled. Recent manual time uses revalidated native Task/ToDo/Project revision evidence. Older intervals still require authoritative assignment history.
+
+### Exact build and deployment
+
+- Application: `7b565bd9a5721979f34453eceec58fd7999bb117`.
+- [Azure validation 10887](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10887), Test Run **1002546**: **986 passed**, zero failed/errors/skipped; candidate artifact **6070**.
+- All **22 actual synthetic component captures** were visually reviewed at 1440px and 390px, including expanded shared/manual effort-weight controls. The earlier 10886 failure remains recorded as Failed; its measurement included unpainted inputs inside collapsed details. The final harness opens those controls and retains overlap, size, focus and mobile-layout checks.
+- [Azure production upgrade 10889](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10889), manual definition **196**, succeeded at **15:42:17 UTC / 19:42:17 Asia/Dubai**.
+- Established public and local health checks returned HTTP200 with exact build/source, `PRODUCTION_HANDOFF`, and `ownsTimerWriter=true`. An independent local readback confirmed the same identity at 15:43:10 UTC.
+- Public HTML returned HTTP200/no-store and references the new hashed assets. Both current JS/CSS assets and both retained Client assets returned HTTP200 with exact candidate hashes. Cloudflare adds email-protection markup and its email-decode script to served HTML, so whole-HTML byte equality is not claimed. The initial strict HTML comparison failure is retained in evidence.
+
+A separate default Python public diagnostic was denied by Cloudflare403/1010. It was stopped without User-Agent, network or authentication substitution; this denial is not evidence that the application backend was down. The existing reviewed deployment controller and its established verification path remained unchanged.
+
+### Authoritative ledger custody and preservation
+
+The final locked check found no active timer or dispatch. The old writer was stopped and persistently fenced before Support acquired ownership. Separate systemd bind mounts prevent a same-inode rename between the two existing storage locations, so the reviewed operation used an explicit **VERIFIED_QUIESCENT_COPY**, preserving existing isolation. The checkpointed bytes, schema and original rows were verified; the original ledger remains read-only. There was no automatic fallback, restore, old-writer restart or command replay.
+
+Post-start evidence verified **all 10 original business tables and all 77 native Timesheet links**, with zero missing or changed original rows. The actual Support process's ledger/owner descriptors and kernel writer lock were observed. Existing Portal/session state identities were preserved. The known historical unresolved voice command remains recorded and unreplayed. Historical ERP timestamps and the existing timezone interpretation were not rewritten.
+
+The prior Project/Company/reference scope remains in force; **DRAFT_TIME_CREATE** is the only operation addition. No submit/cancel/accounting operation, new user grant, state reimport or application reseed occurred. The old DevPulse web entry redirects to Support; old API/non-navigation requests are rejected without executing or replaying them.
+
+### ERP progress and remaining acceptance
+
+Five progress comments were appended and read back against the protected baseline. All remain **Working**. Ruman's assignments, descriptions, dates, collaborators, DocShares and prior history are preserved.
+
+| Package | ERP task | Verified progress comment |
+| --- | --- | --- |
+| W05 | TASK-2026-06503 | `3es4n7soav` |
+| W10 | TASK-2026-06507 | `3fp0salnbt` |
+| W11 | TASK-2026-06508 | `3g22d92j74` |
+| W12 | TASK-2026-06509 | `3gbar2fbpo` |
+| W16 | TASK-2026-06513 | `3gkfbiohir` |
+
+This is a verified live release, not full W01–W16 acceptance. Authenticated native Start → Stop → exactly one new Draft Timesheet write, authenticated Client regression and remaining messaging/device acceptance are still open. Read-only native evidence and synthetic visual checks are not represented as those journeys. The deployment and verification created **zero native time records**.
+
+Private receipts retained in the existing operational evidence locations:
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `final-validation-10887.json` | `6e6fe16325568fe3bff17e9a0ec96d809ebdf1ba0598306b1011aae0f68a9970` |
+| `internal-time-upgrade-result.json` | `db43986de7842c12a6d9ee1ca6154dbc79cf0148ef05ec689501b389955e2c48` |
+| `support-internal-time-public-frontend-10889.json` | `e1d0f7f3a1aad2d82cbdbcc85ae4401f02810faa946f90382a6608631fcd809e` |
+| `support-original-history-poststart-7b565bd9.json` | `6ee6a3ee018589986d3f464bc5e29fb347456a879e6f687b79282bb9ed1181b6` |
+| `support-internal-time-erp-notes-readback-7b565bd9-20261203.json` | `72623ff3566b79ea6408e79f7b0492872566a7b555f163a2cc69d8c1aee69aac` |
