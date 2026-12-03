@@ -202,7 +202,16 @@ async function withFixture(run, config = {}) {
           const row = rows.find(value => value.name === id);
           return row ? json(200, { data: row }) : json(404, {});
         }
-        const selected = page(rows.filter(row => matches(row, filters)), url);
+        let parentRows = rows.filter(row => matches(row, filters));
+        if (config.nativeParentJoin === true && type === "Timesheet" &&
+            filters.some(filter => filter.length === 4 && filter[0] === "Timesheet Detail")) {
+          // The installed resource route ignores distinct=1 unless group_by=name
+          // is requested. A faulty grouped response must still fail closed.
+          if (url.searchParams.get("group_by") !== "name" || controls.duplicateGroupedParents) {
+            parentRows = parentRows.flatMap(row => row.time_logs.map(() => row));
+          }
+        }
+        const selected = page(parentRows, url);
         const fields = JSON.parse(url.searchParams.get("fields") || '["*"]');
         return json(200, { data: config.projectToDoFields === true && type === "ToDo" && !fields.includes("*")
           ? selected.map(row => Object.fromEntries(fields.filter(field => Object.hasOwn(row, field)).map(field => [field, row[field]])))
@@ -2116,4 +2125,39 @@ test("fresh partial task catalog can start one valid unmapped own task using onl
     f.advance(60);await f.service.timeAction(staff.request,started.id,"stop",{});
     assert.equal(f.timesheets.length,1);
   },{nativeTimer:true});
+});
+
+test("native Timesheet child joins group only parent identities and still reject duplicate grouped responses",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF),correlation="[Support immutable intent: join-parent-fixture]";
+    f.timesheets.push({name:"TS-JOIN-PARENT",user:STAFF,employee:f.employees.find(row=>row.user_id===STAFF).name,
+      company:COMPANY,docstatus:0,time_logs:[0,1].map(index=>({
+        name:"JOIN-DETAIL-"+index,task:OWN_TASK,project:PROJECT,activity_type:"Development",
+        from_time:"2026-12-01 19:0"+index+":00",to_time:"2026-12-01 19:0"+(index+1)+":00",
+        hours:1/60,is_billable:0,billable_hours:0,description:correlation,
+      }))});
+    let grouped=0,ordinary=0;
+    f.controls.onGet=async url=>{
+      if(url.pathname==="/api/resource/Timesheet" &&
+          JSON.parse(url.searchParams.get("filters")||"[]").some(filter=>filter.length===4)) {
+        assert.equal(url.searchParams.get("group_by"),"name");
+        assert.equal(url.searchParams.get("distinct"),"1");grouped++;
+      }else if(url.pathname.startsWith("/api/resource/")){
+        assert.equal(url.searchParams.has("group_by"),false);ordinary++;
+      }
+    };
+    const report=await queryReport(f,staff.request,{taskIds:[OWN_TASK],projectIds:[PROJECT]});
+    assert.equal(report.status,200,report.text);assert.equal(report.value.complete,true);
+    assert.equal(report.value.totals.seconds,120);
+    const scope={erpSite:SITE,erpUser:STAFF,request:staff.request};
+    const match=await f.nativeProviders.resolveSaveIntent(scope,{correlation});
+    assert.deepEqual(match,{complete:true,matches:[{name:"TS-JOIN-PARENT"}]});
+    assert.ok(grouped>=3);assert.ok(ordinary>0);
+    f.controls.duplicateGroupedParents=true;
+    const damaged=await queryReport(f,staff.request,{projectIds:[PROJECT]});
+    assert.equal(damaged.status,503,damaged.text);
+    await assert.rejects(f.nativeProviders.resolveSaveIntent(scope,{correlation}),
+      /duplicate native identities/);
+    assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+  },{nativeTimer:true,nativeParentJoin:true});
 });

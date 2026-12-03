@@ -255,7 +255,16 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const catalogPage = async (doctype, { fields, filters, orderBy, start, limit, distinct = false }) => {
     const query = new URLSearchParams({ fields: JSON.stringify(fields), filters: JSON.stringify(filters),
       order_by: orderBy || "name asc", limit_start: String(start), limit_page_length: String(limit) });
-    if (distinct) query.set("distinct", "1");
+    if (distinct) {
+      query.set("distinct", "1");
+      // This installed REST API ignores distinct on child joins. Group only
+      // native Timesheet parents by their primary key; strict paging below
+      // still rejects duplicate identities or an incomplete response.
+      if (doctype === "Timesheet" && Array.isArray(filters) && filters.some(filter =>
+          Array.isArray(filter) && filter.length === 4 && filter[0] === "Timesheet Detail")) {
+        query.set("group_by", "name");
+      }
+    }
     const response = await erpRequest("GET", "/api/resource/" + encodeURIComponent(doctype) + "?" + query);
     if (!Array.isArray(response.data)) {
       throw Object.assign(new Error("ERP returned an invalid assignment page."), { status: 503 });
