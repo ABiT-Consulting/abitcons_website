@@ -42,14 +42,13 @@ jobs:
             import fs from 'node:fs';
             import os from 'node:os';
 
-            const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const expected = Object.freeze({
               projectId: 'dbd9c8f3-4866-4d86-b98d-d274870f7ff9',
               definitionId: 194,
-              buildId: rehearsal ? 10850 : 10851,
-              sourceRevision: rehearsal ? '383b4176e5518382926a6b2d141e5672d1f15ba8' : '3f4f9de9bc865e37aed842ac3dc13e3beb672e9b',
+              buildId: 10857,
+              sourceRevision: 'fd8ecf6bfe937d5017b878d75bf046fa660ae747',
               sourceBranch: 'refs/heads/dev/support-v2-w01-20261201',
-              artifactId: rehearsal ? 6026 : 6030,
+              artifactId: 6034,
               artifactName: 'support-dev-candidate'
             });
             assert.equal(os.hostname(), 'abit-dev-linux', 'Unexpected deployment host');
@@ -140,9 +139,9 @@ jobs:
               const unitPath = '/etc/systemd/system/' + unit;
               const receiptPath = '/run/abit-support-release/rehearsal-result.json';
               const expected = {
-                buildId: 10850,
-                sourceRevision: '383b4176e5518382926a6b2d141e5672d1f15ba8',
-                artifactId: 6026
+                buildId: 10857,
+                sourceRevision: 'fd8ecf6bfe937d5017b878d75bf046fa660ae747',
+                artifactId: 6034
               };
               function rootControlled(path, directory = false) {
                 const stat = fs.lstatSync(path);
@@ -230,11 +229,11 @@ jobs:
               sealed('/run/abit-support-release', true); sealed(receiptPath);
               const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
               assert.equal(receipt.evidenceKind, 'SUPPORT_PRODUCTION_RELEASE');
-              assert.equal(receipt.buildId, 10851);
-              assert.equal(receipt.sourceRevision, '3f4f9de9bc865e37aed842ac3dc13e3beb672e9b');
-              assert.equal(receipt.artifactId, 6030);
-              assert.equal(receipt.artifactDigest, '5d6188cc173f4bd27f244ac275b4a7b9e16855bf8dcdc17dd30604935c01769e');
-              assert.equal(receipt.releaseId, 'support-prod-20261203-3f4f9de9');
+              assert.equal(receipt.buildId, 10857);
+              assert.equal(receipt.sourceRevision, 'fd8ecf6bfe937d5017b878d75bf046fa660ae747');
+              assert.equal(receipt.artifactId, 6034);
+              assert.equal(receipt.artifactDigest, 'a2afc157fd90209db61e6b87e88ee69a1f3bb1950d187c7752d0afb782182b95');
+              assert.equal(receipt.releaseId, 'support-prod-20261203-fd8ecf6b');
               for (const key of ['backendIdentityVerified', 'applicationSeedVerified', 'transportVerified', 'publicOriginVerified']) {
                 assert.equal(receipt[key], true, key + ' is not verified');
               }
