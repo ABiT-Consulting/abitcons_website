@@ -128,9 +128,13 @@ test("external timer and unconfigured installation retain useful navigation with
   assert.equal(await controller.timerAction("single-1", "stop"), null);
   assert.match(controller.getState().error, /Only retained-request verification/);
   const install = renderSupportPlatformControls({ identity, state: { available: false, identity } });
-  assert.match(install, /data-staff-go="my-tasks"/);
-  assert.doesNotMatch(install, /data-support-platform-action/);
-  assert.doesNotMatch(renderSupportPlatformControls({ identity: { ...identity, externalTimeTracking: null }, state: { available: false } }), /DevPulse/);
+  assert.match(install, /App Downloads/);
+  assert.match(install, /iPhone &amp; iPad/);
+  assert.match(install, /Safari/);
+  assert.doesNotMatch(install, /data-support-platform-action|data-platform-download=|href="https:\/\/devpulse/);
+  const integratedInstall = renderSupportPlatformControls({ identity: { ...identity, externalTimeTracking: null }, state: { available: false } });
+  assert.match(integratedInstall, /App Downloads/);
+  assert.doesNotMatch(integratedInstall, /href="https:\/\/devpulse|data-platform-download=/);
 });
 
 test("unconfigured messaging presents channel status without a nonfunctional settings form", () => {

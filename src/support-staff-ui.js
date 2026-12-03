@@ -91,6 +91,45 @@ function partialCatalogNotice(catalog) {
   return (parts.join(" ") || "Some assignment references need review.") + " Available tasks can still be opened.";
 }
 
+
+const devPulseNavigation = Object.freeze([
+  ["my-tasks", "My Tasks", "tasks"],
+  ["internal-task", "New Internal Task", "plus"],
+  ["time", "My Time", "clock"],
+  ["reports", "Time Reports", "clock"],
+  ["assistant", "Assistant", "chat"],
+  ["install", "App Downloads", "folder"],
+  ["assignments", "Approve and Assign", "tasks"],
+  ["applications", "Applications", "folder"],
+  ["messaging", "Messaging", "bell"],
+]);
+
+// Presentation only: callers supply current server-derived access/visibility.
+export function supportDevPulseMenuState({ isStaff = false, visibleTabs = [], activeTab = "",
+  expanded = false, revealActive = false } = {}) {
+  const tabs = devPulseNavigation.map(([tab]) => tab).filter(tab => visibleTabs.includes(tab));
+  const visible = isStaff === true && tabs.length > 0;
+  const active = visible && tabs.includes(activeTab);
+  return { visible, active, expanded: visible && (expanded === true || revealActive === true && active) };
+}
+
+export function renderSupportDevPulseNavigation({ access = null, activeTab = "", expanded = false } = {}) {
+  const visibleTabs = devPulseNavigation.filter(([tab]) => access?.isStaff === true &&
+    (tab === "applications" ? access.isAdmin === true : access.tabs?.includes(tab))).map(([tab]) => tab);
+  const state = supportDevPulseMenuState({ isStaff: access?.isStaff, visibleTabs, activeTab, expanded });
+  return '<details class="support-devpulse-nav' + (state.active ? ' has-active-child' : '') +
+    '" data-support-devpulse-nav' + (state.visible ? '' : ' hidden') + (state.expanded ? ' open' : '') + '>' +
+    '<summary class="support-app-nav__item support-devpulse-nav__toggle" aria-controls="support-devpulse-menu">' +
+    '<span aria-hidden="true">' + icon("folder") + '</span><span class="support-devpulse-nav__label">DevPulse</span>' +
+    '<span class="support-devpulse-nav__chevron" aria-hidden="true">' + icon("chevron") + '</span></summary>' +
+    '<div id="support-devpulse-menu" class="support-devpulse-nav__items" role="group" aria-label="DevPulse tools">' +
+    devPulseNavigation.map(([tab, label, iconName]) => '<button class="support-app-nav__item' +
+      (visibleTabs.includes(tab) && tab === activeTab ? ' is-active' : '') + '" type="button" data-support-tab="' + tab +
+      '" aria-current="' + (visibleTabs.includes(tab) && tab === activeTab ? 'page' : 'false') + '"' +
+      (visibleTabs.includes(tab) ? '' : ' hidden') + '><span aria-hidden="true">' + icon(iconName) +
+      '</span><span>' + label + '</span></button>').join("") + '</div></details>';
+}
+
 export function supportTabFor(access, requested) {
   return access?.tabs?.includes(requested) ? requested : access?.defaultTab || "dashboard";
 }

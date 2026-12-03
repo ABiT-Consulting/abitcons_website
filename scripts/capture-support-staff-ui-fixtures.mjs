@@ -9,7 +9,7 @@ import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
 import { validateCandidateCi } from "./package-support-candidate.mjs";
-import { renderSupportMyTasks } from "../src/support-staff-ui.js";
+import { renderSupportMyTasks, supportWorkspaceAccess, renderSupportDevPulseNavigation } from "../src/support-staff-ui.js";
 import { renderSupportInternalTask } from "../src/support-internal-ui.js";
 import { renderSupportReports } from "../src/support-reports-ui.js";
 import { renderSupportAssignments, renderSupportTime } from "../src/support-operations-ui.js";
@@ -46,7 +46,29 @@ const internalCatalog = { status: "partial", complete: false, freshness: "fresh"
   missingTaskIds: ["UNAVAILABLE-FIXTURE"], missingProjectIds: [], errors: [], tasks: internalTasks };
 const channel = { configured: false, dispatchApproved: false, canEnable: false, enabled: false,
   requestedEnabled: false, state: "UNCONFIGURED" };
+const navigationAdmin = supportWorkspaceAccess(internalIdentity);
+const navigationAssignee = supportWorkspaceAccess({ ...internalIdentity, roles: ["Assignee"],
+  capabilities: internalIdentity.capabilities.filter(value => value !== "admin:manage") });
+const publishedPackages = {
+  available: false, identity: internalIdentity, environment: "PRODUCTION", applicationId: "ai.abit.supportportal",
+  downloads: { origin: "https://support.abit.ai", applicationId: "ai.abit.supportportal",
+    entries: [["windows-x64", ".exe"], ["android", ".apk"], ["mac-arm64", ".zip"], ["mac-x64", ".zip"]]
+      .map(([id, suffix]) => ({ id, available: true, packageKind: "release", version: "1.0.0",
+        fileName: "ABiT-Support-1.0.0-" + id + suffix, bytes: 246810, sha256: "ab".repeat(32),
+        signing: id === "android" ? "signed" : "unsigned-internal",
+        signerSha256: id === "android" ? "cd".repeat(32) : null, notarized: false,
+        url: "/api/support/platforms/downloads/" + id })) },
+};
 const fixtures = [
+  { id: "install-published", screen: "install", noExternalLinks: true, expandDetails: true,
+    requiredControls: ["windows-x64", "android", "mac-arm64", "mac-x64"].map(id => '[data-platform-download="' + id + '"]'),
+    html: renderSupportPlatformControls({ identity: internalIdentity, state: publishedPackages }) },
+  { id: "navigation-admin", screen: "navigation", navigation: true, access: navigationAdmin,
+    expectedTabs: ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "assignments", "applications", "messaging"],
+    html: renderSupportDevPulseNavigation({ access: navigationAdmin, activeTab: "time", expanded: true }) },
+  { id: "navigation-assignee", screen: "navigation", navigation: true, access: navigationAssignee,
+    expectedTabs: ["my-tasks", "internal-task", "time", "reports", "assistant", "install"],
+    html: renderSupportDevPulseNavigation({ access: navigationAssignee, activeTab: "my-tasks", expanded: true }) },
   { id: "reports-unavailable", screen: "reports", noForms: true,
     html: renderSupportReports({ authorized: true, admin: true, busy: false, externalTimeTracking: external,
       options: { available: false, externalTimeTracking: external, scopes: ["OWN", "TEAM"] }, report: null, error: "" }) },
@@ -111,6 +133,21 @@ const fixtures = [
     html: renderSupportPlatformControls({ identity, state: { available: false, identity, environment: "PRODUCTION" } }) },
 ];
 const builtIndex = readFileSync(join(root, "dist/index.html"), "utf8");
+const originalNavigation = readFileSync(join(root, "index.html"), "utf8")
+  .match(/<nav class="support-app-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0];
+assert.ok(originalNavigation, "Original Support navigation missing");
+const originalTabOrder = ["dashboard", "tasks", "new-task", "projects", "account"];
+const navigationFrame = fixture => {
+  const oldNavigation = originalNavigation.replace(/<button\b([^>]*)>/g, (whole, attributes) => {
+    const tab = attributes.match(/data-support-tab="([^"]+)"/)?.[1];
+    const visible = fixture.access.tabs.includes(tab) && !(fixture.access.kind === "Assignee" && tab === "tasks");
+    return "<button" + attributes.replace(" is-active", "") + (visible ? "" : " hidden") + ">";
+  });
+  return '<div class="support-app-shell"><aside class="support-panel support-app-sidebar" data-support-navigation-fixture>' +
+    oldNavigation + fixture.html + '<div class="sp-sidebar-links" data-original-support-links>Existing company and project links</div>' +
+    '</aside><div class="support-panel support-app-content"><h1>Workspace navigation</h1>' +
+    '<p>Synthetic navigation layout. Original Support entries stay in their own navigation.</p></div></div>';
+};
 const cssPaths = [...new Set([...builtIndex.matchAll(/href=["'](\/assets\/[^"']+\.css)["']/g)].map(row => row[1]))];
 assert.ok(cssPaths.length, "Built frontend stylesheet is missing");
 const stylesheets = cssPaths.map(path => {
@@ -118,7 +155,8 @@ const stylesheets = cssPaths.map(path => {
   return { path, bytes: bytes.length, sha256: sha(bytes) };
 });
 for (const fixture of fixtures) {
-  assert.ok(fixture.html.includes('data-support-staff-screen="' + fixture.screen + '"'),
+  assert.ok(fixture.navigation ? fixture.html.includes("data-support-devpulse-nav") :
+    fixture.html.includes('data-support-staff-screen="' + fixture.screen + '"'),
     "Actual Staff renderer wrapper missing: " + fixture.id);
 }
 const temporary = mkdtempSync(join(tmpdir(), "support-staff-visual-"));
@@ -132,8 +170,9 @@ const page = fixture => '<!doctype html><html lang="en" class="support-host"><he
   '</head><body><div data-synthetic-note style="font:12px system-ui;padding:12px 24px;color:#334155;background:#e8eef6">' +
   'SYNTHETIC COMPONENT FIXTURE · ' + fixture.id + ' · No account, authentication or ERP connection</div>' +
   '<section class="support-portal" id="support-portal" data-support-portal style="padding:24px 0">' +
-  '<div class="container"><div class="support-panel support-workspace support-app-content">' +
-  fixture.html + '</div></div></section></body></html>';
+  '<div class="container">' + (fixture.navigation ? navigationFrame(fixture) :
+    '<div class="support-panel support-workspace support-app-content">' + fixture.html + '</div>') +
+  '</div></section></body></html>';
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://127.0.0.1").pathname;
   requests.push({ method: request.method, path });
@@ -184,8 +223,31 @@ try {
         }
         await evaluate("document.fonts.ready.then(()=>true)");
         if (fixture.expandDetails) await evaluate("[...document.querySelectorAll('details')].forEach(e=>e.open=true)");
-        const metrics = await evaluate("(()=>{const root=document.querySelector('[data-support-staff-screen]');const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'};const controls=[...root.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea,button,a.sp-plain-btn,a.support-button')].filter(visible);const boxes=controls.map(e=>{const r=e.getBoundingClientRect();return{tag:e.tagName,name:e.getAttribute('name')||e.textContent.trim().slice(0,60),x:r.x,y:r.y,width:r.width,height:r.height,disabled:!!e.disabled}});const overlaps=[];for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x)>1&&Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y)>1)overlaps.push([i,j])}return{screen:root.dataset.supportStaffScreen,viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,screenWidth:root.getBoundingClientRect().width,forms:root.querySelectorAll('form').length,formGrids:[...root.querySelectorAll('form,.support-form-grid,.sp-filter-row,.support-staff-form-grid,.support-staff-channels')].filter(visible).filter(e=>getComputedStyle(e).display==='grid').map(e=>({className:e.className,columns:getComputedStyle(e).gridTemplateColumns})),controls:boxes,overlaps,heading:root.querySelector('h1,h2')?.textContent||'',stylesheets:[...document.styleSheets].filter(x=>x.href).length}})()");
+        let navigation = null;
+        if (fixture.navigation) {
+          const snapshot = () => evaluate("(()=>{const group=document.querySelector('[data-support-devpulse-nav]'),legacy=document.querySelector('.support-app-nav');return{groups:document.querySelectorAll('[data-support-devpulse-nav]').length,open:group.open,summary:group.querySelector('summary').textContent.trim(),legacyTabs:[...legacy.querySelectorAll('[data-support-tab]')].map(e=>e.dataset.supportTab),childTabs:[...group.querySelectorAll('[data-support-tab]')].filter(e=>!e.hidden).map(e=>e.dataset.supportTab),legacyBeforeGroup:legacy.nextElementSibling===group,linksAfterGroup:group.nextElementSibling.hasAttribute('data-original-support-links')}})()");
+          const initial = await snapshot();
+          await evaluate("document.querySelector('[data-support-devpulse-nav] summary').focus()");
+          for (const type of ["keyDown", "keyUp"])
+            await cdp("Input.dispatchKeyEvent", { type, key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+          const collapsed = await snapshot();
+          for (const type of ["keyDown", "keyUp"])
+            await cdp("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+          const collapsedChildFocusable = await evaluate("!!document.activeElement.closest('[data-support-devpulse-nav] [data-support-tab]')");
+          await evaluate("document.querySelector('[data-support-devpulse-nav] summary').focus()");
+          for (const type of ["keyDown", "keyUp"])
+            await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          const expanded = await snapshot();
+          navigation = { initial, collapsed, expanded, collapsedChildFocusable,
+            passed: initial.groups === 1 && initial.summary === "DevPulse" && initial.open &&
+              !collapsed.open && !collapsedChildFocusable && expanded.open &&
+              JSON.stringify(expanded.legacyTabs) === JSON.stringify(originalTabOrder) &&
+              JSON.stringify(expanded.childTabs) === JSON.stringify(fixture.expectedTabs) &&
+              expanded.legacyBeforeGroup && expanded.linksAfterGroup };
+        }
+        const metrics = await evaluate("(()=>{const root=document.querySelector('[data-support-staff-screen],[data-support-navigation-fixture]');const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'};const controls=[...root.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea,button,a.sp-plain-btn,a.support-button,summary.support-devpulse-nav__toggle')].filter(visible);const boxes=controls.map(e=>{const r=e.getBoundingClientRect();return{tag:e.tagName,name:e.getAttribute('name')||e.textContent.trim().slice(0,60),x:r.x,y:r.y,width:r.width,height:r.height,disabled:!!e.disabled}});const overlaps=[];for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];if(Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x)>1&&Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y)>1)overlaps.push([i,j])}return{screen:root.dataset.supportStaffScreen||'navigation',viewport:innerWidth,pageWidth:document.documentElement.scrollWidth,screenWidth:root.getBoundingClientRect().width,forms:root.querySelectorAll('form').length,formGrids:[...root.querySelectorAll('form,.support-form-grid,.sp-filter-row,.support-staff-form-grid,.support-staff-channels,.support-platform-grid')].filter(visible).filter(e=>getComputedStyle(e).display==='grid').map(e=>({className:e.className,columns:getComputedStyle(e).gridTemplateColumns})),controls:boxes,overlaps,heading:root.querySelector('h1,h2')?.textContent||'',stylesheets:[...document.styleSheets].filter(x=>x.href).length}})()");
         const failures = [];
+        if (navigation && !navigation.passed) failures.push("DevPulse navigation role/order/keyboard disclosure failed");
         if (metrics.pageWidth > viewport.width + 1 || metrics.screenWidth > viewport.width + 1) failures.push("Horizontal page overflow");
         if (!metrics.controls.length && fixture.id !== "install") failures.push("No visible control in expected screen");
         if (metrics.controls.some(row => row.height < 36 || row.width < 28)) failures.push("Visible control smaller than36px high/28px wide");
@@ -208,7 +270,7 @@ try {
           failures.push("Integrated Support workspace exposed a DevPulse action");
         await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
         await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-        const focus = await evaluate("(()=>{const e=document.activeElement,s=getComputedStyle(e);return{tag:e.tagName,insideStaff:!!e.closest('[data-support-staff-screen]'),focusVisible:e.matches(':focus-visible'),outlineStyle:s.outlineStyle,outlineWidth:s.outlineWidth,outlineColor:s.outlineColor,boxShadow:s.boxShadow}})()");
+        const focus = await evaluate("(()=>{const e=document.activeElement,s=getComputedStyle(e);return{tag:e.tagName,insideStaff:!!e.closest('[data-support-staff-screen],[data-support-navigation-fixture]'),focusVisible:e.matches(':focus-visible'),outlineStyle:s.outlineStyle,outlineWidth:s.outlineWidth,outlineColor:s.outlineColor,boxShadow:s.boxShadow}})()");
         if (metrics.controls.some(row => !row.disabled) && (!focus.insideStaff || !focus.focusVisible ||
           !((focus.outlineStyle !== "none" && parseFloat(focus.outlineWidth) >= 1) || focus.boxShadow !== "none")))
           failures.push("Keyboard focus indicator is not visible");
@@ -221,7 +283,7 @@ try {
         const filename = "staff-ui-" + fixture.id + "-" + viewport.name + ".png";
         writeFileSync(join(destination, filename), bytes, { flag: "wx" });
         evidence.screenshots.push({ fixture: fixture.id, viewport, file: filename, bytes: bytes.length,
-          sha256: sha(bytes), rendererHtmlSha256: sha(fixture.html), metrics, focus, passed: !failures.length, failures });
+          sha256: sha(bytes), rendererHtmlSha256: sha(fixture.html), metrics, focus, navigation, passed: !failures.length, failures });
         evidence.failures.push(...failures.map(message => ({ fixture: fixture.id, viewport: viewport.name, message })));
       }
     }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks } from "../src/support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "../src/support-staff-ui.js";
 import { renderSupportAdminDashboard } from "../src/support-dashboard-ui.js";
 
 const client = { accountKind: "Client", roles: ["Client"], capabilities: ["client:portal", "client:task:create"], erpUser: "client@example.test" };
@@ -86,4 +86,52 @@ test("Personal task titles are escaped and Admin summary never infers assignment
   const personal = html.split("My assigned tasks")[1];
   assert.ok(personal);
   assert.doesNotMatch(personal, /data-admin-open-task/);
+});
+
+const navigationButtons = html => [...html.matchAll(/<button\b([^>]*)>/g)].map(([, attributes]) => ({
+  tab: attributes.match(/data-support-tab="([^"]+)"/)?.[1],
+  hidden: /(?:^|\s)hidden(?:\s|$)/.test(attributes),
+}));
+
+test("DevPulse contains exactly the nine additions and preserves each role's capabilities", () => {
+  const fullAdmin = supportWorkspaceAccess({ ...admin,
+    capabilities: [...admin.capabilities, "staff:task:create", "staff:time:record"] });
+  const html = renderSupportDevPulseNavigation({ access: fullAdmin, activeTab: "reports", expanded: true });
+  const all = ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "assignments", "applications", "messaging"];
+  assert.deepEqual(navigationButtons(html).filter(row => !row.hidden).map(row => row.tab), all);
+  assert.match(html, /<summary[^>]*aria-controls="support-devpulse-menu"/);
+  assert.match(html, /class="support-devpulse-nav__label">DevPulse<\/span>/);
+  assert.match(html, /data-support-tab="install"[^>]*>[\s\S]*?App Downloads/);
+  assert.match(html, /data-support-devpulse-nav open>/);
+  assert.doesNotMatch(html, /data-support-tab="(?:dashboard|tasks|new-task|projects|account)"/);
+  const ordinary = supportWorkspaceAccess({ ...staff,
+    capabilities: [...staff.capabilities, "staff:task:create", "staff:time:record"] });
+  assert.deepEqual(navigationButtons(renderSupportDevPulseNavigation({ access: ordinary }))
+    .filter(row => !row.hidden).map(row => row.tab), all.slice(0, 6));
+  assert.deepEqual(navigationButtons(renderSupportDevPulseNavigation({ access: supportWorkspaceAccess(staff) }))
+    .filter(row => !row.hidden).map(row => row.tab), ["my-tasks", "install"]);
+});
+
+test("Clients and unverified identities cannot expose the DevPulse menu or its actions", () => {
+  for (const value of [client, null, { isSupportAdmin: true, clientCode: "ADMIN" }, { ...client, roles: ["Client", "Admin"] }]) {
+    const html = renderSupportDevPulseNavigation({ access: supportWorkspaceAccess(value), activeTab: "applications", expanded: true });
+    assert.match(html, /data-support-devpulse-nav hidden>/);
+    assert.ok(navigationButtons(html).every(row => row.hidden));
+    assert.doesNotMatch(html, /aria-current="page"|data-support-devpulse-nav[^>]*\bopen\b/);
+  }
+});
+
+test("DevPulse reveals activated child routes without reopening a user-collapsed group on refresh", () => {
+  const current = { isStaff: true, visibleTabs: ["my-tasks", "time", "install"], activeTab: "time", expanded: false };
+  assert.deepEqual(supportDevPulseMenuState(current), { visible: true, active: true, expanded: false });
+  assert.deepEqual(supportDevPulseMenuState({ ...current, revealActive: true }),
+    { visible: true, active: true, expanded: true });
+  assert.deepEqual(supportDevPulseMenuState({ ...current, activeTab: "dashboard", revealActive: true }),
+    { visible: true, active: false, expanded: false });
+  assert.deepEqual(supportDevPulseMenuState({ ...current, activeTab: "applications", revealActive: true }),
+    { visible: true, active: false, expanded: false });
+  assert.deepEqual(supportDevPulseMenuState({ ...current, expanded: true, isStaff: false }),
+    { visible: false, active: false, expanded: false });
+  assert.deepEqual(supportDevPulseMenuState({ ...current, expanded: true, visibleTabs: ["dashboard", "account"] }),
+    { visible: false, active: false, expanded: false });
 });

@@ -76,7 +76,7 @@ const referenceKeys = new Set(["environmentFile", "timerConfigurationFile", "ass
   "clientScopeFile", "clientIntakeConfigurationFile", "assignmentHistoryConfigurationFile", "assignmentOutcomeConfigurationFile",
   "messagingConfigurationFile", "relayConfigurationFile", "platformConfigurationFile",
   "speechConfigurationFile", "legacyTimeReadConfigurationFile", "enrollmentsFile",
-  "visibilityManifestFile", "pwaArtifactRoot"]);
+  "visibilityManifestFile", "pwaArtifactRoot", "platformDownloadsManifestFile", "platformDownloadsRoot"]);
 const runtimeReferences = productionRuntime?.configurationReferences || {};
 for (const [key, value] of Object.entries(runtimeReferences)) {
   if (!referenceKeys.has(key) || typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
@@ -163,6 +163,8 @@ const erpSupport = createErpSupportService({
   }),
   platformAssetRoot: reference("pwaArtifactRoot", process.env.SUPPORT_PWA_ARTIFACT_DIR ||
     process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || resolve(rootDir, "platforms/support-dev/pwa/dist")),
+  platformDownloadsManifestFile: reference("platformDownloadsManifestFile", process.env.SUPPORT_PLATFORM_DOWNLOADS_MANIFEST_FILE || null),
+  platformDownloadsRoot: reference("platformDownloadsRoot", process.env.SUPPORT_PLATFORM_DOWNLOADS_ROOT || null),
   speechConfiguration: readSupportSpeechConfiguration(reference("speechConfigurationFile"), { expectedEnvironment }),
 });
 if ((productionRuntime || devRuntime?.publicIdentity.mode === "NATIVE_DEV") &&

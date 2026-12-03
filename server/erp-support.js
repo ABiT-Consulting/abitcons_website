@@ -60,7 +60,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   historicalAssignments = null, historicalAssignmentsFactory = null, assignmentOutcomesFactory = null,
   messagingTransport = null, messagingFactory = null, relayFactory = null,
   legacyTimeProvenanceConfiguration = null, assertNativeMutationAdmission = null, nativeMutationRuntimeIdentity = null,
-  platformConfiguration = null, platformAssetRoot = null, runtimePublicOrigin = null, assignmentClock = Date.now,
+  platformConfiguration = null, platformAssetRoot = null, platformDownloadsManifestFile = null, platformDownloadsRoot = null,
+  runtimePublicOrigin = null, assignmentClock = Date.now,
   speechConfiguration = null, speechExecutor = undefined, speechReferenceVerifier = undefined }) {
   const baseUrl = trim(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL).replace(/\/$/, "");
   const apiKey = trim(process.env.ERPNEXT_SUPPORT_API_KEY || process.env.ERPNEXT_API_KEY);
@@ -3047,7 +3048,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const platforms = createSupportPlatformService({ rootDir, erpSite, configuration: platformConfiguration,
     expectedEnvironment: nativeEnvironment, expectedOrigin: runtimePublicOrigin,
     applicationId: nativeMutationRuntimeIdentity?.applicationId || null,
-    assetRoot: platformAssetRoot, authorizeStaff: async request => {
+    assetRoot: platformAssetRoot, downloadManifestFile: platformDownloadsManifestFile, downloadRoot: platformDownloadsRoot,
+    authorizeStaff: async request => {
       const current = await requireSession(request);
       requireCapability(current, "staff:tasks:read");
       return { ...current, erpSite };

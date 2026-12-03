@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { createSupportDownloadCatalog } from "./support-platform-downloads.js";
 import { readFileSync, existsSync, realpathSync, lstatSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { normalizeErpSite } from "./support-work-items.js";
@@ -29,7 +31,8 @@ const publicConfiguration = configuration => {
 
 /** Runtime-owned environment/origin/identity; HTTP input cannot select a production profile. */
 export function createSupportPlatformService({ rootDir, erpSite: configuredSite, configuration = null,
-  assetRoot = null, authorizeStaff, expectedEnvironment = "DEV", expectedOrigin = null, applicationId = null } = {}) {
+  assetRoot = null, downloadManifestFile = null, downloadRoot = null, authorizeStaff,
+  expectedEnvironment = "DEV", expectedOrigin = null, applicationId = null } = {}) {
   const erpSite = normalizeErpSite(configuredSite);
   if (typeof authorizeStaff !== "function" || typeof rootDir !== "string" ||
       !["DEV", "PRODUCTION"].includes(expectedEnvironment))
@@ -39,6 +42,7 @@ export function createSupportPlatformService({ rootDir, erpSite: configuredSite,
   if (production && (!expectedOrigin || !packageId || packageId === "ai.abit.supportportal.dev"))
     throw error("Production platform origin and package identity must be explicitly bound to the runtime.", 503);
   const profileOptions = { expectedEnvironment, expectedOrigin, applicationId: packageId };
+  const downloads = createSupportDownloadCatalog({ manifestFile: downloadManifestFile, downloadRoot, ...profileOptions });
   const configured = configuration == null || configuration.reviewed !== true ? null :
     validateSupportPlatformConfiguration(configuration, profileOptions);
   // Recheck production review expiry whenever capabilities or static entry metadata are served.
@@ -79,12 +83,16 @@ export function createSupportPlatformService({ rootDir, erpSite: configuredSite,
     try { assertPackagedProfile(active); for (const name of Object.keys(names)) readAsset(name); return true; }
     catch { return false; }
   };
-  async function getState(request) {
+  async function requireStaff(request) {
     const identity = await authorizeStaff(request);
     requireCapability(identity, "staff:tasks:read");
     if (identity?.erpSite !== erpSite || identity.accountKind !== "Staff" ||
         !Array.isArray(identity.roles) || !identity.roles.includes("Assignee") || identity.roles.includes("Client"))
       throw error("Current Support Staff authorization is required.", 403);
+    return identity;
+  }
+  async function getState(request) {
+    const identity = await requireStaff(request);
     const active = currentConfiguration(), available = Boolean(active && artifactsPresent(active));
     return immutable({
       identity: { erpSite, erpUser: identity.erpUser, accountKind: identity.accountKind,
@@ -97,6 +105,7 @@ export function createSupportPlatformService({ rootDir, erpSite: configuredSite,
       serviceWorkerUrl: available ? basePath + "sw.js" : null,
       bootstrapUrl: available ? basePath + "bootstrap.js" : null,
       userActionRequired: true,
+      downloads: await downloads.getState(),
       native: { windows: "acceptance-pending", android: "acceptance-pending", macos: "acceptance-pending",
         iphone: "acceptance-pending", ipad: "acceptance-pending" },
       installedWorkflowVerified: false,
@@ -124,7 +133,11 @@ export function createSupportPlatformService({ rootDir, erpSite: configuredSite,
       "default-src 'none'; style-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     return { status: 200, headers, body: readAsset(name) };
   }
-  return Object.freeze({ getState, staticAsset, basePath });
+  async function openDownload(request, id) {
+    await requireStaff(request);
+    return downloads.openDownload(id);
+  }
+  return Object.freeze({ getState, openDownload, staticAsset, basePath });
 }
 
 /** Existing authenticated requests supply Staff identity; install assets use only the selected profile route. */
@@ -133,9 +146,20 @@ export function createSupportPlatformRoutes({ service, sendJson } = {}) {
       typeof sendJson !== "function") throw error("Platform service and response adapter are required.", 503);
   return async (request, response, url) => {
     const pathname = url.pathname;
-    if (pathname !== "/api/support/platforms" && !pathname.startsWith(service.basePath || "/support-dev/")) return false;
+    const isDownload = pathname.startsWith("/api/support/platforms/downloads/");
+    if (pathname !== "/api/support/platforms" && !isDownload && !pathname.startsWith(service.basePath || "/support-dev/")) return false;
     try {
-      if (request.method !== "GET") throw error("Method not allowed.", 405);
+      if (request.method !== "GET" && !(isDownload && request.method === "HEAD")) throw error("Method not allowed.", 405);
+      if (isDownload) {
+        const id = pathname.slice("/api/support/platforms/downloads/".length);
+        const download = await service.openDownload(request, id);
+        try {
+          response.writeHead(download.status, download.headers);
+          if (request.method === "HEAD") response.end();
+          else await pipeline(download.handle.createReadStream({ start: 0, autoClose: false, highWaterMark: 64 * 1024 }), response);
+        } finally { await download.handle.close(); }
+        return true;
+      }
       if (pathname === "/api/support/platforms") sendJson(response, 200, await service.getState(request));
       else {
         const asset = service.staticAsset(pathname);
@@ -143,6 +167,7 @@ export function createSupportPlatformRoutes({ service, sendJson } = {}) {
         response.writeHead(asset.status, asset.headers); response.end(asset.body);
       }
     } catch (failure) {
+      if (response.headersSent) { response.destroy(failure); return true; }
       sendJson(response, failure.status || 500, { success: false,
         error: failure.status ? failure.message : "Support platform configuration is unavailable." });
     }

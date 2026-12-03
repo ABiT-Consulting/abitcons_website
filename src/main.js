@@ -4,12 +4,12 @@ import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./sup
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
-import { createSupportPlatformInstallController, renderSupportPlatformControls } from "./support-platforms-ui.js";
+import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
@@ -787,6 +787,13 @@ if (supportPortal) {
   const sidebarLinks = document.createElement("div");
   sidebarLinks.className = "sp-sidebar-links";
   sidebarNav?.after(sidebarLinks);
+  // The original Support buttons remain in their original nav and order.
+  const devPulseTemplate = document.createElement("template");
+  devPulseTemplate.innerHTML = renderSupportDevPulseNavigation();
+  const devPulseNav = devPulseTemplate.content.firstElementChild;
+  sidebarNav?.after(devPulseNav);
+  const devPulseButtons = Array.from(devPulseNav.querySelectorAll("[data-support-tab]"));
+  supportTabButtons.push(...devPulseButtons);
   const sidebarFooter = supportPortal.querySelector(".support-app-sidebar__footer");
   if (sidebarFooter) sidebarFooter.innerHTML =
     '<div class="sp-help">'+icon("chat")+'<div><strong>Need help?</strong><small>ABiT support team</small></div></div>'+
@@ -808,6 +815,16 @@ if (supportPortal) {
   let verifiedSupportUser = null;
   let verifiedSessionToken = "";
   let activeSupportTabName = "dashboard";
+  const syncDevPulseNavigation = ({ revealActive = false } = {}) => {
+    const state = supportDevPulseMenuState({
+      isStaff: verifiedSupportAccess.isStaff,
+      visibleTabs: devPulseButtons.filter(button => !button.hidden).map(button => button.dataset.supportTab),
+      activeTab: activeSupportTabName, expanded: devPulseNav.open, revealActive,
+    });
+    devPulseNav.hidden = !state.visible;
+    devPulseNav.open = state.expanded;
+    devPulseNav.classList.toggle("has-active-child", state.active);
+  };
   let personalTasks = [];
   let personalTaskOverview = null;
   let personalTaskFilters = {};
@@ -819,28 +836,14 @@ if (supportPortal) {
   staffView.hidden = true;
   supportViews[0]?.parentElement?.append(staffView);
   supportViews.push(staffView);
-  const staffNav = document.createElement("button");
-  staffNav.className = "support-app-nav__item";
-  staffNav.type = "button";
-  staffNav.dataset.supportTab = "my-tasks";
-  staffNav.innerHTML = '<span aria-hidden="true">'+icon("tasks")+'</span>My Tasks';
-  staffNav.hidden = true;
-  sidebarNav?.querySelector('[data-support-tab="tasks"]')?.after(staffNav);
-  supportTabButtons.push(staffNav);
+  const staffNav = devPulseNav.querySelector('[data-support-tab="my-tasks"]');
   const applicationsView = document.createElement("section");
   applicationsView.className = "support-view";
   applicationsView.dataset.supportView = "applications";
   applicationsView.hidden = true;
   supportViews[0]?.parentElement?.append(applicationsView);
   supportViews.push(applicationsView);
-  const applicationsNav = document.createElement("button");
-  applicationsNav.className = "support-app-nav__item";
-  applicationsNav.type = "button";
-  applicationsNav.dataset.supportTab = "applications";
-  applicationsNav.innerHTML = '<span aria-hidden="true">'+icon("folder")+'</span>Applications';
-  applicationsNav.hidden = true;
-  staffNav.after(applicationsNav);
-  supportTabButtons.push(applicationsNav);
+  const applicationsNav = devPulseNav.querySelector('[data-support-tab="applications"]');
   const hasFreshApplicationAccess = () => Boolean(verifiedSupportAccess.isAdmin && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
   const applicationsController = createSupportApplicationsController({
@@ -905,14 +908,7 @@ if (supportPortal) {
   internalView.hidden = true;
   supportViews[0]?.parentElement?.append(internalView);
   supportViews.push(internalView);
-  const internalNav = document.createElement("button");
-  internalNav.className = "support-app-nav__item";
-  internalNav.type = "button";
-  internalNav.dataset.supportTab = "internal-task";
-  internalNav.innerHTML = '<span aria-hidden="true">'+icon("plus")+'</span>New Internal Task';
-  internalNav.hidden = true;
-  staffNav.after(internalNav);
-  supportTabButtons.push(internalNav);
+  const internalNav = devPulseNav.querySelector('[data-support-tab="internal-task"]');
   const hasFreshInternalAccess = () => Boolean(verifiedSupportAccess.canCreateInternalTask && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
   let internalRecoveryStorage = null;
@@ -980,14 +976,11 @@ if (supportPortal) {
   });
   const operationViews = {};
   const operationNavs = {};
-  for (const [tab, label] of [["assignments", "Approve and Assign"], ["time", "My Time"]]) {
+  for (const tab of ["assignments", "time"]) {
     const view = document.createElement("section");
     view.className = "support-view"; view.dataset.supportView = tab; view.hidden = true;
     supportViews[0]?.parentElement?.append(view); supportViews.push(view); operationViews[tab] = view;
-    const nav = document.createElement("button");
-    nav.className = "support-app-nav__item"; nav.type = "button"; nav.dataset.supportTab = tab;
-    nav.innerHTML = '<span aria-hidden="true">' + icon(tab === "time" ? "clock" : "tasks") + "</span>" + label; nav.hidden = true; internalNav.after(nav);
-    supportTabButtons.push(nav); operationNavs[tab] = nav;
+    operationNavs[tab] = devPulseNav.querySelector('[data-support-tab="' + tab + '"]');
   }
   const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
@@ -1061,10 +1054,7 @@ if (supportPortal) {
   const reportsView = document.createElement("section");
   reportsView.className = "support-view"; reportsView.dataset.supportView = "reports"; reportsView.hidden = true;
   supportViews[0]?.parentElement?.append(reportsView); supportViews.push(reportsView);
-  const reportsNav = document.createElement("button");
-  reportsNav.type = "button"; reportsNav.className = "support-app-nav__item";
-  reportsNav.dataset.supportTab = "reports"; reportsNav.innerHTML = '<span aria-hidden="true">' + icon("clock") + "</span>Time Reports"; reportsNav.hidden = true;
-  operationNavs.time.after(reportsNav); supportTabButtons.push(reportsNav);
+  const reportsNav = devPulseNav.querySelector('[data-support-tab="reports"]');
   const reportsController = createSupportReportsController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     download: async (path, payload) => {
@@ -1112,10 +1102,7 @@ if (supportPortal) {
   const commandView = document.createElement("section");
   commandView.className = "support-view"; commandView.dataset.supportView = "assistant"; commandView.hidden = true;
   supportViews[0]?.parentElement?.append(commandView); supportViews.push(commandView);
-  const commandNav = document.createElement("button");
-  commandNav.type = "button"; commandNav.className = "support-app-nav__item";
-  commandNav.dataset.supportTab = "assistant"; commandNav.innerHTML = '<span aria-hidden="true">' + icon("chat") + "</span>Assistant"; commandNav.hidden = true;
-  reportsNav.after(commandNav); supportTabButtons.push(commandNav);
+  const commandNav = devPulseNav.querySelector('[data-support-tab="assistant"]');
   const commandController = createSupportCommandController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     onChange: state => {
@@ -1197,10 +1184,7 @@ if (supportPortal) {
   const platformView = document.createElement("section");
   platformView.className = "support-view"; platformView.dataset.supportView = "install"; platformView.hidden = true;
   supportViews[0]?.parentElement?.append(platformView); supportViews.push(platformView);
-  const platformNav = document.createElement("button");
-  platformNav.type = "button"; platformNav.className = "support-app-nav__item";
-  platformNav.dataset.supportTab = "install"; platformNav.innerHTML = '<span aria-hidden="true">' + icon("plus") + "</span>Install App"; platformNav.hidden = true;
-  commandNav.after(platformNav); supportTabButtons.push(platformNav);
+  const platformNav = devPulseNav.querySelector('[data-support-tab="install"]');
   let platformController = null, platformState = null, platformSession = "", platformGeneration = 0, platformBusy = false;
   const clearPlatform = () => {
     platformGeneration++; platformController?.dispose(); platformController = null;
@@ -1240,6 +1224,61 @@ if (supportPortal) {
     } finally { if (generation === platformGeneration) platformBusy = false; }
   };
   platformView.addEventListener("click", async event => {
+    const button = event.target.closest("[data-platform-download]");
+    if (!button || button.disabled || platformBusy || !syncPlatformIdentity()) return;
+    const generation = platformGeneration, session = platformSession, token = verifiedSessionToken;
+    const identity = verifiedSupportUser, originalLabel = button.textContent;
+    const assertCurrent = () => {
+      if (generation !== platformGeneration || session !== platformSession || !freshOperations() ||
+          !verifiedSupportAccess.isStaff || verifiedSessionToken !== token || getStoredAuthToken() !== token ||
+          verifiedSupportUser?.erpUser !== identity.erpUser || verifiedSupportUser?.erpSite !== identity.erpSite)
+        throw Object.assign(new Error("Support session changed. Sign in before downloading an app."), { status: 409 });
+    };
+    platformBusy = true; button.disabled = true; button.textContent = "Verifying download…";
+    const status = () => platformView.querySelector("[data-support-platform-status]");
+    if (status()) status().textContent = "Checking the current release and verifying your app download…";
+    try {
+      const fresh = await apiJsonRequest("/api/support/platforms", { auth: true, allowPhpFallback: false });
+      assertCurrent();
+      const result = await downloadSupportPlatformPackage({
+        identity, state: fresh, id: button.dataset.platformDownload,
+        fetchPackage: async path => {
+          assertCurrent();
+          const url = new URL(apiBaseUrl + path, window.location.origin);
+          if (url.origin !== window.location.origin || url.pathname !== path || url.search || url.hash)
+            throw new Error("App downloads must use this Support Portal's authenticated connection.");
+          const response = await fetch(url.href, { method: "GET", credentials: "same-origin",
+            cache: "no-store", redirect: "error", headers: { Authorization: "Bearer " + token } });
+          assertCurrent();
+          return response;
+        },
+        onDownload: (blob, fileName) => {
+          assertCurrent();
+          const url = URL.createObjectURL(blob), anchor = document.createElement("a");
+          anchor.href = url; anchor.download = fileName; anchor.hidden = true;
+          try { document.body.append(anchor); anchor.click(); }
+          finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+        },
+      });
+      assertCurrent();
+      platformState = fresh;
+      if (status()) status().textContent = result.fileName + " was verified. Your browser is saving the download.";
+    } catch (failure) {
+      if (generation !== platformGeneration || session !== platformSession || getStoredAuthToken() !== token) return;
+      if ([401, 403].includes(failure.status)) {
+        renderSignedOut();
+        setAlert(failure.status === 401 ? "Your session expired. Sign in again." : "App download access changed. Refreshing your workspace.", true, "workspace");
+        if (failure.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+        return;
+      }
+      if (status()) status().textContent = failure.message || "The app could not be verified. Please try again.";
+    } finally {
+      if (generation === platformGeneration) {
+        platformBusy = false; button.disabled = false; button.textContent = originalLabel;
+      }
+    }
+  });
+  platformView.addEventListener("click", async event => {
     const button = event.target.closest('[data-support-platform-action="install-pwa"]');
     if (!button || button.disabled || platformBusy || !syncPlatformIdentity() || !platformController) return;
     const generation = platformGeneration; platformBusy = true; button.disabled = true;
@@ -1259,10 +1298,7 @@ if (supportPortal) {
   const messagingView = document.createElement("section");
   messagingView.className = "support-view"; messagingView.dataset.supportView = "messaging"; messagingView.hidden = true;
   supportViews[0]?.parentElement?.append(messagingView); supportViews.push(messagingView);
-  const messagingNav = document.createElement("button");
-  messagingNav.type = "button"; messagingNav.className = "support-app-nav__item";
-  messagingNav.dataset.supportTab = "messaging"; messagingNav.innerHTML = '<span aria-hidden="true">' + icon("bell") + "</span>Messaging"; messagingNav.hidden = true;
-  applicationsNav.after(messagingNav); supportTabButtons.push(messagingNav);
+  const messagingNav = devPulseNav.querySelector('[data-support-tab="messaging"]');
   const hasFreshMessagingAccess = () => Boolean(verifiedSupportAccess.isAdmin && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
   const messagingController = createSupportMessagingController({
@@ -1459,7 +1495,7 @@ if (supportPortal) {
     }
   };
 
-  const activateSupportTab = (tabName = "dashboard") => {
+  const activateSupportTab = (tabName = "dashboard", { preserveMenuExpansion = false } = {}) => {
     const applicationAccess = syncApplicationIdentity();
     syncInternalIdentity();
     syncOperationsIdentity();
@@ -1478,6 +1514,7 @@ if (supportPortal) {
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-current", active ? "page" : "false");
     });
+    syncDevPulseNavigation({ revealActive: !preserveMenuExpansion });
     supportViews.forEach((view) => {
       const active = view.dataset.supportView === validTab;
       view.hidden = !active;
@@ -2008,6 +2045,9 @@ if (supportPortal) {
     staffView.innerHTML = "";
     staffView.hidden = true;
     staffNav.hidden = true;
+    devPulseNav.hidden = true;
+    devPulseNav.open = false;
+    devPulseNav.classList.remove("has-active-child");
     adminPanel.innerHTML = "";
     adminPanel.hidden = true;
     dashboardView?.classList.remove("is-admin-dashboard");
@@ -2148,7 +2188,9 @@ if (supportPortal) {
       renderProjects(overview.projects);
       renderProjectOptions(overview.projects);
       renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
-      activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName);
+      if (needsLanding) devPulseNav.open = false;
+      activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName,
+        { preserveMenuExpansion: !needsLanding });
       const updated = formatSyncTime(overview.summary?.lastUpdated);
       // Personal assignment notices stay in My Tasks and its dashboard card.
       // Other Staff views must not inherit a fatal banner from that partial list.
