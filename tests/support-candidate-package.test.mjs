@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,chmodSync,symlinkSync } from "node:fs";
 import { dirname,join } from "node:path";
 import { tmpdir, hostname, userInfo } from "node:os";
@@ -343,8 +343,17 @@ test("production external-time installation plan never receives ledger access or
   // The actual native parser, without loading/starting/installing any unit. A
   // negative control reproduces the failed real deployment missed by mocks.
   const unitPath=join(base,value.host.serviceName);
-  const verifyUnit=()=>execFileSync("systemd-analyze",["verify","--man=no",unitPath],{
-    encoding:"utf8",timeout:15000,stdio:["ignore","pipe","pipe"]});
+  const verifyUnit=()=>{
+    const native=spawnSync("systemd-analyze",["verify","--man=no",unitPath],{
+      encoding:"utf8",timeout:15000,stdio:["ignore","pipe","pipe"]});
+    const diagnostics=String(native.stdout||"")+String(native.stderr||"");
+    // Invalid EnvironmentFile can be ignored with exit status 0. Treat native
+    // parser diagnostics as failures as well as a nonzero process status.
+    if(native.error||native.status!==0||/not absolute|failed to parse|ignoring|unknown key|bad unit file setting/i.test(diagnostics))
+      throw Object.assign(new Error("Native service definition rejected or ignored a setting"),{
+        stderr:diagnostics,status:native.status,cause:native.error});
+    return native;
+  };
   await t.test("generated production service passes native systemd parsing",()=>{
     writeFileSync(unitPath,plan.service,{mode:0o600});
     assert.doesNotThrow(verifyUnit);
@@ -354,6 +363,11 @@ test("production external-time installation plan never receives ledger access or
     writeFileSync(unitPath,broken,{mode:0o600});
     assert.throws(verifyUnit,error=>
       /WorkingDirectory=.*path is not absolute|WorkingDirectory=.*not absolute|path is not absolute/.test(String(error.stderr)));
+  });
+  await t.test("native systemd parser rejects ignored quoted scalar EnvironmentFile even with exit zero",()=>{
+    const broken=plan.service.replace(/^EnvironmentFile=.*$/m,'EnvironmentFile="'+environmentFile+'"');
+    writeFileSync(unitPath,broken,{mode:0o600});
+    assert.throws(verifyUnit,error=>/not absolute|ignoring/i.test(String(error.stderr)));
   });
   value.deployment.ledgerRoot="/must-not-access/legacy-ledger";
   writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
