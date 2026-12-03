@@ -1,0 +1,75 @@
+# Manual Support origin control on the already registered Windows agent.
+# The historical IIS release is not used.
+trigger: none
+pr: none
+
+parameters:
+  - name: operation
+    type: string
+    default: Readiness
+    values: [Readiness, QuiesceCapture]
+
+name: support-windows-$(Date:yyyyMMdd).$(Rev:r)
+
+pool:
+  name: Default
+  demands:
+    - Agent.Name -equals DEV-02
+    - Agent.OS -equals Windows_NT
+
+jobs:
+  - job: SupportWindowsOrigin
+    displayName: Guard the exact existing Windows Support origin
+    timeoutInMinutes: 10
+    steps:
+      - checkout: none
+      - task: PowerShell@2
+        displayName: Run exact sealed Support origin operation
+        inputs:
+          targetType: inline
+          script: |
+            $ErrorActionPreference = 'Stop'
+            if ($env:COMPUTERNAME -cne 'DEV-02' -or $env:AGENT_ID -ne '206') {
+              throw 'Unexpected Windows host or Azure agent.'
+            }
+            if ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+              throw 'Unexpected existing agent identity.'
+            }
+            if ($env:SUPPORT_ORIGIN_OPERATION -notin @('Readiness','QuiesceCapture')) {
+              throw 'Unknown fixed operation.'
+            }
+            if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) { throw 'Azure job token missing.' }
+            $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
+            $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
+            $expected = '8dc0423f1b51835af496d10c6cb990dd109b686709d52f0e8019929b6f00f9a3'
+            foreach ($path in @($source,(Split-Path -Parent $target))) {
+              $item = Get-Item -LiteralPath $path
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse path rejected.' }
+            }
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'Reviewed helper source hash differs.'
+            }
+            if (Test-Path -LiteralPath $target) {
+              if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+                throw 'Existing sealed helper differs; no overwrite.'
+              }
+            } else {
+              Copy-Item -LiteralPath $source -Destination $target -ErrorAction Stop
+            }
+            $security = New-Object System.Security.AccessControl.FileSecurity
+            $security.SetAccessRuleProtection($true,$false)
+            $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+            $security.SetOwner($system)
+            foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+              $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+              $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,'FullControl','Allow')
+              $security.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $target -AclObject $security
+            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'Sealed helper hash differs.'
+            }
+            & $target -Operation $env:SUPPORT_ORIGIN_OPERATION
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          SUPPORT_ORIGIN_OPERATION: ${{ parameters.operation }}

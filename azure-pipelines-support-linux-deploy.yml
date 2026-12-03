@@ -1,5 +1,5 @@
 # Manual dedicated-agent readiness and explicitly isolated service rollback rehearsal.
-# Public-route activation is not performed by this pipeline.
+# Exact production activation uses only its separately sealed root-owned fixed unit.
 # The tested application identity is pinned independently of this YAML's Git revision.
 trigger: none
 pr: none
@@ -11,6 +11,7 @@ parameters:
     values:
       - readiness
       - rollbackRehearsal
+      - activateProduction
 
 name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -41,13 +42,14 @@ jobs:
             import fs from 'node:fs';
             import os from 'node:os';
 
+            const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const expected = Object.freeze({
               projectId: 'dbd9c8f3-4866-4d86-b98d-d274870f7ff9',
               definitionId: 194,
-              buildId: 10850,
-              sourceRevision: '383b4176e5518382926a6b2d141e5672d1f15ba8',
+              buildId: rehearsal ? 10850 : 10851,
+              sourceRevision: rehearsal ? '383b4176e5518382926a6b2d141e5672d1f15ba8' : '3f4f9de9bc865e37aed842ac3dc13e3beb672e9b',
               sourceBranch: 'refs/heads/dev/support-v2-w01-20261201',
-              artifactId: 6026,
+              artifactId: rehearsal ? 6026 : 6030,
               artifactName: 'support-dev-candidate'
             });
             assert.equal(os.hostname(), 'abit-dev-linux', 'Unexpected deployment host');
@@ -119,6 +121,7 @@ jobs:
         env:
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           PIPELINE_DEFINITION_SOURCE_REVISION: $(Build.SourceVersion)
+          SUPPORT_RELEASE_OPERATION: ${{ parameters.operation }}
 
       - ${{ if eq(parameters.operation, 'rollbackRehearsal') }}:
         - task: Bash@3
@@ -180,5 +183,60 @@ jobs:
               assert.equal(receipt.productionServiceChanged, false);
               assert.equal(receipt.liveDevPulseChanged, false);
               assert.equal(receipt.syntheticBusinessDependencies, true);
+              console.log(JSON.stringify(receipt, null, 2));
+              NODE
+
+      - ${{ if eq(parameters.operation, 'activateProduction') }}:
+        - task: Bash@3
+          displayName: Activate the exact root-sealed Support production release
+          inputs:
+            targetType: inline
+            script: |
+              set -euo pipefail
+              umask 077
+              /usr/local/bin/node --input-type=module <<'NODE'
+              import assert from 'node:assert/strict';
+              import fs from 'node:fs';
+              import { execFileSync } from 'node:child_process';
+              const unit = 'abit-support-release-production.service';
+              const planPath = '/opt/abit-support/control/activation-plan.json';
+              function sealed(path, directory = false) {
+                const stat = fs.lstatSync(path);
+                assert.equal(fs.realpathSync(path), path);
+                assert.equal(stat.uid, 0);
+                assert.equal(stat.mode & 0o022, 0);
+                assert.equal(directory ? stat.isDirectory() : stat.isFile(), true);
+                assert.equal(stat.isSymbolicLink(), false);
+              }
+              sealed('/etc/systemd/system/' + unit);
+              const deadline = Date.now() + 180000;
+              while (!fs.existsSync(planPath) && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+              }
+              assert.equal(fs.existsSync(planPath), true, 'Exact sealed activation plan is not ready; no service start');
+              sealed(planPath);
+              execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
+                { encoding: 'utf8', timeout: 330000, stdio: ['ignore', 'pipe', 'pipe'] });
+              const props = Object.fromEntries(execFileSync('/usr/bin/systemctl',
+                ['show', unit, '--property=ActiveState,SubState,Result,ExecMainStatus'],
+                { encoding: 'utf8', timeout: 10000 }).trim().split('\n').map(line => {
+                  const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)];
+                }));
+              assert.equal(props.ActiveState, 'active');
+              assert.equal(props.SubState, 'exited');
+              assert.equal(props.Result, 'success');
+              assert.equal(props.ExecMainStatus, '0');
+              const receiptPath = '/run/abit-support-release/production-result.json';
+              sealed('/run/abit-support-release', true); sealed(receiptPath);
+              const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+              assert.equal(receipt.evidenceKind, 'SUPPORT_PRODUCTION_RELEASE');
+              assert.equal(receipt.buildId, 10851);
+              assert.equal(receipt.sourceRevision, '3f4f9de9bc865e37aed842ac3dc13e3beb672e9b');
+              assert.equal(receipt.artifactId, 6030);
+              assert.equal(receipt.artifactDigest, '5d6188cc173f4bd27f244ac275b4a7b9e16855bf8dcdc17dd30604935c01769e');
+              assert.equal(receipt.releaseId, 'support-prod-20261203-3f4f9de9');
+              for (const key of ['backendIdentityVerified', 'applicationSeedVerified', 'transportVerified', 'publicOriginVerified']) {
+                assert.equal(receipt[key], true, key + ' is not verified');
+              }
               console.log(JSON.stringify(receipt, null, 2));
               NODE
