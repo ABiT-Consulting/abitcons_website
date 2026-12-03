@@ -15,6 +15,7 @@ parameters:
       - upgradeProduction
       - internalTimeUpgrade
       - menuDownloadsUpgrade
+      - verifyMenuDownloads
 
 name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -49,7 +50,7 @@ jobs:
             // Production binds the separately validated cached-Client compatibility correction.
             const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const internalTime = process.env.SUPPORT_RELEASE_OPERATION === 'internalTimeUpgrade';
-            const menuDownloads = process.env.SUPPORT_RELEASE_OPERATION === 'menuDownloadsUpgrade';
+            const menuDownloads = ['menuDownloadsUpgrade', 'verifyMenuDownloads'].includes(process.env.SUPPORT_RELEASE_OPERATION);
             const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime || menuDownloads;
             let upgradePlan;
             if (upgrade) {
@@ -323,6 +324,179 @@ jobs:
               }
               console.log(JSON.stringify(receipt, null, 2));
               NODE
+
+      - ${{ if eq(parameters.operation, 'verifyMenuDownloads') }}:
+        - task: Bash@3
+          displayName: Verify the activated Support menu and app downloads without changing runtime
+          inputs:
+            targetType: inline
+            script: |
+              set -euo pipefail
+              umask 077
+              /usr/local/bin/node --input-type=module <<'NODE'
+              import assert from 'node:assert/strict';
+              import fs from 'node:fs';
+              import path from 'node:path';
+              import { createHash } from 'node:crypto';
+
+              const contractPath = '/opt/abit-support/control/menu-downloads-public-verification.json';
+              const expectedContractSha256 = 'cbfa55f23364a7e5849dce4b919afdacfb4b86696229fdebd3991a471c19d28f';
+              const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+              const st = fs.lstatSync(contractPath);
+              assert.equal(fs.realpathSync(contractPath), contractPath);
+              assert.equal(st.isFile(), true); assert.equal(st.isSymbolicLink(), false);
+              assert.equal(st.uid, 0); assert.equal(st.nlink, 1); assert.equal(st.mode & 0o022, 0);
+              assert.ok(st.size > 0 && st.size <= 65536, 'Unexpected public verification input size');
+              const fd = fs.openSync(contractPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+              let raw;
+              try {
+                const opened = fs.fstatSync(fd);
+                assert.equal(opened.dev, st.dev); assert.equal(opened.ino, st.ino);
+                raw = fs.readFileSync(fd);
+                const after = fs.fstatSync(fd);
+                for (const key of ['dev', 'ino', 'uid', 'mode', 'nlink', 'size', 'mtimeMs']) assert.equal(after[key], st[key]);
+              } finally { fs.closeSync(fd); }
+              assert.equal(raw.length, st.size);
+              assert.equal(hash(raw), expectedContractSha256, 'Root-sealed public input differs');
+              const contract = JSON.parse(raw);
+              assert.equal(contract.version, 1);
+              assert.equal(contract.evidenceKind, 'SUPPORT_MENU_DOWNLOADS_PUBLIC_RECONCILIATION');
+              assert.equal(contract.sourceRevision, '9bf407aa7d2ebb33e1d583a6d289cd665ae56954');
+              assert.equal(contract.buildId, 10897); assert.equal(contract.artifactId, 6094);
+              assert.equal(contract.releaseId, 'support-prod-20261203-9bf407aa');
+              assert.equal(contract.failedDeploymentBuildId, 10900);
+              assert.equal(contract.failedEvidenceSha256, '77990353c39980bd8082e2c33e30ac1da7bb58e592a202ed12a1cb6d4a6a0fa1');
+              assert.equal(contract.publishedEvidenceSha256, '45d283ca317109afad65a0e71afad1f18df3fdc210855e63a14b35daf8aebc49');
+              assert.equal(contract.publicOrigin, 'https://support.abit.ai');
+              assert.equal(contract.healthPath, '/api/health');
+              assert.deepEqual(contract.manifestSerialization, {
+                packagedBytes: 457,
+                packagedSha256: 'edfe89dffd1f5d53dc190bc466644cb0f0af390dd4872ffb88a6039ea45ba6a2',
+                serializedBytes: 349,
+                serializedSha256: '6df0b5fa1e7c5dfe6394bb561939fe498845d7add8385905bb1a1ebfbc26bb45',
+                method: 'JSON.stringify(parsedPackagedManifest)+LF'
+              });
+              const cutoverKeys = ['zeroWorkGatePassed', 'noUserTimerPaused', 'backendIdentityVerified',
+                'persistentStateIdentityVerified', 'sameLedgerVerified', 'ownerIdentityPreserved',
+                'transportVerified', 'retirementVerified', 'packageAssetsVerified'];
+              assert.deepEqual(Object.keys(contract.cutoverProof).sort(), [...cutoverKeys].sort());
+              for (const key of cutoverKeys) assert.equal(contract.cutoverProof[key], true);
+              function publicUrl(relative) {
+                assert.equal(typeof relative, 'string');
+                assert.ok(relative.startsWith('/') && !relative.includes('//') && !relative.includes('..'));
+                assert.equal(/[\u0000-\u0020\\?#%]/.test(relative), false);
+                const url = new URL(relative, contract.publicOrigin);
+                assert.equal(url.origin, contract.publicOrigin); assert.equal(url.pathname, relative);
+                return url.href;
+              }
+              async function readPublic(relative, limit) {
+                const url = publicUrl(relative);
+                const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+                assert.equal(response.status, 200, 'Public GET failed: ' + relative);
+                assert.equal(response.url, url);
+                const reader = response.body.getReader(); const chunks = []; let bytes = 0;
+                try {
+                  while (true) {
+                    const next = await reader.read(); if (next.done) break;
+                    bytes += next.value.byteLength;
+                    if (bytes > limit) { await reader.cancel(); assert.fail('Public response exceeds bound: ' + relative); }
+                    chunks.push(Buffer.from(next.value));
+                  }
+                } finally { reader.releaseLock(); }
+                return { body: Buffer.concat(chunks, bytes), status: response.status };
+              }
+              const healthResponse = await readPublic(contract.healthPath, 65536);
+              const health = JSON.parse(healthResponse.body); const runtime = health.runtime;
+              assert.equal(health.ok, true); assert.equal(runtime.environment, 'PRODUCTION');
+              assert.equal(runtime.sourceRevision, contract.sourceRevision);
+              assert.equal(String(runtime.buildId), String(contract.buildId));
+              assert.equal(runtime.releaseId, contract.releaseId);
+              assert.equal(runtime.timerMode, 'PRODUCTION_HANDOFF'); assert.equal(runtime.ownsTimerWriter, true);
+
+              assert.ok(Array.isArray(contract.publicAssets) && contract.publicAssets.length === 8);
+              const assets = new Map();
+              for (const asset of contract.publicAssets) {
+                publicUrl(asset.path);
+                assert.ok(asset.path.startsWith('/support-app/') || asset.path.startsWith('/assets/'));
+                assert.equal(assets.has(asset.path), false, 'Repeated public asset');
+                assert.ok(Number.isInteger(asset.bytes) && asset.bytes > 0 && asset.bytes <= 16777216);
+                assert.match(asset.sha256, /^[a-f0-9]{64}$/); assets.set(asset.path, asset);
+              }
+              for (const name of ['manifest.webmanifest', 'bootstrap.js', 'sw.js', 'icon-192.png', 'icon-512.png', 'unconfigured.html'])
+                assert.equal(assets.has('/support-app/' + name), true);
+              const manifest = assets.get('/support-app/manifest.webmanifest');
+              assert.equal(manifest.bytes, contract.manifestSerialization.serializedBytes);
+              assert.equal(manifest.sha256, contract.manifestSerialization.serializedSha256);
+
+              assert.equal(contract.html.path, '/');
+              for (const key of ['requiredScriptUrls', 'requiredStyleUrls']) {
+                assert.ok(Array.isArray(contract.html[key]) && contract.html[key].length > 0 && contract.html[key].length <= 12);
+                assert.equal(new Set(contract.html[key]).size, contract.html[key].length);
+                for (const url of contract.html[key]) { publicUrl(url); assert.equal(assets.has(url), true); }
+              }
+              const htmlResponse = await readPublic(contract.html.path, 2097152);
+              const html = htmlResponse.body.toString('utf8');
+              const scriptUrls = [...html.matchAll(/<script\b[^>]*\ssrc\s*=\s*(["'])(.*?)\1[^>]*>/gis)].map(match => match[2]);
+              const stylesheetUrls = [...html.matchAll(/<link\b[^>]*>/gis)].flatMap(match => {
+                const rel = match[0].match(/\srel\s*=\s*(["'])(.*?)\1/i);
+                const href = match[0].match(/\shref\s*=\s*(["'])(.*?)\1/i);
+                return rel && href && rel[2].toLowerCase().split(/\s+/).includes('stylesheet') ? [href[2]] : [];
+              });
+              for (const url of contract.html.requiredScriptUrls) assert.ok(scriptUrls.includes(url), 'Required script missing from public HTML');
+              for (const url of contract.html.requiredStyleUrls) assert.ok(stylesheetUrls.includes(url), 'Required stylesheet missing from public HTML');
+              const publicAssets = [];
+              for (const asset of contract.publicAssets) {
+                const response = await readPublic(asset.path, asset.bytes);
+                assert.equal(response.body.length, asset.bytes, 'Public asset size differs: ' + asset.path);
+                assert.equal(hash(response.body), asset.sha256, 'Public asset bytes differ: ' + asset.path);
+                publicAssets.push({ ...asset, status: response.status });
+              }
+              const expectedDownloads = ['android', 'mac-arm64', 'mac-x64', 'windows-x64'].map(id => '/api/support/platforms/downloads/' + id);
+              assert.deepEqual([...contract.downloadPaths].sort(), expectedDownloads);
+              const signedOutDownloads = [];
+              for (const relative of contract.downloadPaths) {
+                const response = await fetch(publicUrl(relative), {
+                  method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(15000)
+                });
+                assert.equal(response.status, 401, 'Signed-out download must require authentication: ' + relative);
+                signedOutDownloads.push({ path: relative, status: response.status, signedOut: true });
+              }
+              assert.equal(hash(fs.readFileSync(contractPath)), expectedContractSha256, 'Verification input changed');
+              const verificationBuildId = Number(process.env.SUPPORT_VERIFICATION_BUILD_ID);
+              assert.ok(Number.isSafeInteger(verificationBuildId) && verificationBuildId > 10900);
+              assert.match(process.env.SUPPORT_VERIFICATION_YAML_SOURCE || '', /^[a-f0-9]{40}$/);
+              const receipt = {
+                version: 1, evidenceKind: contract.evidenceKind, verifiedAtUtc: new Date().toISOString(),
+                sourceRevision: contract.sourceRevision, buildId: contract.buildId, artifactId: contract.artifactId,
+                releaseId: contract.releaseId, verificationBuildId,
+                verificationYamlSourceRevision: process.env.SUPPORT_VERIFICATION_YAML_SOURCE,
+                contractSha256: expectedContractSha256, failedDeploymentBuildId: contract.failedDeploymentBuildId,
+                failedEvidenceSha256: contract.failedEvidenceSha256, publishedEvidenceSha256: contract.publishedEvidenceSha256,
+                recordedCutoverProof: contract.cutoverProof,
+                publicReleaseVerified: true, verificationOnly: true,
+                publicHealth: { status: 200, sha256: hash(healthResponse.body), environment: runtime.environment,
+                  sourceRevision: runtime.sourceRevision, buildId: String(runtime.buildId),
+                  releaseId: runtime.releaseId, timerMode: runtime.timerMode, ownsTimerWriter: runtime.ownsTimerWriter },
+                html: { ...contract.html, status: 200, sha256: hash(htmlResponse.body) },
+                manifestSerialization: contract.manifestSerialization, publicAssets, signedOutDownloads,
+                activationPerformed: false, servicesChanged: false, nativeWrites: 0, databaseConnectionsOpened: 0,
+                authenticatedClientUiAccepted: false, physicalDeviceAcceptancePerformed: false, fullAcceptanceComplete: false
+              };
+              const temp = process.env.SUPPORT_RECONCILIATION_DIR;
+              assert.ok(temp && path.isAbsolute(temp) && !/[\r\n]/.test(temp));
+              const receiptPath = path.join(temp, 'support-menu-downloads-public-reconciliation.json');
+              fs.writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+              console.log(JSON.stringify(receipt, null, 2));
+              NODE
+          env:
+            SUPPORT_VERIFICATION_BUILD_ID: $(Build.BuildId)
+            SUPPORT_VERIFICATION_YAML_SOURCE: $(Build.SourceVersion)
+            SUPPORT_RECONCILIATION_DIR: $(Agent.TempDirectory)
+        - task: PublishPipelineArtifact@1
+          displayName: Publish the read-only public reconciliation receipt
+          inputs:
+            targetPath: '$(Agent.TempDirectory)/support-menu-downloads-public-reconciliation.json'
+            artifact: support-menu-downloads-public-reconciliation
 
       - ${{ if eq(parameters.operation, 'internalTimeUpgrade') }}:
         - task: Bash@3
