@@ -234,13 +234,20 @@ try {
           for (const type of ["keyDown", "keyUp"])
             await cdp("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
           const collapsedChildFocusable = await evaluate("!!document.activeElement.closest('[data-support-devpulse-nav] [data-support-tab]')");
+          // Tab from the last collapsed control can leave the document. Return
+          // the target to the foreground before the next independent key check.
+          await cdp("Page.bringToFront");
           await evaluate("document.querySelector('[data-support-devpulse-nav] summary').focus()");
-          for (const type of ["keyDown", "keyUp"])
-            await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+          const reopenFocus = await evaluate("({documentFocused:document.hasFocus(),summaryFocused:document.activeElement===document.querySelector('[data-support-devpulse-nav] summary')})");
+          // A complete Enter press includes its character payload. Without it,
+          // CDP emits keydown/keyup but omits native summary activation.
+          await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter",
+            windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+          await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
           const expanded = await snapshot();
-          navigation = { initial, collapsed, expanded, collapsedChildFocusable,
+          navigation = { initial, collapsed, expanded, collapsedChildFocusable, reopenFocus,
             passed: initial.groups === 1 && initial.summary === "DevPulse" && initial.open &&
-              !collapsed.open && !collapsedChildFocusable && expanded.open &&
+              !collapsed.open && !collapsedChildFocusable && reopenFocus.documentFocused && reopenFocus.summaryFocused && expanded.open &&
               JSON.stringify(expanded.legacyTabs) === JSON.stringify(originalTabOrder) &&
               JSON.stringify(expanded.childTabs) === JSON.stringify(fixture.expectedTabs) &&
               expanded.legacyBeforeGroup && expanded.linksAfterGroup };
