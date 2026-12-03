@@ -42,6 +42,7 @@ test("external time reports show a trusted DevPulse action without dead filters,
   assert.doesNotMatch(html, /data-time-report-query|data-time-report-export|name="from"|0 s/);
   const unsafe = { ...external, url: "https://foreign.example/timelog" };
   assert.doesNotMatch(renderSupportReports({ authorized: true, options: { available: false }, externalTimeTracking: unsafe }), /href="https:\/\/foreign/);
+  assert.doesNotMatch(renderSupportReports({ authorized: true, options: { available: false }, externalTimeTracking: null }), /DevPulse/);
 });
 
 test("report fallback metadata refreshes for the same verified user and session without retaining obsolete options", async () => {
@@ -84,6 +85,7 @@ test("assistant fallback metadata refreshes on the same identity and unavailable
     pending: { requestId: "retained-request" }, receipt: { state: "PENDING" } });
   assert.match(html, /retained-request/);
   assert.match(html, /data-command-status/);
+  assert.doesNotMatch(html, /DevPulse/);
 });
 
 test("external timer and unconfigured installation retain useful navigation without Start or install controls", async () => {
@@ -121,6 +123,7 @@ test("external timer and unconfigured installation retain useful navigation with
   const install = renderSupportPlatformControls({ identity, state: { available: false, identity } });
   assert.match(install, /data-staff-go="my-tasks"/);
   assert.doesNotMatch(install, /data-support-platform-action/);
+  assert.doesNotMatch(renderSupportPlatformControls({ identity: { ...identity, externalTimeTracking: null }, state: { available: false } }), /DevPulse/);
 });
 
 test("unconfigured messaging presents channel status without a nonfunctional settings form", () => {

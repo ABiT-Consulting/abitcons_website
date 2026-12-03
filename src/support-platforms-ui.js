@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess, renderSupportStaffPage, renderSupportStaffUnavailable } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage, renderSupportStaffUnavailable } from "./support-staff-ui.js";
 import { installSupportPwa } from "../platforms/support-dev/pwa/install.mjs";
 
 const escapeHtml = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -30,9 +30,11 @@ export function renderSupportPlatformControls({ identity, state } = {}) {
     '<div class="support-staff-actions"><button class="sp-plain-btn support-staff-primary" type="button" data-support-platform-action="install-pwa">Install web app</button></div>' +
     '<p role="status" data-support-platform-status>Choose Install to continue in this browser.</p></section>'
     : renderSupportStaffUnavailable({ title: "Continue using Support in your browser",
-      description: "New Support app installers are not available for this release. Your existing DevPulse apps remain available for time tracking.",
+      description: supportExternalTimeUrl(identity.externalTimeTracking)
+        ? "New Support app installers are not available for this release. Your existing DevPulse apps remain available for time tracking."
+        : "Support app installation is not available in this environment yet. Continue using your tasks, time tracking and reports in this browser.",
       externalTimeTracking: identity.externalTimeTracking, actionLabel: "Open DevPulse",
-      notes: ["Use this website for your assigned tasks and internal work.", "Existing desktop and mobile DevPulse apps remain unchanged.", "New Support downloads will appear here when they are ready."] }) +
+      notes: ["Use this website for your assigned tasks and internal work.", supportExternalTimeUrl(identity.externalTimeTracking) ? "Existing desktop and mobile DevPulse apps remain unchanged." : "Your Support account and permissions stay the same across supported devices.", "New Support downloads will appear here when they are ready."] }) +
       '<p class="support-staff-details" role="status" data-support-platform-status>Installation is not available for this environment yet.</p>';
   return renderSupportStaffPage({ id: "install", title: "Install App", eyebrow: "Your workspace", iconName: "folder",
     description: "Use Support on the devices you work with.", body });

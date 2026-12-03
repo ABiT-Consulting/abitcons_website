@@ -166,3 +166,14 @@ test("W12 legacy source timezone difference is diagnostic and never silently rew
   assert.equal(f.doc.time_logs[0].from_time,"2026-12-02 12:00:00");
   assert.equal(f.doc.time_logs[0].hours,0.01667);
 });
+
+test("reports include single, shared and manual original records once with conserved allocated time",async t=>{
+  const f=readers(t);f.addShared();f.addShared({manual:true,from:f.start+300000});
+  const report=await f.readReport();
+  assert.equal(report.reconciliation.verifiedLegacyDocuments,3);
+  assert.equal(report.reconciliation.nativeDocuments,3);
+  assert.equal(report.totals.seconds,300);
+  const own=await f.own({...f.scope,taskIds:[f.taskId,f.taskId+"-SECOND"]});
+  assert.equal(own.native.verifiedLegacyDocuments,3);
+  assert.ok(Math.abs(own.entries.reduce((sum,row)=>sum+row.seconds,0)-report.totals.erpStoredSeconds)<1e-8);
+});

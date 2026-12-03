@@ -166,3 +166,12 @@ html.support-host .support-staff-screen[data-support-staff-screen] [role=status]
 @media (prefers-reduced-motion:reduce) {
   html.support-host .support-staff-screen[data-support-staff-screen] * { transition: none!important; }
 }
+
+/* Staff refresh failures retain their last-sync context and an explicit retry. */
+html.support-host .support-staff-sync-status { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 18px; padding: 16px 18px; border: 1px solid #e4c786; border-radius: 12px; background: #fff8e8; color: #674c18; font-size: .85rem; line-height: 1.6; }
+html.support-host .support-staff-sync-status[hidden] { display: none; }
+html.support-host .support-staff-sync-status p { margin: 0; overflow-wrap: anywhere; }
+html.support-host .support-staff-sync-status details { margin-top: 6px; font-size: .75rem; }
+html.support-host .support-staff-sync-status button { flex: 0 0 auto; min-height: 42px; padding: 10px 16px; border: 1px solid #d7c397; border-radius: 8px; background: #fff; color: #513c18; font: inherit; font-weight: 650; cursor: pointer; }
+html.support-host .support-staff-sync-status button:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+@media (max-width:700px) { html.support-host .support-staff-sync-status { align-items: stretch; flex-direction: column; } }

@@ -65,12 +65,12 @@ function verifiedScope(identity, erpSite) {
  */
 export function createSupportAssignmentCatalog({
   erpSite: configuredSite, listPage, getWorkItem = () => null,
-  getPrimary = () => null, getApplication = () => null, readOwnTime,
+  getPrimary = () => null, getApplication = () => null, resolveTimeApplication = () => null, readOwnTime,
   now = () => Date.now(), pageSize = 500, maxPages = 400,
   ttlMs = 15000, staleMs = 900000, maxEntries = 100,
 } = {}) {
   const erpSite = normalizeErpSite(configuredSite);
-  if (typeof listPage !== "function" || [getWorkItem, getPrimary, getApplication, now]
+  if (typeof listPage !== "function" || [getWorkItem, getPrimary, getApplication, resolveTimeApplication, now]
     .some(callback => typeof callback !== "function") ||
     (readOwnTime !== undefined && typeof readOwnTime !== "function")) {
     throw new TypeError("Verified catalog read adapters are required.");
@@ -225,7 +225,10 @@ export function createSupportAssignmentCatalog({
       if (workItem && (workItem.erpSite !== erpSite || workItem.erpTaskId !== task.name ||
           !ORIGINS.has(workItem.origin))) throw failure("WorkItem scope could not be verified.");
       const origin = workItem?.origin || "ERP_IMPORT";
-      const primary = getPrimary(task.name);
+      const storedPrimary = getPrimary(task.name);
+      const primary = storedPrimary || (project?.company ? resolveTimeApplication({
+        erpTaskId: task.name, origin, company: project.company, projectId: task.project,
+      }) : null);
       let application = null, applicationStatus = "unmapped";
       if (primary) {
         if (primary.erpSite !== erpSite || primary.erpTaskId !== task.name) {

@@ -341,3 +341,70 @@ test("unknown application schema version fails closed without rewriting existing
   assert.equal(db.prepare("SELECT version FROM support_application_schema").get().version, 99);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='support_applications'").get().n, 0);
 });
+
+test("first time action binds the sole eligible application once without catalog writes", t => {
+  const { registry, db } = fixture(t);
+  const application = registry.createApplication(appInput(), ACTOR);
+  const target = scope("TASK-TIME", { origin: "ERP_IMPORT" });
+  const preview = registry.resolveTimeApplication(target);
+  assert.equal(preview.applicationId, application.id);
+  assert.equal(preview.revision, 0);
+  assert.equal(registry.getPrimary(target.erpTaskId), null);
+  assert.equal(registry.audit({ erpTaskId: target.erpTaskId }).length, 0);
+  const first = registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: application.id });
+  assert.equal(first.revision, 1);
+  assert.deepEqual(registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: application.id }), first);
+  assert.equal(registry.audit({ erpTaskId: target.erpTaskId }).length, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM support_work_item_applications").get().total, 1);
+});
+
+test("time default selection rejects ambiguous, archived, foreign and system-only choices", t => {
+  const { registry } = fixture(t);
+  const target = scope("TASK-AMBIGUOUS", { origin: "ERP_IMPORT" });
+  assert.equal(registry.resolveTimeApplication(target), null);
+  assert.throws(() => registry.ensureTimeApplication(target, { ...ACTOR,
+    expectedApplicationId: UNCLASSIFIED_APPLICATION_ID }), status(409));
+  const first = registry.createApplication(appInput(), ACTOR);
+  registry.createApplication(appInput({ code: "SECOND_APP" }), ACTOR);
+  assert.equal(registry.resolveTimeApplication(target), null);
+  assert.throws(() => registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: first.id }), status(409));
+  assert.equal(registry.resolveTimeApplication({ ...target, company: "Other Company" }), null);
+  assert.equal(registry.resolveTimeApplication({ ...target, projectId: "OTHER-PROJECT" }), null);
+  assert.equal(registry.getPrimary(target.erpTaskId), null);
+  registry.updateApplication(first.id, { state: "ARCHIVED" }, { ...ACTOR, expectedRevision: 1 });
+  assert.throws(() => registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: first.id }), status(409));
+  assert.equal(registry.audit({ erpTaskId: target.erpTaskId }).length, 0);
+});
+
+test("time first-binding never overrides a concurrent explicit mapping or historical snapshot", t => {
+  const { registry } = fixture(t);
+  const first = registry.createApplication(appInput(), ACTOR);
+  const target = scope("TASK-CONCURRENT", { origin: "ERP_IMPORT" });
+  const preview = registry.resolveTimeApplication(target);
+  assert.equal(preview.applicationId, first.id);
+  const second = registry.createApplication(appInput({ code: "EXPLICIT_APP" }), ACTOR);
+  const explicit = registry.assignPrimary({ ...target, applicationId: second.id }, { ...ACTOR, expectedRevision: 0 });
+  const historic = registry.snapshotTime({ entryId: "EXISTING-TIME", erpTaskId: target.erpTaskId,
+    expectedPrimaryRevision: 1 }, ACTOR);
+  assert.throws(() => registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: first.id }), status(409));
+  assert.deepEqual(registry.getPrimary(target.erpTaskId), explicit);
+  assert.deepEqual(registry.getTimeSnapshot("EXISTING-TIME"), historic);
+  assert.equal(registry.resolveTimeApplication(target).applicationId, second.id);
+  assert.equal(registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: second.id }).revision, 1);
+  for (const change of [{ company: "Other Company" }, { projectId: "OTHER-PROJECT" }, { origin: "INTERNAL" }]) {
+    assert.equal(registry.resolveTimeApplication({ ...target, ...change }), null);
+    assert.throws(() => registry.ensureTimeApplication({ ...target, ...change },
+      { ...ACTOR, expectedApplicationId: second.id }), status(409));
+  }
+});
+
+test("time first-binding revalidates application eligibility after a catalog preview", t => {
+  const { registry } = fixture(t);
+  const application = registry.createApplication(appInput(), ACTOR);
+  const target = scope("TASK-REVIEW", { origin: "ERP_IMPORT" });
+  assert.equal(registry.resolveTimeApplication(target).applicationId, application.id);
+  registry.updateApplication(application.id, { projectIds: ["PROJ-B"] }, { ...ACTOR, expectedRevision: 1 });
+  assert.throws(() => registry.ensureTimeApplication(target, { ...ACTOR, expectedApplicationId: application.id }), status(409));
+  assert.equal(registry.getPrimary(target.erpTaskId), null);
+  assert.equal(registry.audit({ erpTaskId: target.erpTaskId }).length, 0);
+});

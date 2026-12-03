@@ -191,7 +191,9 @@ export function renderSupportCommands(state) {
     (state.recording ? '<div class="support-staff-notice" role="status">Recording. Tap Stop recording when finished.</div>' : '') + '</section>'
     : renderSupportStaffUnavailable({
       title: "Use your task and time tools directly",
-      description: "The Support Assistant is not enabled in this workspace yet. Use My Tasks for task work and DevPulse for your existing time tracking.",
+      description: supportExternalTimeUrl(external)
+        ? "The Support Assistant is not enabled in this workspace yet. Use My Tasks for task work and DevPulse for your existing time tracking."
+        : "The Support Assistant is not enabled in this workspace yet. Use My Tasks, My Time and Time Reports to work directly in Support.",
       externalTimeTracking: external, actionLabel: "Open DevPulse",
       notes: ["Assigned Tasks, My Time and Time Reports use your current permissions.", "No command runs without your review.", "Your existing tasks and time entries are preserved."],
     });

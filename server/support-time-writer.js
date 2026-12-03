@@ -152,7 +152,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     if (proof?.verified !== true || proof.erpSite !== erpSite || proof.erpUser !== scope.erpUser) {
       fail(403, "Current timer identity could not be verified.");
     }
-    if (hooks?.validate) await hooks.validate(scope, { stage, intent });
+    if (hooks?.validate) return hooks.validate(scope, { stage, intent });
   };
   const callback = (hook, value) => {
     const output = hook?.(value);
@@ -285,7 +285,15 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
       const nativeSeconds = (Date.parse(line.to_time.replace(" ", "T") + "Z") - Date.parse(line.from_time.replace(" ", "T") + "Z")) / 1000;
       return nativeSeconds !== (segments[index].toMs - segments[index].fromMs) / 1000;
     })) fail(409, "Frozen time crosses a native daylight-saving transition; exact native interval mapping needs review.");
-    await checkIdentity(scope, "save", hooks, intent);
+    const validation = await checkIdentity(scope, "save", hooks, intent);
+    if (validation?.beforeNativeDispatch !== undefined && typeof validation.beforeNativeDispatch !== "function") {
+      fail(503, "The final native assignment validation callback is invalid.");
+    }
+    let dispatchCheckFailure = null;
+    const beforeNativeDispatch = validation?.beforeNativeDispatch ? async () => {
+      try { await validation.beforeNativeDispatch(); }
+      catch (error) { dispatchCheckFailure = error; throw error; }
+    } : undefined;
     const claimed = atomic(db, () => {
       assertSupportLocalTimeMutation(providers, scope, { erpSite });
       const changed = db.prepare("UPDATE support_timer_saves SET state='DISPATCHED',updated_ms=? WHERE session_id=? AND state='PENDING'")
@@ -299,13 +307,23 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
         sessionId: id, intentHash: intent.body_hash,
         legacyEmployeeIntent: !Object.hasOwn(body, "user") && !frozenSchema.identity && valid(body.employee),
         originalErpUser: intent.erp_user, originalEmployee: body.employee || null,
+        ...(beforeNativeDispatch ? { beforeNativeDispatch } : {}),
       }));
       if (!valid(created?.name)) throw new Error("Native Timesheet identity was not returned.");
       db.prepare("UPDATE support_timer_saves SET timesheet=?,updated_ms=? WHERE session_id=? AND state<>'VERIFIED'")
         .run(created.name, now(), id);
       const doc = await providers.readTimesheet(scope, created.name);
       return confirm(scope, id, created.name, doc, hooks) || pending(scope, id, "NATIVE_TIME_MISMATCH", hooks);
-    } catch {
+    } catch (error) {
+      // This exact trusted callback failed before the native adapter's POST.
+      // Its frozen intent is retryable; a transport/response failure still
+      // remains UNCERTAIN and can only reconcile, never post a second time.
+      if (dispatchCheckFailure && error === dispatchCheckFailure) {
+        atomic(db, () => db.prepare(
+          "UPDATE support_timer_saves SET state='PENDING',updated_ms=? WHERE session_id=? AND state='DISPATCHED' AND timesheet IS NULL")
+          .run(now(), id));
+        throw error;
+      }
       return pending(scope, id, "NATIVE_SAVE_UNCERTAIN", hooks);
     }
   };

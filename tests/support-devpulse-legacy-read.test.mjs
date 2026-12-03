@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, chmodSync, symlinkSync, linkSync } from "node:fs";
+import { readFileSync, writeFileSync, chmodSync, symlinkSync, linkSync } from "node:fs";
 import { join } from "node:path";
 import { makeLegacyDevPulseFixture } from "./fixtures/support-legacy-devpulse.mjs";
 import { createDevPulseLegacyReadAdapter, isVerifiedDevPulseLegacyReadProof, readDevPulseLegacyReadConfiguration } from "../server/support-devpulse-legacy-read.js";
@@ -59,7 +60,7 @@ test("legacy proof cannot be copied, forged, moved to another user/site or alter
 
 test("legacy native ID ambiguity across original ledger tables never becomes attribution",async t=>{
   const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
-  f.db.prepare("INSERT INTO shared_sessions VALUES(?,?,?,?)").run("duplicate-source",f.user,"completed",f.id);
+  f.db.prepare("INSERT INTO shared_sessions(id,user,status,timesheet) VALUES(?,?,?,?)").run("duplicate-source",f.user,"completed",f.id);
   await rejects(f.adapter.read(f.id));
   await rejects(f.adapter.list({userIds:[f.user],docstatuses:[0,1],offset:0,limit:100}));
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM shared_sessions").get().count,1);
@@ -177,4 +178,65 @@ test("legacy runtime reference refuses aliases hard links malformed and oversize
   writeFileSync(path," ".repeat(65537));assert.throws(()=>readDevPulseLegacyReadConfiguration(path),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
   writeFileSync(path,JSON.stringify(f.configuration));linkSync(path,join(f.directory,"hard.json"));
   assert.throws(()=>readDevPulseLegacyReadConfiguration(path),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+});
+
+test("shared and manual legacy reads verify the original allocation and private payload without duplicating native IDs", async t => {
+  const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+  const shared=f.addShared(),manual=f.addShared({manual:true,from:f.start+300000});
+  const first=await f.adapter.read(shared.id),second=await f.adapter.read(manual.id);
+  assert.equal(first.legacyOwnership.intervalEvidence,"RECORDED_SHARED_ALLOCATION");
+  assert.equal(second.legacyOwnership.intervalEvidence,"RECORDED_MANUAL_ALLOCATION");
+  assert.equal(first.legacyOwnership.user,f.user);assert.equal(second.legacyOwnership.user,f.user);
+  const page=await f.adapter.list({userIds:[f.user],taskIds:[],projectIds:[f.projectId],
+    fromNativeDate:null,toNativeDate:null,docstatuses:[0,1],offset:0,limit:20});
+  assert.equal(page.total,3);assert.equal(new Set(page.rows.map(row=>row.name)).size,3);
+  assert.ok(!JSON.stringify(page).includes(f.configuration.ledger.path));
+  f.db.prepare("INSERT INTO sessions(id,user,project,task,activity,description,status,started_ms,active_since_ms,elapsed_ms,ended_ms,timesheet,updated_ms) VALUES(?,?,?,?,?,?,'completed',?,NULL,?,?,?,?)")
+    .run("ambiguous-shared-link",f.user,f.projectId,f.taskId,"Development","duplicate",shared.from,shared.to-shared.from,shared.to,shared.id,shared.to);
+  await assert.rejects(f.adapter.read(shared.id),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+  await assert.rejects(f.adapter.list({userIds:[f.user],docstatuses:[0,1],offset:0,limit:20}),
+    {code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+});
+
+test("manual legacy native text alone cannot forge its private payload or change allocated identity", async t => {
+  for(const mutate of [
+    (f,m)=>{m.doc.time_logs[0].description=m.doc.time_logs[0].description.replace(m.description,"A forged description");},
+    (f,m)=>{m.doc.time_logs.forEach(row=>{row.activity_type="Unproven activity";});},
+    (f,m)=>{m.doc.time_logs[0].task="FOREIGN-TASK";},
+    (f,m)=>{m.doc.time_logs[0].hours+=1;},
+    (f,m)=>{f.db.prepare("UPDATE shared_manual_requests SET payload_hash=? WHERE request_key=?").run("0".repeat(64),m.key);},
+  ]) {
+    const f=makeLegacyDevPulseFixture();t.after(()=>f.close());const manual=f.addShared({manual:true});
+    mutate(f,manual);
+    await assert.rejects(f.adapter.read(manual.id),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+  }
+});
+
+test("shared legacy proof rejects altered allocation, missing segments, native child duplication and changed Project", async t => {
+  for(const mutate of [
+    (f,m)=>{f.db.prepare("UPDATE shared_sessions SET allocation_json=? WHERE id=?").run("[]",m.key);},
+    (f,m)=>{f.db.prepare("DELETE FROM shared_segments WHERE session_id=?").run(m.key);},
+    (f,m)=>{m.doc.time_logs.push(structuredClone(m.doc.time_logs[0]));},
+    (f,m)=>{f.tasks.get(m.tasks[1].task).project="FOREIGN-PROJECT";},
+  ]) {
+    const f=makeLegacyDevPulseFixture();t.after(()=>f.close());const shared=f.addShared();
+    mutate(f,shared);
+    await assert.rejects(f.adapter.read(shared.id),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+  }
+});
+
+test("sealed historical snapshot requires exact bytes, readonly mode and no SQLite sidecars",async t=>{
+  const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+  f.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE");
+  chmodSync(f.configuration.ledger.path,0o400);
+  const configuration=structuredClone(f.configuration);
+  configuration.ledger.sha256=createHash("sha256").update(readFileSync(configuration.ledger.path)).digest("hex");
+  const adapter=createDevPulseLegacyReadAdapter({configuration,providers:f.providers});
+  assert.equal((await adapter.read(f.id)).legacyOwnership.verified,true);
+  f.db.prepare("UPDATE sessions SET description=? WHERE id=?").run("Same-schema historical row changed",f.sessionId);
+  await assert.rejects(adapter.read(f.id),{code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
+  configuration.ledger.sha256=createHash("sha256").update(readFileSync(configuration.ledger.path)).digest("hex");
+  writeFileSync(configuration.ledger.path+"-wal","");
+  assert.throws(()=>createDevPulseLegacyReadAdapter({configuration,providers:f.providers}),
+    {code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
 });

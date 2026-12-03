@@ -338,3 +338,23 @@ test("W11 a foreign multi workspace fails identity validation even when single t
   assert.equal(await f.controller.loadTime(), null);
   assert.match(f.controller.getState().error, /shared time workspace identity/);
 });
+
+
+test("fresh partial catalogs support eligible shared/manual/independent work without enabling unavailable rows", async () => {
+  for (const kind of ["SHARED", "MANUAL", "INDEPENDENT"]) {
+    const f = await fixture();
+    Object.assign(f.data.catalog, { status: "partial", complete: false });
+    await f.controller.loadTime();
+    const result = kind === "SHARED" ? await f.controller.startShared(values()) : kind === "MANUAL"
+      ? await f.controller.saveManual(manualValues()) : await f.controller.startIndependent(values({ taskId: "TASK-1" }));
+    assert.ok(result, f.controller.getState().error);
+    assert.match(renderSupportTime(f.controller.getState()), /data-time-shared-start/);
+  }
+  const f = await fixture();
+  Object.assign(f.data.catalog, { status: "partial", complete: false });
+  f.data.catalog.tasks[0].available = false;
+  await f.controller.loadTime(); const before = f.calls.length;
+  assert.equal(await f.controller.saveManual(manualValues()), null);
+  assert.equal(f.calls.length, before);
+  assert.doesNotMatch(renderSupportTime(f.controller.getState()), /value="TASK-1"/);
+});

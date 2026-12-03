@@ -3,6 +3,7 @@ import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycl
 import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportProductionRuntime } from "./support-production-runtime.js";
 import { createExternalDevPulseFactory, EXTERNAL_DEVPULSE_MODE } from "./support-external-devpulse.js";
+import { supportDevPulseTransitionResponse } from "./support-devpulse-transition.js";
 import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
 import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
 import { configuredSupportAssignmentHistory } from "./support-assignment-history-config.js";
@@ -1478,6 +1479,18 @@ const server = createServer(async (request, response) => {
   }
   try {
     const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
+    const transition = supportDevPulseTransitionResponse(request, {
+      enabled: productionRuntime?.timerIntegration.mode === "PRODUCTION_HANDOFF" &&
+        productionRuntime.timerIntegration.ownsTimerWriter === true,
+      publicOrigin: productionRuntime?.publicOrigin,
+    });
+    if (transition) {
+      productionRuntime.assertCurrent();
+      response.writeHead(transition.status, transition.headers);
+      response.end(transition.body);
+      request.resume();
+      return;
+    }
     const devRestriction = supportRuntime?.checkRequest(request, requestUrl.pathname);
     if (devRestriction) {
       sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });

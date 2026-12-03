@@ -121,7 +121,16 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (historicalAssignmentsFactory !== null) {
     if (typeof historicalAssignmentsFactory !== "function" || historicalAssignments !== null)
       throw Object.assign(new Error("Exactly one authoritative assignment history source is required."), { status: 503 });
-    historicalAssignments = historicalAssignmentsFactory({ erpSite });
+    historicalAssignments = historicalAssignmentsFactory({ erpSite, nativeReaders: {
+      listAssignments: async scope => ({ complete: true, rows: await strictOptionRows("ToDo",
+        ["name", "reference_type", "reference_name", "allocated_to", "status", "creation", "modified"],
+        [["reference_type", "=", "Task"], ["reference_name", "=", scope.taskId],
+          ["allocated_to", "=", scope.erpUser], ["status", "=", "Open"]]) }),
+      readAssignment: id => readNativeDocument("ToDo", id),
+      readTask: id => readNativeDocument("Task", id),
+      readProject: id => readNativeDocument("Project", id),
+      readNativeTimeSchema: () => readInstalledNativeTimeSchema(),
+    } });
   }
   const assignmentOutcomes = typeof assignmentOutcomesFactory === "function"
     ? assignmentOutcomesFactory({ erpSite }) : null;
@@ -280,7 +289,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   let assignmentWorkflow = null;
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
     getWorkItem: id => workItems.get(id), getPrimary: id => applications.getPrimary(id),
-    getApplication: id => applications.getApplication(id), maxPages: 40,
+    getApplication: id => applications.getApplication(id),
+    resolveTimeApplication: scope => applications.resolveTimeApplication(scope), maxPages: 40,
     readOwnTime: scope => nativeOwnTime(scope) });
   const timerAvailable = () => internalTaskTimer?.available === true &&
     internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
@@ -1672,6 +1682,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           projectId: task.project, company: project.company, fromMs: options.fromMs, toMs: options.toMs });
       }
       await timeIdentity(scope);
+      if (options.stage === "manual" && (!applications.getPrimary(taskId) || history?.mode === "NATIVE_REVISION")) {
+        applications.ensureTimeApplication({ erpTaskId: taskId, origin: workItems.get(taskId)?.origin || "ERP_IMPORT",
+          company: project.company, projectId: task.project }, {
+          actor: current.erpUser, reason: "Verified manual time selected this Task's sole eligible application",
+          expectedApplicationId: options.applicationId,
+        });
+        assignmentCatalog.invalidate();
+      }
       return { ...ownerProof, taskId, projectId: task.project,
         application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision },
         ...(history ? { historicalAssignment: history } : {}) };
@@ -1691,13 +1709,23 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       [["reference_type", "=", "Task"], ["reference_name", "=", taskId], ["allocated_to", "=", current.erpUser], ["status", "=", "Open"]]);
     const own = rows.filter(row => row.reference_type === "Task" && row.reference_name === taskId && row.allocated_to === current.erpUser && row.status === "Open");
     if (own.length !== 1) throw applicationError("Exactly one current native assignment is required to start this Task.", 403);
-    const primary = applications.getPrimary(taskId);
+    const applicationScope = { erpTaskId: taskId, origin: workItem?.origin || "ERP_IMPORT",
+      company: project.company, projectId: task.project };
+    const primary = applications.getPrimary(taskId) ||
+      (options.stage === "start" ? applications.resolveTimeApplication(applicationScope) : null);
     const app = primary ? applications.getApplication(primary.applicationId) : null;
     if (!app || app.isSystem || app.state !== "ACTIVE" || app.company !== project.company ||
         !app.projectIds.includes(task.project) || app.id !== options.applicationId || task.project !== options.projectId) {
       throw applicationError("An active primary application matching this Task's Company and Project is required.", 409);
     }
     await timeIdentity(scope);
+    if (options.stage === "start") {
+      applications.ensureTimeApplication(applicationScope, {
+        actor: current.erpUser, reason: "Verified Start selected this Task's sole eligible application",
+        expectedApplicationId: options.applicationId,
+      });
+      assignmentCatalog.invalidate();
+    }
     return { ...ownerProof, taskId, projectId: task.project, approved: true,
       taskStatus: task.status, assignment: own[0],
       application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision } };
@@ -1802,6 +1830,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       if (!nativeUser && !employeeId && isVerifiedDevPulseLegacyReadProof(doc.legacyOwnership, doc,
         { erpSite, users: [doc.legacyOwnership?.user] })) owner = doc.legacyOwnership.user;
       if (!owner || typeof doc.company !== "string" || !doc.company) identityUnresolved = true;
+      // A fully resolved foreign owner is outside this exact report/overlap
+      // scope. Do not inspect its inaccessible Project or infer its time.
+      // Blank/conflicting identity remains unresolved and must still be checked.
+      if (!identityUnresolved && !options.userIds.includes(owner)) {
+        observations.push(["excluded-owner:" + doc.name, owner, employeeId, doc.company,
+          Number(doc.docstatus), doc.modified || null, "KNOWN_FOREIGN_OWNER"]);
+        continue;
+      }
       const childIds = new Set();
       let scopedRows = 0;
       for (const row of doc.time_logs) {
@@ -1918,6 +1954,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         // Isolated DEV expiry/shutdown may occur during the awaited native
         // validation above. Recheck its real owner/admission immediately before
         // dispatch; this trusted callback never comes from the HTTP request body.
+        // A trusted server-only proof is re-read after all awaited native
+        // mapping checks, directly before the actual Timesheet POST.
+        if (immutableIntent?.beforeNativeDispatch !== undefined) {
+          if (typeof immutableIntent.beforeNativeDispatch !== "function") {
+            throw applicationError("The final manual assignment revision proof is invalid.", 503);
+          }
+          await immutableIntent.beforeNativeDispatch();
+        }
         if (immutableIntent?.assertDispatch !== undefined) {
           if (typeof immutableIntent.assertDispatch !== "function") throw applicationError("Native dispatch admission proof is invalid.", 503);
           immutableIntent.assertDispatch();
@@ -1935,6 +1979,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         return doc;
       },
       historicalAssignmentsAvailable: historicalAssignments?.reviewed === true && typeof historicalAssignments.read === "function",
+      ...(typeof historicalAssignments?.revalidate === "function" ? {
+        revalidateManualAssignments: async (scope, proofs) => {
+          await timeIdentity(scope);
+          if (!Array.isArray(proofs) || !proofs.length) throw applicationError("Manual assignment proofs are missing.", 409);
+          for (const proof of proofs) await historicalAssignments.revalidate(proof.assignment);
+        },
+      } : {}),
       readOverlaps: async (scope, interval) => {
         const current = await timeIdentity(scope), employees = await exactNativeEmployees(current.erpUser);
         if (employees.length > 1) throw applicationError("Native User-to-Employee overlap ownership is ambiguous.", 503);

@@ -1,5 +1,6 @@
+import { allocateSharedTime } from "./vendor/devpulse/shared-time.mjs";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { formatNativeDateTime, parseNativeDateTime } from "./support-native-time.js";
@@ -98,6 +99,7 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
   config.approvedProjectIds=ids(config.approvedProjectIds,"Projects",{empty:false});
   if (!ledger || !isAbsolute(ledger.path || "") || !/^\d+$/.test(String(ledger.device)) ||
       !/^\d+$/.test(String(ledger.inode)) || !/^[a-f0-9]{64}$/.test(ledger.schemaHash || "") ||
+      ledger.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(ledger.sha256) ||
       !Array.isArray(config.sources) || config.sources.length !== 4 ||
       JSON.stringify(config.sources.map(item=>item?.role).sort()) !== JSON.stringify(["server","shared","store","timer"])) {
     fail("The exact original ledger and source identities are unavailable.");
@@ -114,6 +116,11 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
     if (!info.isFile() || realpathSync(ledger.path) !== ledger.path ||
         String(info.dev) !== String(ledger.device) || String(info.ino) !== String(ledger.inode) ||
         (info.mode & 0o077) !== 0) fail("The reviewed original ledger identity or private access changed.");
+    if (ledger.sha256 && ((info.mode & 0o222) !== 0 ||
+        ["-wal", "-shm", "-journal"].some(suffix => existsSync(ledger.path + suffix)) ||
+        sha(readFileSync(ledger.path)) !== ledger.sha256)) {
+      fail("The reviewed immutable historical snapshot bytes, readonly mode or sidecar state changed.");
+    }
     for (const source of config.sources) {
       if (realpathSync(source.path) !== source.path || !statSync(source.path).isFile()) fail("The reviewed original source path changed.");
       const text=readFileSync(source.path,"utf8");
@@ -149,6 +156,17 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
       fail("The original DevPulse ledger could not be inspected read-only.");
     } finally { try { db?.close(); } catch {} }
   };
+  const selection = row => {
+    let tasks;
+    try { tasks = JSON.parse(row.tasks_json); } catch { fail("Original shared selection is unreadable."); }
+    if (!Array.isArray(tasks) || !tasks.length || tasks.length > 8 ||
+        tasks.some(task => !exact(task?.task) || !exact(task?.project) ||
+          task.weight !== undefined && (!Number.isInteger(task.weight) || task.weight < 1 || task.weight > 100)) ||
+        new Set(tasks.map(task => task.task)).size !== tasks.length) {
+      fail("Original shared selection is incomplete, duplicated or invalid.");
+    }
+    return tasks;
+  };
   const snapshot = id => readSnapshot(db => {
     const tables=["sessions","shared_sessions","shared_manual_requests"], links=[];
     for (const table of tables) {
@@ -156,12 +174,23 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
       for (const row of rows) links.push({table,row:{...row}});
     }
     if (links.length > 1) fail("The original native Timesheet link is ambiguous.");
-    if (!links.length || links[0].table !== "sessions") return null;
-    const row=links[0].row;
-    if (row.status !== "completed" || !config.approvedProjectIds.includes(row.project)) return null;
-    const segments=db.prepare("SELECT id,session_id,from_ms,to_ms FROM segments WHERE session_id=? ORDER BY id").all(row.id).map(item=>({...item}));
-    if (segments.length > 20000) fail("The complete original segment set exceeds the reviewed bound.");
-    return {row,segments};
+    if (!links.length || links[0].row.status !== "completed") return null;
+    const {table,row}=links[0];
+    if (table==="sessions") {
+      if (!config.approvedProjectIds.includes(row.project)) return null;
+      const segments=db.prepare("SELECT id,session_id,from_ms,to_ms FROM segments WHERE session_id=? ORDER BY id").all(row.id).map(item=>({...item}));
+      if (segments.length > 20000) fail("The complete original segment set exceeds the reviewed bound.");
+      return {table,row,segments};
+    }
+    const tasks=selection(row);
+    if (tasks.some(task=>!config.approvedProjectIds.includes(task.project))) return null;
+    let segments=[];
+    if (table==="shared_sessions") {
+      segments=db.prepare("SELECT id,session_id,from_ms,to_ms FROM shared_segments WHERE session_id=? ORDER BY id")
+        .all(row.id).map(item=>({...item}));
+      if (!segments.length || segments.length > 20000) fail("Complete original shared intervals are unavailable.");
+    }
+    return {table,row,tasks,segments};
   });
   const cacheRead = (cache,kind,id) => {
     const key=JSON.stringify([kind,id]);
@@ -169,10 +198,121 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
     return cache.get(key);
   };
   const context = () => ({first:new Map(),last:new Map()});
+  const proveShared = async (id, supplied, reads, original) => {
+    const row=original.row, manual=original.table==="shared_manual_requests", tasks=original.tasks;
+    const key=manual?row.request_key:row.id;
+    if (!exact(key) || !exact(row.user) || !Number.isSafeInteger(row.started_ms) ||
+        !Number.isSafeInteger(row.ended_ms) || row.ended_ms<=row.started_ms || row.timesheet!==id ||
+        !manual && (!exact(row.activity) || row.active_since_ms!==null || !Number.isSafeInteger(row.elapsed_ms) || row.elapsed_ms<=0)) {
+      fail("The completed original shared/manual attribution is inconsistent.");
+    }
+    const originalSharedSource=readFileSync(config.sources.find(source=>source.role==="shared").path,"utf8");
+    if (!originalSharedSource.includes(allocateSharedTime.toString())) {
+      fail("The pinned original shared allocator differs from this reviewed read projection.");
+    }
+    let segments=manual?[{from_ms:row.started_ms,to_ms:row.ended_ms}]:original.segments;
+    let end=null,total=0;const ids=new Set();
+    for (const segment of segments) {
+      if (!Number.isSafeInteger(segment.from_ms) || !Number.isSafeInteger(segment.to_ms) ||
+          segment.to_ms<=segment.from_ms || segment.from_ms<row.started_ms || segment.to_ms>row.ended_ms ||
+          end!==null && segment.from_ms<end ||
+          !manual && (segment.session_id!==key || !Number.isSafeInteger(segment.id) || ids.has(segment.id))) {
+        fail("Original shared/manual intervals are incomplete, overlapping or duplicated.");
+      }
+      ids.add(segment.id); end=segment.to_ms; total+=segment.to_ms-segment.from_ms;
+    }
+    if (!manual && total!==row.elapsed_ms) fail("Original shared elapsed time disagrees with its full interval set.");
+    let allocation;
+    try { allocation=allocateSharedTime(segments,tasks); } catch { fail("Original shared allocation cannot be reproduced exactly."); }
+    if (!manual) {
+      let stored;try{stored=JSON.parse(row.allocation_json);}catch{fail("Original shared allocation receipt is missing.");}
+      if(hash(stored)!==hash(allocation.taskSeconds))fail("Original shared allocation differs from its durable receipt.");
+    }
+    const doc=supplied??await providers.readTimesheet(id);
+    if (!doc || doc.name!==id || doc.docstatus==="" || doc.docstatus===null ||
+        ![0,1].includes(Number(doc.docstatus)) || nullable(doc.user)!==null || nullable(doc.employee)!==null ||
+        !exact(doc.company) || !Array.isArray(doc.time_logs) || !doc.time_logs.length || Object.hasOwn(doc,"legacyOwnership")) {
+      fail("Legacy proof requires an unchanged native Timesheet with both identity links blank.");
+    }
+    let activity=row.activity;
+    if (manual) {
+      const activities=[...new Set(doc.time_logs.map(line=>line.activity_type))];
+      const descriptions=[...new Set(doc.time_logs.map(line=>line.description))];
+      const prefix="USER-REPORTED MISSED TIMER — proportional allocation, not sequential real task execution. ";
+      const suffix=" [DevPulse shared manual:"+key+"] [DevPulse user: "+row.user+"]";
+      if (activities.length!==1 || !exact(activities[0]) || descriptions.length!==1 ||
+          typeof descriptions[0]!=="string" || !descriptions[0].startsWith(prefix) || !descriptions[0].endsWith(suffix)) {
+        fail("Original manual native fields cannot be matched to its private payload hash.");
+      }
+      activity=activities[0];
+      const description=descriptions[0].slice(prefix.length,-suffix.length);
+      const minutes=(row.ended_ms-row.started_ms)/60000;
+      if (!Number.isInteger(minutes) || minutes<1 || minutes>720 ||
+          description!==description.trim() || description.length<5 || description.length>450 ||
+          sha(JSON.stringify({tasks,activity,minutes,endedAt:row.ended_ms,description}))!==row.payload_hash) {
+        fail("Original manual time payload hash does not verify the native activity and description.");
+      }
+    }
+    const [user,taskDocs,projectDocs]=await Promise.all([
+      cacheRead(reads.first,"readUser",row.user),
+      Promise.all(tasks.map(task=>cacheRead(reads.first,"readTask",task.task))),
+      Promise.all(tasks.map(task=>cacheRead(reads.first,"readProject",task.project))),
+    ]);
+    if (!user || user.name!==row.user || tasks.some((task,index)=>
+        !taskDocs[index] || taskDocs[index].name!==task.task || taskDocs[index].project!==task.project ||
+        !projectDocs[index] || projectDocs[index].name!==task.project || projectDocs[index].company!==doc.company)) {
+      fail("Original shared User, every Task/Project and native Company must be verified.");
+    }
+    const tuple=line=>[line.project,line.task,line.activity_type,line.from_time,line.to_time];
+    const expected=allocation.lines.map(line=>({project:line.project,task:line.task,activity_type:activity,
+      from_time:line.from_time,to_time:line.to_time,seconds:line.seconds}));
+    const actual=[], children=new Set();
+    for(const line of doc.time_logs) {
+      if(!exact(line.name) || children.has(line.name) || !exact(line.project) || !exact(line.task) ||
+          !exact(line.activity_type) || line.hours===null || line.hours==="" || !Number.isFinite(Number(line.hours))) {
+        fail("Native shared/manual detail identity is incomplete or duplicated.");
+      }
+      children.add(line.name);
+      let from,to;
+      try{from=parseNativeDateTime(line.from_time,config.sourceTimeZone);to=parseNativeDateTime(line.to_time,config.sourceTimeZone);}
+      catch{fail("Native shared/manual allocation timestamps are invalid.");}
+      if(from%1000 || to%1000 || to<=from || Math.abs(Number(line.hours)-(to-from)/3600000)>0.0000051)
+        fail("Native shared/manual hours differ from the original allocation.");
+      actual.push({...line,from_time:formatNativeDateTime(from,config.sourceTimeZone),to_time:formatNativeDateTime(to,config.sourceTimeZone)});
+    }
+    const sorted=values=>values.map(line=>JSON.stringify(tuple(line))).sort();
+    if(JSON.stringify(sorted(expected))!==JSON.stringify(sorted(actual))) {
+      fail("Every native shared/manual detail must match its exact original allocated slice.");
+    }
+    const originalHash=hash(original),nativeFingerprint=fullFingerprint(doc);
+    const [freshDoc,freshUser,freshTasks,freshProjects]=await Promise.all([
+      providers.readTimesheet(id),cacheRead(reads.last,"readUser",row.user),
+      Promise.all(tasks.map(task=>cacheRead(reads.last,"readTask",task.task))),
+      Promise.all(tasks.map(task=>cacheRead(reads.last,"readProject",task.project))),
+    ]);
+    const fresh=snapshot(id);
+    if(!fresh || hash(fresh)!==originalHash || fullFingerprint(freshDoc)!==nativeFingerprint ||
+        hash(user)!==hash(freshUser) || hash(taskDocs)!==hash(freshTasks) || hash(projectDocs)!==hash(freshProjects)) {
+      fail("Original shared/manual provenance or native readback changed during verification.");
+    }
+    const revision="devpulse-legacy-proof-v1:"+hash([sourceId,originalHash,nativeFingerprint,hash(user),hash(taskDocs),hash(projectDocs)]);
+    const proof=deepFreeze({verified:true,complete:true,readOnly:true,mode:"DEVPULSE_LEDGER_LEGACY",
+      erpSite:config.erpSite,timesheetId:id,user:row.user,company:doc.company,sourceId,revision,nativeFingerprint,
+      sourceTimeZone:config.sourceTimeZone,intervalEvidence:manual?"RECORDED_MANUAL_ALLOCATION":"RECORDED_SHARED_ALLOCATION"});
+    const sourceIntervals=expected.map(line=>{
+      const native=actual.find(item=>JSON.stringify(tuple(item))===JSON.stringify(tuple(line)));
+      return {nativeDetailId:native.name,fromMs:parseNativeDateTime(line.from_time,config.sourceTimeZone),
+        toMs:parseNativeDateTime(line.to_time,config.sourceTimeZone)};
+    });
+    issued.set(proof,{erpSite:config.erpSite,user:row.user,company:doc.company,timesheetId:id,nativeFingerprint,
+      sourceIntervals,sourceTimeZone:config.sourceTimeZone});
+    return {...doc,legacyOwnership:proof};
+  };
   const prove = async (id, supplied, reads) => {
     if (!exact(id)) fail("A valid native Timesheet ID is required.");
     const original=snapshot(id);
     if (!original) return null;
+    if (original.table !== "sessions") return proveShared(id, supplied, reads, original);
     const row=original.row;
     if (![row.id,row.user,row.project,row.task,row.activity].every(exact) ||
         !Number.isSafeInteger(row.started_ms) || !Number.isSafeInteger(row.ended_ms) ||
@@ -289,11 +429,21 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
       fail("An exact bounded legacy read page is required.");
     }
     const candidateSnapshot=() => readSnapshot(db => {
-      const rows=db.prepare("SELECT id,user,project,task,timesheet,started_ms,ended_ms FROM sessions WHERE status='completed' AND timesheet IS NOT NULL ORDER BY timesheet,id LIMIT 20001").all();
-      if (rows.length > 20000) fail("The original legacy candidate list exceeds the reviewed complete bound.");
-      return rows.filter(row=>userIds.includes(row.user) && config.approvedProjectIds.includes(row.project) &&
-        (!taskIds.length || taskIds.includes(row.task)) && (!projectIds.length || projectIds.includes(row.project)))
-        .map(row=>({...row}));
+      const candidates=[];
+      for(const table of ["sessions","shared_sessions","shared_manual_requests"]) {
+        const rows=db.prepare("SELECT * FROM "+table+" WHERE status='completed' AND timesheet IS NOT NULL ORDER BY timesheet LIMIT 20001").all();
+        if(rows.length>20000)fail("The original legacy candidate list exceeds the reviewed complete bound.");
+        for(const row of rows) {
+          const tasks=table==="sessions"?[{project:row.project,task:row.task}]:selection(row);
+          if(!userIds.includes(row.user) || tasks.some(task=>!config.approvedProjectIds.includes(task.project)) ||
+              taskIds.length&&!tasks.some(task=>taskIds.includes(task.task)) ||
+              projectIds.length&&!tasks.some(task=>projectIds.includes(task.project)))continue;
+          candidates.push({table,key:table==="shared_manual_requests"?row.request_key:row.id,user:row.user,
+            timesheet:row.timesheet,tasks,started_ms:row.started_ms,ended_ms:row.ended_ms});
+        }
+      }
+      if(candidates.length>20000)fail("The complete combined legacy candidate list exceeds the reviewed bound.");
+      return candidates.sort((a,b)=>a.timesheet.localeCompare(b.timesheet)||a.table.localeCompare(b.table)||a.key.localeCompare(b.key));
     });
     const candidates=candidateSnapshot();
     if (new Set(candidates.map(row=>row.timesheet)).size !== candidates.length) fail("The original legacy candidate list has ambiguous native IDs.");

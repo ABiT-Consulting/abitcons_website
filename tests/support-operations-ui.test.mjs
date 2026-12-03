@@ -635,3 +635,26 @@ test("a delayed Stop error cannot restore a retained timer after account or sess
   assert.equal(f.controller.getState().error, "");
   assert.equal(f.verified.length, 0);
 });
+
+
+test("fresh partial catalogs allow eligible Staff/Admin single timers but deny affected or stale rows", async () => {
+  for (const identity of [staff, admin]) {
+    const f = await timeReady({ identity });
+    Object.assign(f.state.time.catalog, { status: "partial", complete: false });
+    await f.controller.loadTime();
+    const result = await f.controller.startTime(startInput());
+    assert.equal(result.status, "running");
+    assert.equal(f.calls.filter(call => call.path === "/api/support/time" && call.method === "POST").length, 1);
+  }
+  for (const patch of [{ freshness: "stale" }, { complete: true }, { readOnly: true }]) {
+    const f = await timeReady();
+    Object.assign(f.state.time.catalog, { status: "partial", complete: false, ...patch });
+    await f.controller.loadTime(); const before = f.calls.length;
+    assert.equal(await f.controller.startTime(startInput()), null); assert.equal(f.calls.length, before);
+  }
+  const f = await timeReady();
+  Object.assign(f.state.time.catalog, { status: "partial", complete: false });
+  f.state.time.catalog.tasks[0].available = false;
+  await f.controller.loadTime(); const before = f.calls.length;
+  assert.equal(await f.controller.startTime(startInput()), null); assert.equal(f.calls.length, before);
+});

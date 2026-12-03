@@ -1,3 +1,4 @@
+import { createSupportNativeAssignmentHistory } from "../server/support-native-assignment-history.js";
 import { createSupportTimeLedgerReports } from "../server/support-time-ledger-reports.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -238,6 +239,14 @@ async function withFixture(run, config = {}) {
     serviceOptions.clientIntakeAdapter = config.clientIntakeAdapter || null;
     serviceOptions.legacyTimeProvenanceConfiguration = config.legacyTimeProvenanceConfiguration || null;
     if (config.enabled !== "default") serviceOptions.internalCreateEnabled = config.enabled !== false;
+    if (config.nativeRevisionHistory) {
+      serviceOptions.historicalAssignmentsFactory = ({ erpSite, nativeReaders }) =>
+        createSupportNativeAssignmentHistory({ erpSite, providers: nativeReaders, now: () => timeMs,
+          configuration: { version: 1, mode: "NATIVE_REVISION", environment: "DEV", erpSite, reviewed: true,
+            reviewId: "synthetic-native-revision", reviewedBy: ADMIN, sourceId: "fixture-native-revisions",
+            evidenceId: "fixture-document-revisions", expiresAt: "2099-01-01T00:00:00Z",
+            nativeTimeZone: "America/Adak", approvedProjectIds: [PROJECT], approvedCompanyIds: [COMPANY] } });
+    }
     if (config.nativeTimer) {
       timerStore = new TimeSessionStore(join(directory, "authoritative-timer-fixture.sqlite"), { now: () => timeMs });
       serviceOptions.timerFactory = ({ erpSite, providers }) => {
@@ -2002,4 +2011,109 @@ test("an unverified native API principal cannot dispatch a portal assignment", a
     assert.equal(JSON.stringify(f.todos), before);
     assert.equal(f.inspectDb.prepare("SELECT COUNT(*) AS n FROM support_assignment_events").get().n, 0);
   }, { assignment: true });
+});
+
+function setNativeRevisionFixtures(f) {
+  for (const doc of [...f.todos, ...f.tasks, ...f.projects]) {
+    doc.creation = "2026-12-01 00:00:00.123456";
+    doc.modified = "2026-12-01 00:00:00.123456";
+  }
+}
+const manualRevisionBody = f => ({
+  requestId: "manual-native-revision-intent", tasks: [{taskId:OWN_TASK,projectId:PROJECT,applicationId:f.app.id}],
+  activity:"Development",description:"Verified recent manual work",minutes:2,endedAt:"2026-12-02T06:00:00Z",
+});
+test("reviewed native revisions enable manual time inside Support with exact Draft readback and idempotent report totals",async()=>{
+  await withFixture(async f=>{
+    setNativeRevisionFixtures(f);f.employees.splice(0);
+    const staff=await f.login(STAFF);
+    assert.equal((await f.service.getTimeState(staff.request)).multi.manualAvailable,true);
+    const body=manualRevisionBody(f);
+    const first=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(first.status,200,first.text);assert.equal(first.value.verified,true);
+    assert.equal(first.value.elapsedSeconds,120);assert.equal(first.value.saveState,"VERIFIED");
+    assert.equal(f.timesheets.length,1);assert.equal(f.timesheets[0].user,STAFF);
+    assert.equal(f.timesheets[0].employee,null);assert.equal(f.timesheets[0].docstatus,0);
+    assert.ok(f.timesheets[0].time_logs.every(row=>row.is_billable===0&&row.billable_hours===0));
+    const again=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(again.status,200,again.text);assert.equal(again.value.timesheet,first.value.timesheet);
+    assert.equal(f.timesheets.length,1);
+    const report=await queryReport(f,staff.request);
+    assert.equal(report.status,200,report.text);assert.equal(report.value.totals.seconds,120);
+  },{nativeTimer:true,nativeRevisionHistory:true});
+});
+
+test("a native assignment change at the final POST boundary retains the same manual intent and sends no native write",async()=>{
+  await withFixture(async f=>{
+    setNativeRevisionFixtures(f);const staff=await f.login(STAFF),body=manualRevisionBody(f);
+    let changed=false;
+    f.controls.onGet=async url=>{
+      if(changed||url.pathname!=="/api/resource/Task/"+OWN_TASK)return;
+      const pending=f.timerStore.db.prepare("SELECT state FROM support_timer_saves WHERE state='DISPATCHED'").get();
+      if(pending){changed=true;f.todos.find(row=>row.reference_name===OWN_TASK).status="Closed";}
+    };
+    const result=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(result.status,409,result.text);assert.equal(changed,true);
+    assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+    const saved=f.timerStore.db.prepare("SELECT state,body_hash,body_json FROM support_timer_saves").get();
+    assert.equal(saved.state,"PENDING");
+    f.controls.onGet=null;f.todos.find(row=>row.reference_name===OWN_TASK).status="Open";
+    const retry=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(retry.status,200,retry.text);assert.equal(retry.value.verified,true);assert.equal(f.timesheets.length,1);
+    assert.equal(f.timerStore.db.prepare("SELECT body_hash FROM support_timer_saves").get().body_hash,saved.body_hash);
+  },{nativeTimer:true,nativeRevisionHistory:true});
+});
+
+test("manual native network uncertainty never becomes a retryable pre-dispatch revision failure",async()=>{
+  await withFixture(async f=>{
+    setNativeRevisionFixtures(f);const staff=await f.login(STAFF),body=manualRevisionBody(f);
+    f.controls.timesheetMode="lost";
+    const result=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(result.status,200,result.text);assert.equal(result.value.saveState,"UNCERTAIN");
+    assert.equal(f.timesheets.length,1);
+    const retry=await f.route("/api/support/time/manual",staff.request,{method:"POST",body});
+    assert.equal(retry.status,200,retry.text);assert.equal(retry.value.verified,true);
+    assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,1);
+  },{nativeTimer:true,nativeRevisionHistory:true});
+});
+
+test("known foreign native owners do not make own reports inspect inaccessible Projects, while unknown owners remain unresolved",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF),privateProject="PROJECT-FOREIGN-PRIVATE";
+    f.timesheets.push({name:"TS-FOREIGN-PRIVATE",user:OTHER,employee:null,company:OTHER_COMPANY,docstatus:0,
+      time_logs:[{name:"FOREIGN-DETAIL",task:"FOREIGN-TASK",project:privateProject,activity_type:"Development",
+        from_time:"2026-12-01 19:00:00",to_time:"2026-12-01 19:01:00",hours:1/60,is_billable:0,billable_hours:0}]});
+    f.controls.onGet=async url=>{
+      if(url.pathname==="/api/resource/Project/"+privateProject)throw Object.assign(Error("Private Project"),{status:403});
+    };
+    const known=await queryReport(f,staff.request);
+    assert.equal(known.status,200,known.text);assert.equal(known.value.totals.seconds,0);
+    assert.equal(f.events.filter(row=>row.path==="/api/resource/Project/"+privateProject).length,0);
+    f.timesheets[0].user="";
+    const unknown=await queryReport(f,staff.request);
+    assert.equal(unknown.status,403,unknown.text);
+  },{nativeTimer:true});
+});
+
+test("fresh partial task catalog can start one valid unmapped own task using only its sole eligible application",async()=>{
+  await withFixture(async f=>{
+    const staff=await f.login(STAFF),id="TASK-UNMAPPED-ELIGIBLE";
+    f.tasks.push({name:id,project:PROJECT,subject:"Own unbound task",status:"Open",priority:"Medium",_assign:JSON.stringify([STAFF])});
+    f.todos.push({name:"TODO-UNMAPPED",reference_type:"Task",reference_name:id,allocated_to:STAFF,status:"Open"});
+    f.todos.push({name:"TODO-MISSING-LEGACY",reference_type:"Task",reference_name:"TASK-UNAVAILABLE",allocated_to:STAFF,status:"Open"});
+    const catalog=await f.service.getTimeState(staff.request);
+    assert.equal(catalog.catalog.status,"partial");
+    const row=catalog.catalog.tasks.find(task=>task.id===id);
+    assert.equal(row.canStart,true);assert.equal(row.application.id,f.app.id);
+    assert.equal(f.applications.getPrimary(id),null,"Catalog GET must not create application mappings.");
+    const started=await f.service.startTime(staff.request,{requestId:"partial-valid-start-0001",taskId:id,
+      applicationId:f.app.id,activity:"Development",description:"Own current task first Start"});
+    assert.equal(started.status,"running");assert.equal(f.applications.getPrimary(id).applicationId,f.app.id);
+    const before=f.applications.getPrimary(id).revision;
+    await assert.rejects(f.service.startTime(staff.request,{requestId:"partial-missing-start-0001",taskId:"TASK-UNAVAILABLE",
+      applicationId:f.app.id,activity:"Development",description:"Unresolved must remain blocked"}),error=>[403,404,409,503].includes(error.status));
+    assert.equal(f.applications.getPrimary(id).revision,before);
+    f.advance(60);await f.service.timeAction(staff.request,started.id,"stop",{});
+    assert.equal(f.timesheets.length,1);
+  },{nativeTimer:true});
 });

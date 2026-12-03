@@ -471,3 +471,37 @@ test("provider authorization failure never falls back to a prior cached task lis
   f.data.ToDo = [];
   assert.deepEqual((await f.catalog.read(principal(), { fresh: false })).tasks, []);
 });
+
+
+test("sole eligible application preview enables only verified task rows without creating mappings", async () => {
+  const seen = [];
+  const f = fixture({ config: { resolveTimeApplication(scope) {
+    seen.push(scope);
+    return { erpSite: SITE, ...scope, applicationId: "app-PROJECT-A", revision: 0 };
+  } } });
+  f.primaries.delete("TASK-A");
+  const value = await fresh(f.catalog);
+  const row = value.tasks.find(item => item.id === "TASK-A");
+  assert.equal(row.canStart, true);
+  assert.equal(row.application.id, "app-PROJECT-A");
+  assert.equal(f.primaries.has("TASK-A"), false, "Reading My Tasks never persists a primary mapping");
+  assert.deepEqual(seen, [{ erpTaskId: "TASK-A", origin: "ERP_IMPORT",
+    company: "Fixture Company", projectId: "PROJECT-A" }]);
+  f.primaries.set("TASK-A", { erpSite: SITE, erpTaskId: "TASK-A", origin: "ERP_IMPORT",
+    company: "Fixture Company", projectId: "PROJECT-A", applicationId: "app-PROJECT-A", revision: 1 });
+  await fresh(f.catalog);
+  assert.equal(seen.length, 1, "An existing primary remains authoritative");
+});
+
+test("an unavailable project never invokes the application default resolver or enables Start", async () => {
+  let calls = 0;
+  const f = fixture({ projects: [project("PROJECT-B")], config: {
+    resolveTimeApplication() { calls++; throw new Error("Unverified scope must never reach application resolution"); },
+  } });
+  f.primaries.delete("TASK-A");
+  const value = await fresh(f.catalog);
+  assert.equal(value.status, "partial");
+  assert.equal(value.tasks.find(item => item.id === "TASK-A").canStart, false);
+  assert.equal(calls, 0);
+  assert.equal(f.primaries.has("TASK-A"), false);
+});

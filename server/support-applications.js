@@ -311,6 +311,43 @@ export function createApplicationRegistry({ db, erpSite: configuredSite }) {
       return after;
     });
   };
+  const timeScope = input => {
+    assertKeys(input, ["erpTaskId", "origin", "company", "projectId"]);
+    return { erpTaskId: canonical(input.erpTaskId, "ERP Task ID"),
+      origin: ORIGINS.has(input.origin) ? input.origin : (() => { throw error("Invalid WorkItem origin."); })(),
+      company: canonical(input.company, "ERP Company"), projectId: canonical(input.projectId, "ERP Project ID") };
+  };
+  // Read-only selection: a sole eligible application can be shown before first
+  // time recording. Existing mappings always take precedence, including errors.
+  const resolveTimeApplication = input => {
+    const scope = timeScope(input), before = getPrimary(scope.erpTaskId);
+    if (before) {
+      if (before.erpSite !== erpSite || before.origin !== scope.origin ||
+          before.company !== scope.company || before.projectId !== scope.projectId) return null;
+      const application = getApplication(before.applicationId);
+      return application && !application.isSystem && eligible(application, scope) ? before : null;
+    }
+    const choices = listApplications({ company: scope.company, projectId: scope.projectId })
+      .filter(application => !application.isSystem && eligible(application, scope));
+    if (choices.length !== 1) return null;
+    return Object.freeze({ erpSite, ...scope, applicationId: choices[0].id,
+      revision: 0, selection: "SOLE_ELIGIBLE_DEFAULT" });
+  };
+  // Only a freshly authorized explicit time action calls this helper. No GET
+  // writes, arbitrary application choice or historical attribution rewrite.
+  const ensureTimeApplication = (input, options) => {
+    const scope = timeScope(input), auditContext = context(options);
+    const expectedApplicationId = canonical(options?.expectedApplicationId, "expected application ID");
+    return transaction(db, () => {
+      const selected = resolveTimeApplication(scope);
+      if (!selected || selected.applicationId !== expectedApplicationId)
+        throw error("The Task application changed or needs an explicit Admin selection.", 409);
+      const existing = getPrimary(scope.erpTaskId);
+      if (existing) return existing;
+      return assignPrimary({ ...scope, applicationId: selected.applicationId },
+        { ...auditContext, expectedRevision: 0 });
+    });
+  };
   const getTimeSnapshot = entryId => {
     canonical(entryId, "time entry ID");
     const row = db.prepare("SELECT snapshot_json FROM support_application_time_snapshots WHERE erp_site=? AND entry_id=?").get(erpSite, entryId);
@@ -369,6 +406,6 @@ export function createApplicationRegistry({ db, erpSite: configuredSite }) {
   };
   return Object.freeze({
     erpSite, schemaVersion: 1, createApplication, updateApplication, getApplication, listApplications,
-    assignPrimary, getPrimary, snapshotTime, getTimeSnapshot, audit,
+    assignPrimary, getPrimary, resolveTimeApplication, ensureTimeApplication, snapshotTime, getTimeSnapshot, audit,
   });
 }

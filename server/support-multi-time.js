@@ -309,10 +309,13 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       scopeOf(current);
       await authorize(current, "identity");
       const input = parse(b.payload_json);
-      await validateSelection(current, input, stage === "save" ? (b.mode === "MANUAL" ? "manual" : "save") : "reconcile", b);
+      const details = await validateSelection(current, input, stage === "save" ? (b.mode === "MANUAL" ? "manual" : "save") : "reconcile", b);
       if (b.mode === "MANUAL" && stage === "save") {
         checkLocalOverlap(current, input.fromMs, input.toMs, input.requestId);
         await checkNativeOverlap(current, input);
+        if (typeof providers.revalidateManualAssignments === "function") {
+          return { beforeNativeDispatch: () => providers.revalidateManualAssignments(current, details.proof) };
+        }
       }
     },
     onVerified: result => {

@@ -1,3 +1,4 @@
+import { createSupportNativeAssignmentHistory } from "./support-native-assignment-history.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -54,9 +55,17 @@ export function configuredSupportAssignmentHistory(
   const expectedEnvironment = checks.expectedEnvironment ?? "DEV";
   const now = checks.now || Date.now;
   if (!["DEV", "PRODUCTION"].includes(expectedEnvironment) || typeof now !== "function") return null;
-  return ({ erpSite } = {}) => {
+  return ({ erpSite, nativeReaders } = {}) => {
     try {
       const config = freeze(privateJson(path, 65536));
+      if (config.mode === "NATIVE_REVISION") {
+        if (config.environment !== expectedEnvironment) fail("Native assignment revision environment does not match.");
+        const revision = jsonHash(config);
+        return createSupportNativeAssignmentHistory({ configuration: config, erpSite, providers: nativeReaders, now,
+          assertConfiguration: () => {
+            if (jsonHash(privateJson(path, 65536)) !== revision) fail("Native revision policy changed after review.");
+          } });
+      }
       const allowed = ["version", "environment", "erpSite", "reviewed", "reviewId", "reviewedBy",
         "expiresAt", "sourceFile", "sourceSha256", "sourceId", "evidenceId", "coverage"];
       if (!exact(config, allowed) || config.version !== 1 || config.environment !== expectedEnvironment ||

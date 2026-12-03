@@ -28,10 +28,29 @@ function privateJson(path) {
 const processStopped = pid => {
   try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
 };
+export function supportProductionProcessIdentityStopped(identity, { read = path => readFileSync(path, "utf8") } = {}) {
+  if (!Number.isInteger(identity?.pid) || identity.pid <= 1 ||
+      typeof identity.startTicks !== "string" || !/^[1-9][0-9]*$/.test(identity.startTicks) ||
+      typeof identity.bootId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(identity.bootId)) return false;
+  try {
+    const currentBoot = read("/proc/sys/kernel/random/boot_id").trim();
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(currentBoot)) return false;
+    if (currentBoot !== identity.bootId) return true;
+    let stat;
+    try { stat = read("/proc/" + identity.pid + "/stat"); }
+    catch (error) { return error.code === "ENOENT" || error.code === "ESRCH"; }
+    const end = stat.lastIndexOf(")");
+    const startTicks = end > 0 ? stat.slice(end + 2).trim().split(/\s+/)[19] : null;
+    return /^[1-9][0-9]*$/.test(startTicks || "") && startTicks !== identity.startTicks;
+  } catch { return false; }
+}
+
+export const isSupportStoppedUnitState = ({ loadState, activeState } = {}) =>
+  ["loaded", "masked"].includes(loadState) && ["inactive", "failed"].includes(activeState);
 const unitStopped = unit => {
   const read = property => execFileSync("systemctl", ["show", "--property=" + property, "--value", unit],
     { encoding: "utf8", timeout: 3000 }).trim();
-  return read("LoadState") === "loaded" && ["inactive", "failed"].includes(read("ActiveState"));
+  return isSupportStoppedUnitState({ loadState: read("LoadState"), activeState: read("ActiveState") });
 };
 
 /**
@@ -81,7 +100,14 @@ export function acquireProductionLedger({ config, runtimeIdentity, now = Date.no
         !id(receipt.reviewId) || !id(receipt.reviewedBy) ||
         !Number.isFinite(Date.parse(receipt.expiresAt)) || authority && Date.parse(receipt.expiresAt) <= now() ||
         !Array.isArray(receipt.previousWriterPids) || !receipt.previousWriterPids.length ||
-        !receipt.previousWriterPids.every(pid => Number.isInteger(pid) && pid > 1 && pidStopped(pid)) ||
+        !receipt.previousWriterPids.every(pid => Number.isInteger(pid) && pid > 1) ||
+        (receipt.previousWriterIdentities === undefined
+          ? !receipt.previousWriterPids.every(pidStopped)
+          : !Array.isArray(receipt.previousWriterIdentities) ||
+            receipt.previousWriterIdentities.length !== receipt.previousWriterPids.length ||
+            new Set(receipt.previousWriterIdentities.map(item => item?.pid)).size !== receipt.previousWriterPids.length ||
+            !receipt.previousWriterIdentities.every(item => receipt.previousWriterPids.includes(item?.pid) &&
+              supportProductionProcessIdentityStopped(item))) ||
         !Array.isArray(receipt.previousWriterServiceUnits) || !receipt.previousWriterServiceUnits.length ||
         !receipt.previousWriterServiceUnits.every(unit => typeof unit === "string" &&
           /^[A-Za-z0-9_@.:-]+\.service$/.test(unit) && serviceStopped(unit)))

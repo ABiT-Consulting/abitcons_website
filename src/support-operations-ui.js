@@ -1,4 +1,5 @@
-import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage, renderSupportStaffError, renderSupportStaffUnavailable } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl, supportTaskCatalogActionable, renderSupportStaffPage, renderSupportStaffError, renderSupportStaffUnavailable } from "./support-staff-ui.js";
+import { formatSupportTimerSeconds, supportTimerDisplayKey } from "./support-timer-display.js";
 const esc = value => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const fail = message => { throw new Error(message); };
@@ -217,10 +218,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
     state.time = result; emit(); return result;
   });
   const startTime = values => operation(false, async stamp => {
-    if (state.time?.available !== true || state.time?.catalog?.status !== "complete" || state.time?.catalog?.readOnly) {
-      fail("The authoritative timer and complete assignment catalog are required.");
+    if (state.time?.available !== true || !supportTaskCatalogActionable(state.time?.catalog)) {
+      fail("The authoritative timer and a fresh assigned-task list are required.");
     }
-    const task = state.time.catalog.tasks.find(row => row.id === values.taskId && row.canStart === true);
+    const task = state.time.catalog.tasks.find(row => row.id === values.taskId && row.canStart === true && row.available !== false);
     if (!task) fail("Choose an approved, currently assigned Task.");
     const payload = { taskId: task.id, applicationId: task.application?.id, activity: String(values.activity || ""),
       description: String(values.description || "").trim() };
@@ -293,8 +294,8 @@ export function createSupportOperationsController({ request, onChange = () => {}
   const multiCatalog = () => {
     const time = state.time;
     if (time?.available !== true || time?.multi?.available !== true ||
-        time.catalog?.status !== "complete" || time.catalog?.readOnly ||
-        !Array.isArray(time.catalog?.tasks)) fail("A verified timer and complete assigned task catalog are required.");
+        !supportTaskCatalogActionable(time.catalog) ||
+        !Array.isArray(time.catalog?.tasks)) fail("Refresh the timer and assigned-task list before recording time.");
     return time.catalog.tasks;
   };
   const multiPayload = (kind, values) => {
@@ -304,7 +305,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (description.length < (kind === "MANUAL" ? 5 : 1) ||
         description.length > (kind === "MANUAL" ? 500 : 1000)) fail("Enter a valid description of the actual work.");
     if (kind === "INDEPENDENT") {
-      const task = catalog.find(item => item.id === values.taskId && item.canStart === true);
+      const task = catalog.find(item => item.id === values.taskId && item.canStart === true && item.available !== false);
       if (!task?.projectId || !task.application?.id) fail("Choose an approved currently assigned Task.");
       return { taskId: task.id, projectId: task.projectId, applicationId: task.application.id, activity, description };
     }
@@ -320,7 +321,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       if (ids.has(selectedId)) fail("Each selected Task must be unique.");
       ids.add(selectedId);
       const task = catalog.find(item => item.id === selectedId);
-      if (!task?.projectId || !task.company || !task.application?.id ||
+      if (!task?.projectId || !task.company || !task.application?.id || task.available === false ||
           (kind !== "MANUAL" && task.canStart !== true)) fail("Every selection must have a verified project, application and assignment.");
       const weight = typeof selection === "string" || selection?.weight === undefined ? 1 : Number(selection.weight);
       if (!Number.isInteger(weight) || weight < 1 || weight > 100) fail("Effort weights must be integers from 1 to 100.");
@@ -506,18 +507,19 @@ function renderSupportTimeContent(state) {
   if (!state?.authorized) return "";
   const time = state.time, busy = state.busy ? " disabled" : "";
   const tasks = time?.catalog?.tasks || [];
-  const duration = value => Math.floor((value || 0)/3600)+'h '+Math.floor((value || 0)%3600/60)+'m '+Math.floor((value || 0)%60)+'s';
+  const canStart = time?.available === true && supportTaskCatalogActionable(time.catalog);
+  const duration = value => formatSupportTimerSeconds(value);
   const rows = [...(time?.active || []),...(time?.history || [])].filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
   return '<section class="sp-panel"><div class="sp-panel-head"><h2>Task timer</h2><button class="sp-plain-btn" type="button" data-time-refresh'+busy+'>Refresh server time</button></div>'+
     renderSupportStaffError(state.error)+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
-    (time?.available===false?'<p role="status">Authoritative DevPulse time tracking is not available for this environment.</p>':'')+
-    '<form data-time-start><label>Assigned task<select name="taskId" required'+(time?.available ? busy:' disabled')+'><option value="">Choose task</option>'+
-    tasks.filter(row=>row.canStart).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
-    '<label>Activity<select name="activity" required'+(time?.available?busy:' disabled')+'>'+
+    (time?.available===false?'<p role="status">Time tracking is not available in this workspace.</p>':'')+
+    '<form data-time-start><label>Assigned task<select name="taskId" required'+(canStart ? busy:' disabled')+'><option value="">Choose task</option>'+
+    tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
+    '<label>Activity<select name="activity" required'+(canStart?busy:' disabled')+'>'+
     (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'">'+esc(row.name)+'</option>').join('')+'</select></label>'+
-    '<label>Description<input name="description" required maxlength="1000"'+(time?.available?busy:' disabled')+'></label>'+
-    '<button class="sp-plain-btn" type="submit"'+(time?.available?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
-    rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · '+duration(row.elapsedSeconds)+' · '+esc(row.saveState)+'</p>'+
+    '<label>Description<input name="description" required maxlength="1000"'+(canStart?busy:' disabled')+'></label>'+
+    '<button class="sp-plain-btn" type="submit"'+(canStart?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
+    rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+
       assignmentHandoffNotice(row)+
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
@@ -532,12 +534,12 @@ export function renderSupportMultiTime(state) {
   if (!state?.authorized || !state.time?.multi) return "";
   const time = state.time, multi = time.multi, pending = state.multiCommand, manualPending = state.manualCommand;
   const available = time.available === true && multi.available === true &&
-    time.catalog?.status === "complete" && time.catalog.readOnly === false;
+    supportTaskCatalogActionable(time.catalog);
   const disabled = state.busy || !available || pending ? " disabled" : "";
   const manualDisabled = disabled || manualPending || multi.manualAvailable !== true ? " disabled" : "";
   const allTasks = time.catalog?.tasks || [];
-  const live = allTasks.filter(task => task.canStart && task.application?.id && task.projectId);
-  const historical = allTasks.filter(task => task.application?.id && task.projectId);
+  const live = allTasks.filter(task => task.canStart && task.available !== false && task.application?.id && task.projectId);
+  const historical = allTasks.filter(task => task.available !== false && task.application?.id && task.projectId);
   const activity = locked => '<label>Activity<select name="activity" required'+locked+'>'+
     (time.activities || []).map(row=>'<option value="'+esc(row.name)+'">'+esc(row.name)+'</option>').join("")+'</select></label>';
   const picker = (tasks, locked) => '<label>Tasks<select name="taskIds" multiple size="6" required'+locked+'>'+
@@ -590,7 +592,7 @@ export function renderSupportMultiTime(state) {
       const heading = row.mode==="MANUAL" ? "Manual time" : "Shared timer";
       const status = row.status==="completed" && !nativeVerified ? "ERP confirmation pending" : row.status;
       return '<article class="sp-panel"><h3>'+heading+'</h3><p>'+esc(status)+' · '+
-        (row.mode==="MANUAL" ? "Reported duration: " : "Measured duration: ")+fmt(row.elapsedSeconds)+'</p>'+
+        (row.mode==="MANUAL" ? "Reported duration: " : "Measured duration: ")+'<span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+fmt(row.elapsedSeconds)+'</span></p>'+
         '<p>'+esc((row.tasks || []).map(task=>task.taskId).join(", "))+'</p>'+
         (row.saveState==="NOT_RECORDED" ? '<p role="status">Retained request awaiting assignment validation. ERP time has not been recorded.</p>' : "")+
         (row.errorCode ? '<p role="status">'+esc(row.errorCode)+'</p>' : "")+

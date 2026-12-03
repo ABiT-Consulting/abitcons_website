@@ -1,4 +1,6 @@
 import "./support-staff-ui.css";
+import { requestSupportApiResponse, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
+import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./support-timer-display.js";
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
@@ -93,28 +95,11 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
     ...(payload ? { body: JSON.stringify(payload) } : {}),
   };
 
-  let response;
-  try {
-    response = await fetch(`${apiBaseUrl}${path}`, requestOptions);
-  } catch {
-    throw new Error("Account server is unavailable. Please start the backend server.");
-  }
-
+  let response = await requestSupportApiResponse(path, requestOptions, { baseUrl: apiBaseUrl });
   let { data, rawBody } = await parseApiResponse(response);
-  // Retry read-only support calls once on transient upstream outages.
-  // Never automatically retry password sign-in or task creation.
-  if (method === "GET" && [502, 503, 504].includes(response.status)) {
-    await new Promise(resolve => window.setTimeout(resolve, 350));
-    try {
-      response = await fetch(apiBaseUrl + path, requestOptions);
-      ({ data, rawBody } = await parseApiResponse(response));
-    } catch {
-      throw new Error("Support services are temporarily unreachable. Please retry.");
-    }
-  }
   if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody)) {
     const fallbackPath = phpApiFallbackRoutes.get(path);
-    response = await fetch(`${apiBaseUrl}${fallbackPath}`, requestOptions);
+    response = await requestSupportApiResponse(fallbackPath, requestOptions, { baseUrl: apiBaseUrl });
     ({ data, rawBody } = await parseApiResponse(response));
   }
 
@@ -807,7 +792,13 @@ if (supportPortal) {
     '<div class="sp-help">'+icon("chat")+'<div><strong>Need help?</strong><small>ABiT support team</small></div></div>'+
     '<button type="button" class="sp-help-button" data-sidebar-request>Request support</button>';  const sidebarCompany = supportPortal.querySelector("[data-support-sidebar-company]");
   const sidebarUser = supportPortal.querySelector("[data-support-sidebar-user]");
+  const staffRefreshStatus = document.createElement("div");
+  staffRefreshStatus.className = "support-staff-sync-status";
+  staffRefreshStatus.hidden = true;
+  staffRefreshStatus.setAttribute("role", "status");
+  topToolbar.after(staffRefreshStatus);
   const supportRefreshMs = 60_000;
+  let lastWorkspaceSyncAt = null;
   let supportRefreshTimer = null;
   let isSupportLoading = false;
   let queuedSupportRefresh = false;
@@ -865,7 +856,7 @@ if (supportPortal) {
     },
     onAccessLost: error => {
       renderSignedOut();
-      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Application access changed. Refreshing your workspace.", true);
+      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Application access changed. Refreshing your workspace.", true, "workspace");
       if (error?.status === 401) persistSupportUser(null);
       else loadSupportOverview({ silent: true });
     },
@@ -940,7 +931,7 @@ if (supportPortal) {
     },
     onAccessLost: error => {
       renderSignedOut();
-      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Internal task access changed. Refreshing your workspace.", true);
+      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Internal task access changed. Refreshing your workspace.", true, "workspace");
       if (error?.status === 401) persistSupportUser(null);
       else loadSupportOverview({ silent: true });
     },
@@ -1000,19 +991,32 @@ if (supportPortal) {
   }
   const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  const timerDisplayClock = createSupportTimerDisplayClock({
+    paint: values => operationViews.time.querySelectorAll("[data-support-timer-display]").forEach(node => {
+      const seconds = values.get(node.dataset.supportTimerDisplay);
+      if (seconds !== undefined) node.textContent = formatSupportTimerSeconds(seconds);
+    }),
+  });
+  const syncTimerDisplay = state => timerDisplayClock.sync({
+    identity: freshOperations() ? JSON.stringify([verifiedSupportUser.erpSite, verifiedSupportUser.erpUser, verifiedSessionToken]) : "",
+    enabled: freshOperations() && state.authorized && verifiedSupportAccess.canRecordTime && activeSupportTabName === "time" && !document.hidden && state.time?.available === true,
+    rows: [...(state.time?.active || []), ...(state.time?.history || []),
+      ...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])],
+  });
   const operationsController = createSupportOperationsController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     onChange: state => {
       const allowed = freshOperations() && state.authorized;
       operationViews.assignments.innerHTML = allowed && state.admin ? renderSupportAssignments(state) : "";
       operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
+      syncTimerDisplay(state);
       operationNavs.assignments.hidden = !allowed || !state.admin;
       operationNavs.time.hidden = !allowed || !verifiedSupportAccess.canRecordTime;
       if (!allowed) { operationViews.assignments.hidden = true; operationViews.time.hidden = true; }
     },
     onAccessLost: error => {
       renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Your staff permissions changed. Refreshing your workspace.", true);
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Your staff permissions changed. Refreshing your workspace.", true, "workspace");
       if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
     },
     onVerified: () => loadSupportOverview({ silent: true }),
@@ -1082,7 +1086,7 @@ if (supportPortal) {
     },
     onAccessLost: error => {
       renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Report permissions changed. Refreshing your workspace.", true);
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Report permissions changed. Refreshing your workspace.", true, "workspace");
       if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
     },
     onDownload: (blob, fileName) => {
@@ -1121,7 +1125,7 @@ if (supportPortal) {
     },
     onAccessLost: error => {
       renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Assistant permissions changed. Refreshing your workspace.", true);
+      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Assistant permissions changed. Refreshing your workspace.", true, "workspace");
       if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
     },
     onResult: receipt => {
@@ -1272,7 +1276,7 @@ if (supportPortal) {
     onAccessLost: error => {
       renderSignedOut();
       setAlert(error?.status === 401 ? "Your session expired. Sign in again." :
-        "Messaging Admin access changed. Refreshing your workspace.", true);
+        "Messaging Admin access changed. Refreshing your workspace.", true, "workspace");
       if (error?.status === 401) persistSupportUser(null);
       else loadSupportOverview({ silent: true });
     },
@@ -1369,12 +1373,30 @@ if (supportPortal) {
     }).format(date);
   };
 
-  const setAlert = (message, isError = false) => {
+  const setAlert = (message, isError = false, source = "action") => {
     if (!alertBox) {
       return;
     }
     alertBox.textContent = message;
+    alertBox.dataset.supportAlertSource = source;
     alertBox.classList.toggle("is-error", isError);
+  };
+
+  const setStaffRefreshStatus = feedback => {
+    staffRefreshStatus.replaceChildren();
+    staffRefreshStatus.hidden = !feedback;
+    if (!feedback) return;
+    const copy = document.createElement("div"), message = document.createElement("p");
+    message.textContent = feedback.message;
+    copy.append(message);
+    const details = document.createElement("details"), summary = document.createElement("summary"), diagnostic = document.createElement("p");
+    summary.textContent = "Connection details";
+    diagnostic.textContent = feedback.diagnostic;
+    details.append(summary, diagnostic); copy.append(details);
+    const retry = document.createElement("button");
+    retry.type = "button"; retry.className = "sp-plain-btn"; retry.textContent = "Retry refresh";
+    retry.addEventListener("click", () => loadSupportOverview());
+    staffRefreshStatus.append(copy, retry);
   };
 
   const setAuthFeedback = (message, isError = false) => {
@@ -1449,6 +1471,7 @@ if (supportPortal) {
       ? "applications" : supportTabFor(verifiedSupportAccess, tabName);
     const validTab = supportViews.some((view) => view.dataset.supportView === permittedTab)
       ? permittedTab : verifiedSupportAccess.defaultTab;
+    const previousTab = activeSupportTabName;
     activeSupportTabName = validTab;
     supportTabButtons.forEach((button) => {
       const active = button.dataset.supportTab === validTab;
@@ -1461,7 +1484,8 @@ if (supportPortal) {
       view.classList.toggle("is-active", active);
     });
     if (validTab === "assignments" && !operationsController.getState().options) operationsController.loadAssignments();
-    if (validTab === "time" && !operationsController.getState().time) operationsController.loadTime();
+    syncTimerDisplay(operationsController.getState());
+    if (validTab === "time" && (!operationsController.getState().time || previousTab !== "time")) operationsController.loadTime();
     if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
     if (validTab === "assistant" && !commandController.getState().options) commandController.load();
     if (validTab === "install" && !platformState) loadPlatforms();
@@ -1955,6 +1979,8 @@ if (supportPortal) {
     personalTaskOverview = null;
     personalTaskFilters = {};
     personalTaskError = "";
+    lastWorkspaceSyncAt = null;
+    setStaffRefreshStatus(null);
     internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
     reportsController.clear();
@@ -2026,6 +2052,8 @@ if (supportPortal) {
     if (verifiedSessionToken !== requestedToken) {
       verifiedSupportAccess = supportWorkspaceAccess(null);
       verifiedSupportUser = null;
+      lastWorkspaceSyncAt = null;
+      setStaffRefreshStatus(null);
       applicationsController.setIdentity(null, "");
       internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
@@ -2036,7 +2064,7 @@ if (supportPortal) {
       setSupportVisibility(false);
       setFormDisabled(true);
     }
-    if (!silent) setAlert("Loading support workspace...");
+    if (!silent) setAlert("Loading support workspace...", false, "workspace");
 
     try {
       const { overview, access, myTasks, myTasksError } = await loadVerifiedSupportWorkspace(
@@ -2055,6 +2083,8 @@ if (supportPortal) {
         company: { ...user.company, name: overview.companyName || user.company?.name,
           code: overview.clientCode || user.company?.code } };
       roleRefreshRetries = 0;
+      lastWorkspaceSyncAt = new Date().toISOString();
+      setStaffRefreshStatus(null);
       const currentUser = verifiedSupportUser;
       syncApplicationIdentity();
       syncMessagingIdentity();
@@ -2105,7 +2135,10 @@ if (supportPortal) {
       const updated = formatSyncTime(overview.summary?.lastUpdated);
       // Personal assignment notices stay in My Tasks and its dashboard card.
       // Other Staff views must not inherit a fatal banner from that partial list.
-      setAlert("Workspace synced" + (updated ? " " + updated : "") + ".");
+      if (canReplaceSupportActionAlert({ silent, currentSource: alertBox?.dataset.supportAlertSource,
+          currentIsError: alertBox?.classList.contains("is-error") })) {
+        setAlert("Workspace synced" + (updated ? " " + updated : "") + ".", false, "workspace");
+      }
     } catch (error) {
       if (getStoredAuthToken() !== requestedToken) return;
       const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";
@@ -2119,7 +2152,13 @@ if (supportPortal) {
           setAuthFeedback(error?.status === 401 ? "Your session expired. Sign in again." : message, true);
         }
       }
-      setAlert(message, true);
+      const refreshFeedback = verifiedSupportAccess.isStaff && verifiedSessionToken === requestedToken && lastWorkspaceSyncAt
+        ? supportWorkspaceRefreshFeedback(error, formatSyncTime(lastWorkspaceSyncAt)) : null;
+      if (refreshFeedback) {
+        setStaffRefreshStatus(refreshFeedback);
+        // Keep the failed refresh visible without replacing an unrelated action failure.
+        if (alertBox?.dataset.supportAlertSource === "workspace") setAlert("", false, "workspace");
+      } else setAlert(message, true, "workspace");
     } finally {
       isSupportLoading = false;
       if (queuedSupportRefresh) {
@@ -2416,9 +2455,19 @@ forgotPasswordButton?.addEventListener("click", async () => {
 
   activateSupportTab("dashboard");
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
+  window.addEventListener("online", () => {
+    if (!document.hidden && getStoredAuthToken()) {
       loadSupportOverview({ silent: true });
+      if (activeSupportTabName === "time" && syncOperationsIdentity()) operationsController.loadTime();
+    }
+  });
+  window.addEventListener("pagehide", () => timerDisplayClock.stop());
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) timerDisplayClock.stop();
+    else {
+      loadSupportOverview({ silent: true });
+      if (activeSupportTabName === "time" && syncOperationsIdentity()) operationsController.loadTime();
     }
   });
 

@@ -13,6 +13,7 @@ parameters:
       - rollbackRehearsal
       - activateProduction
       - upgradeProduction
+      - internalTimeUpgrade
 
 name: support-linux-readiness-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -46,15 +47,16 @@ jobs:
             // The recorded lifecycle rehearsal remains the exact d09 candidate.
             // Production binds the separately validated cached-Client compatibility correction.
             const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
-            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction';
+            const internalTime = process.env.SUPPORT_RELEASE_OPERATION === 'internalTimeUpgrade';
+            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime;
             let upgradePlan;
             if (upgrade) {
-              const path = '/opt/abit-support/control/upgrade-plan.json';
+              const path = internalTime ? '/opt/abit-support/control/internal-time-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
               const st = fs.lstatSync(path);
               assert.ok(st.isFile() && !st.isSymbolicLink() && st.nlink === 1 && st.size <= 65536);
               assert.equal(fs.realpathSync(path), path); assert.equal(st.uid, 0); assert.equal(st.mode & 0o022, 0);
               upgradePlan = JSON.parse(fs.readFileSync(path, 'utf8'));
-              assert.equal(upgradePlan.purpose, 'SUPPORT_PRODUCTION_UPGRADE');
+              assert.equal(upgradePlan.purpose, internalTime ? 'SUPPORT_INTERNAL_TIME_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
               assert.equal(upgradePlan.approved, true);
               assert.match(upgradePlan.sourceRevision, /^[a-f0-9]{40}$/);
               assert.ok(Number.isInteger(upgradePlan.buildId) && Number.isInteger(upgradePlan.artifactId));
@@ -82,7 +84,8 @@ jobs:
               '/opt/abit-support/configuration',
               '/opt/abit-support/evidence',
               '/var/lib/abit-support',
-              '/var/lib/abit-support-rehearsal'
+              '/var/lib/abit-support-rehearsal',
+              '/var/lib/abit-support-time'
             ]) {
               let accessible = false;
               try { fs.accessSync(path, fs.constants.R_OK); accessible = true; }
@@ -310,5 +313,64 @@ jobs:
               for (const key of ['sourceRevision','buildId','artifactId','artifactDigest','releaseId']) assert.equal(receipt[key], plan[key]);
               for (const key of ['backendIdentityVerified','persistentStateIdentityVerified','transportVerified','publicOriginVerified','productionVerified']) assert.equal(receipt[key], true);
               for (const key of ['stateReimported','applicationsReseeded','capabilitiesExpanded','ownsTimerWriter']) assert.equal(receipt[key], false);
+              console.log(JSON.stringify(receipt, null, 2));
+              NODE
+
+      - ${{ if eq(parameters.operation, 'internalTimeUpgrade') }}:
+        - task: Bash@3
+          displayName: Upgrade Support with the verified authoritative time-ledger handoff
+          inputs:
+            targetType: inline
+            script: |
+              set -euo pipefail
+              umask 077
+              /usr/local/bin/node --input-type=module <<'NODE'
+              import assert from 'node:assert/strict';
+              import fs from 'node:fs';
+              import { createHash } from 'node:crypto';
+              import { execFileSync } from 'node:child_process';
+              const unit = 'abit-support-release-production.service';
+              const planPath = '/opt/abit-support/control/internal-time-upgrade-plan.json';
+              const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+              function sealed(path, directory = false) {
+                const st = fs.lstatSync(path);
+                assert.equal(fs.realpathSync(path), path); assert.equal(st.uid, 0);
+                assert.equal(st.mode & 0o022, 0); assert.equal(st.isSymbolicLink(), false);
+                assert.equal(directory ? st.isDirectory() : st.isFile(), true);
+                if (!directory) assert.equal(st.nlink, 1);
+              }
+              sealed(planPath);
+              const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+              assert.equal(plan.purpose, 'SUPPORT_INTERNAL_TIME_UPGRADE'); assert.equal(plan.approved, true);
+              assert.match(plan.sourceRevision, /^[a-f0-9]{40}$/);
+              assert.equal(plan.controllerDropInPath, '/etc/systemd/system/' + unit + '.d/20-upgrade.conf');
+              assert.equal(plan.upgradeHelperPath, '/opt/abit-support/control/support-upgrade-internal-time-20261203.mjs');
+              for (const [path, expected] of [
+                ['/etc/systemd/system/' + unit, plan.controllerUnitSha256],
+                [plan.controllerDropInPath, plan.controllerDropInSha256]
+              ]) { sealed(path); assert.equal(hash(fs.readFileSync(path)), expected); }
+              // The private root helper verifies its own pinned bytes; the agent cannot read private configuration/state.
+              sealed(plan.upgradeHelperPath); assert.match(plan.upgradeHelperSha256, /^[a-f0-9]{64}$/);
+              const planSha256 = hash(fs.readFileSync(planPath));
+              execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
+                { encoding: 'utf8', timeout: 510000, stdio: ['ignore', 'pipe', 'pipe'] });
+              assert.equal(hash(fs.readFileSync(planPath)), planSha256, 'Sealed upgrade plan changed during execution');
+              const properties = Object.fromEntries(execFileSync('/usr/bin/systemctl',
+                ['show', unit, '--property=ActiveState,SubState,Result,ExecMainStatus'],
+                { encoding: 'utf8', timeout: 10000 }).trim().split('\n').map(line => {
+                  const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)];
+                }));
+              assert.equal(properties.ActiveState, 'active'); assert.equal(properties.SubState, 'exited');
+              assert.equal(properties.Result, 'success'); assert.equal(properties.ExecMainStatus, '0');
+              const receiptPath = '/run/abit-support-release/internal-time-upgrade-result.json';
+              sealed('/run/abit-support-release', true); sealed(receiptPath);
+              const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+              assert.equal(receipt.evidenceKind, 'SUPPORT_INTERNAL_TIME_UPGRADE');
+              for (const key of ['sourceRevision','buildId','artifactId','artifactDigest','releaseId']) assert.equal(receipt[key], plan[key]);
+              for (const key of ['backendIdentityVerified','persistentStateIdentityVerified','transportVerified','publicOriginVerified','productionVerified','previousWriterFenced','historicalRowsPreserved','devPulseRetirementVerified','ownsTimerWriter']) assert.equal(receipt[key], true);
+              for (const key of ['stateReimported','applicationsReseeded','automaticOldWriterRestart','historicalCommandReplayed']) assert.equal(receipt[key], false);
+              assert.equal(receipt.timerMode, 'PRODUCTION_HANDOFF');
+              assert.deepEqual(receipt.allowedOperationAdditions, ['DRAFT_TIME_CREATE']);
+              assert.equal(receipt.historicalUnresolvedCommandCount, 1);
               console.log(JSON.stringify(receipt, null, 2));
               NODE

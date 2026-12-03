@@ -36,6 +36,14 @@ const task = { id: "FIXTURE-TASK-1", erpTaskId: "FIXTURE-TASK-1",
   projectId: "FIXTURE-PROJECT", projectName: "Support workspace",
   application: { id: "fixture-app", name: "General Work" }, source: "INTERNAL",
   status: "Open", priority: "Medium", dueDate: "2026-12-10", available: true, ownTimeStatus: "unavailable" };
+const internalIdentity = { ...identity, externalTimeTracking: null };
+const internalTasks = [{ ...task, ownTimeStatus: "verified", ownTimeSeconds: 3661, canStart: true },
+  { ...task, id: "FIXTURE-TASK-2", erpTaskId: "FIXTURE-TASK-2", title: "Improve the report filters",
+    ownTimeStatus: "verified", ownTimeSeconds: 125, canStart: true }];
+const internalCatalog = { status: "partial", complete: false, freshness: "fresh", readOnly: false,
+  revision: "fixture-internal-revision", verifiedAt: "2026-12-03T12:00:00Z",
+  counts: { assignedTasks: 3, readableTasks: 2, availableTasks: 2 },
+  missingTaskIds: ["UNAVAILABLE-FIXTURE"], missingProjectIds: [], errors: [], tasks: internalTasks };
 const channel = { configured: false, dispatchApproved: false, canEnable: false, enabled: false,
   requestedEnabled: false, state: "UNCONFIGURED" };
 const fixtures = [
@@ -52,6 +60,20 @@ const fixtures = [
       notices: [{ code: "ASSIGNED_TASKS_UNAVAILABLE", severity: "warning", count: 1,
         message: "One assigned task is unavailable.", scope: "TASKS" }],
       errors: [], missingTaskIds: ["UNAVAILABLE-FIXTURE"], missingProjectIds: [], tasks: [task] } }, identity) },
+  { id: "my-tasks-internal", screen: "my-tasks", noExternalLinks: true,
+    html: renderSupportMyTasks({ ...internalIdentity, catalog: internalCatalog }, internalIdentity) },
+  { id: "time-configured", screen: "time", noExternalLinks: true,
+    requiredForm: "[data-time-start]",
+    requiredControls: ["[data-time-shared-start]", "[data-time-independent-start]", "[data-time-manual-save]",
+      "[data-support-timer-display]", '[data-time-action="stop"]'],
+    html: renderSupportTime({ authorized: true, admin: true, busy: false, error: "", notice: "", externalTimeTracking: null,
+      time: { erpSite: identity.erpSite, erpUser: identity.erpUser, available: true, externalTimeTracking: null,
+        serverNow: "2026-12-03T12:00:00.000Z", catalog: internalCatalog, activities: [{ name: "Development" }],
+        active: [{ id: "FIXTURE-SESSION-1", taskId: task.id, mode: "SINGLE", status: "running", verified: true,
+          erpSite: identity.erpSite, erpUser: identity.erpUser, elapsedSeconds: 125,
+          serverNow: "2026-12-03T12:00:00.000Z", saveState: "NOT_REQUESTED" }], history: [],
+        multi: { erpSite: identity.erpSite, erpUser: identity.erpUser, available: true, complete: true,
+          manualAvailable: true, serverNow: "2026-12-03T12:00:00.000Z", active: [], history: [] } } }) },
   { id: "internal-task", screen: "internal-task",
     html: renderSupportInternalTask({ authorized: true, identity, loading: false, busy: false,
       options: { creationAvailable: true, timerAvailable: false, externalTimeTracking: external,
@@ -171,6 +193,11 @@ try {
           failures.push("Mobile form/filter grid must stack to one readable column");
         if (fixture.noForms && metrics.forms !== 0) failures.push("Unavailable feature exposed a form");
         if (fixture.requiredForm && !await evaluate("!!document.querySelector(" + JSON.stringify(fixture.requiredForm) + ")")) failures.push("Configured form missing");
+        for (const selector of fixture.requiredControls || []) {
+          if (!await evaluate("!!document.querySelector(" + JSON.stringify(selector) + ")")) failures.push("Configured time control missing: " + selector);
+        }
+        if (fixture.noExternalLinks && await evaluate("[...document.querySelectorAll('[data-support-staff-screen] a[href]')].some(a=>a.href.startsWith('https://devpulse.abit.ai/'))"))
+          failures.push("Integrated Support workspace exposed a DevPulse action");
         await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
         await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
         const focus = await evaluate("(()=>{const e=document.activeElement,s=getComputedStyle(e);return{tag:e.tagName,insideStaff:!!e.closest('[data-support-staff-screen]'),focusVisible:e.matches(':focus-visible'),outlineStyle:s.outlineStyle,outlineWidth:s.outlineWidth,outlineColor:s.outlineColor,boxShadow:s.boxShadow}})()");

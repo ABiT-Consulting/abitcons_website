@@ -107,7 +107,7 @@ export function renderSupportReports(state) {
           : state.options ? "Time reports have not been enabled for this workspace. Use My Tasks to continue working, or ask your administrator about reporting access."
           : "Refresh reports to check which reporting options are available to your account.",
         externalTimeTracking: external, actionLabel: "Open DevPulse",
-        notes: ["Your existing time entries stay in DevPulse.", "Use the same ERP task and project references.", "No totals are shown until a complete report is available."],
+        notes: [externalUrl ? "Your existing time entries stay in DevPulse." : "Your time entries remain linked to their tasks and projects.", "Use the same ERP task and project references.", "No totals are shown until a complete report is available."],
       }));
     return renderSupportStaffPage({ ...heading, body });
   }

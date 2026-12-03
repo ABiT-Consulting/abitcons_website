@@ -9,7 +9,7 @@ import { TimeSessionStore } from "./vendor/devpulse/time-session-store.mjs";
 import { createSupportMultiTime } from "./support-multi-time.js";
 import { createSupportDevPulseTimer } from "./support-devpulse-timer.js";
 import { acquireIsolatedDevLedger } from "./support-dev-ledger-ownership.js";
-import { acquireProductionLedger, createSupportProductionLifecycle } from "./support-production-ledger.js";
+import { acquireProductionLedger, createSupportProductionLifecycle, isSupportStoppedUnitState } from "./support-production-ledger.js";
 
 const unavailable = reason => Object.assign(new Error(reason), { status: 503 });
 const privateJson = path => {
@@ -41,7 +41,7 @@ export function configuredDevPulseFactory(configFile = process.env.SUPPORT_DEVPU
       { encoding: "utf8", timeout: 3000 }).trim();
     const active = execFileSync("systemctl", ["show", "--property=ActiveState", "--value", unit],
       { encoding: "utf8", timeout: 3000 }).trim();
-    return load === "loaded" && ["inactive", "failed"].includes(active);
+    return isSupportStoppedUnitState({ loadState: load, activeState: active });
   });
   return ({ erpSite, providers }) => {
     let store = null, ownership = null, lifecycle = null, closed = false;
