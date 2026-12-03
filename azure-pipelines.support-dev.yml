@@ -111,7 +111,41 @@ jobs:
       - bash: npm ci --ignore-scripts
         displayName: Install locked build dependencies
 
-      - bash: npm audit --package-lock-only --ignore-scripts --json > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/npm-audit.json"
+      - bash: |
+          set +e
+          report="$(Build.ArtifactStagingDirectory)/support-dev-evidence/npm-audit.json"
+          npm audit --package-lock-only --ignore-scripts --json > "$report"
+          audit_status=$?
+          set -e
+          if [ "$audit_status" -ne 0 ]; then
+            node --input-type=module - "$report" <<'NODEAUDIT'
+          import { readFileSync } from "node:fs";
+          try {
+            const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+            const entries = Object.entries(report.vulnerabilities || {});
+            const findings = entries.slice(0, 100).map(([name, item]) => ({
+              name: name.slice(0, 160), severity: item.severity, range: item.range,
+              via: (Array.isArray(item.via) ? item.via : []).slice(0, 20).map(value =>
+                typeof value === "string" ? value.slice(0, 160) : {
+                  name: String(value.name || "").slice(0, 160),
+                  title: String(value.title || "").slice(0, 300),
+                  severity: value.severity, url: String(value.url || "").slice(0, 1000),
+                  range: String(value.range || "").slice(0, 300),
+                }),
+            }));
+            console.log("SUPPORT_DEPENDENCY_AUDIT " + JSON.stringify({
+              vulnerabilities: report.metadata?.vulnerabilities || null,
+              advisoryPackages: entries.length, truncated: entries.length > findings.length,
+              registryErrorCode: typeof report.error?.code === "string" ? report.error.code.slice(0, 100) : null,
+              findings,
+            }));
+          } catch {
+            console.error("SUPPORT_DEPENDENCY_AUDIT_REPORT_UNREADABLE");
+            process.exitCode = 1;
+          }
+          NODEAUDIT
+          fi
+          exit "$audit_status"
         displayName: Require clean current locked build-dependency audit
 
       - bash: |
