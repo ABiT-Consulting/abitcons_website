@@ -2,9 +2,65 @@
 
 Date: 3 December 2026, Asia/Dubai
 
-## Live technical release — verified 3 December, 16:23 Dubai
+## Current live Staff UI fix — verified 3 December, 17:38 Dubai
 
-**The owner-authorized limited release is live at https://support.abit.ai. Independent public verification at 16:23:36 Dubai (12:23:36 UTC) matched build 10868, source `01a87bd5947b0baff37a9ac747d88be197ee4c97` and release `support-prod-20261203-01a87bd5`. Full DevPulse consolidation and original T01–T28 acceptance remain open.**
+**The live Support Portal now serves build 10880, source `697037245d43ef13103c5a10beff48336698fb52`, release `support-prod-20261203-69703724`.** This supersedes the initial build10868 runtime recorded below. The owner's screenshot defects were corrected and the new public JavaScript/CSS were independently verified.
+
+### Diagnosed and corrected
+
+- New Staff components used form/card/table classes without their corresponding styles. The release adds Staff-scoped cards, grouped forms, spacing, readable controls, keyboard focus and responsive layouts. Final mobile form/filter grids use one column. Existing Client renderer, shared Client CSS and index source remain unchanged.
+- A fresh assignment catalog with individual unavailable references previously blocked every otherwise valid row and promoted the warning to a global red banner. Fresh partial results now retain valid task actions, with unavailable references reported locally on My Tasks. Authentication, pagination, stale-data, Project/Company and per-action checks remain enforced.
+- Native read-only evidence for Kamran contained142 active Task references:113 readable/available Tasks and33 readable Projects, with29 unavailable Task references and1 unavailable Project reference. Prior direct reads returned403 for the unavailable references. The retained evidence does not establish the response subtype, deletion, or a specific native permission cause. No Task/ToDo was deleted, reassigned or granted broader access.
+- Reports and other unavailable Staff features now present accurate availability and usable navigation instead of a broken disabled form. Production remains `EXTERNAL_DEVPULSE_EXISTING`: time tracking/reports continue in existing DevPulse. Integrated Support reports, timer acceptance, messaging automation and full consolidation are not claimed complete by this UI fix.
+
+### Exact verification
+
+| Evidence | Result |
+| --- | --- |
+| [Azure candidate10880](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10880) | Succeeded; TestRun1002539;946/946 passed, zero failures/errors/skips |
+| Candidate artifact6060 | Content digest `86f7c746c86d990949d948c59e1598cbcd8d0aad440b54a901f254b993062372`;3,476 files sealed/verified |
+| Visual artifact6061 |18 actual renderer captures:9 screens at1440px/390px; every capture visually inspected; mobile column, overlap, size and focus checks passed |
+| Native catalog provenance | Original read-only proof rebound to69703724 by exact unchanged backend hashes;113 valid Tasks;29 Task and1 Project reference unavailable |
+| Independent public verification,17:38:28 Dubai | Exact new health identity, new JS/CSS hashes, no-store HTML,2 retained cached Client assets, signed-out API401 and DevPulse200 |
+| Runtime preservation | Both Support services active/running/enabled as mcpdev; existing database/session identities and DevPulse/relay/desktop service identities retained |
+
+Visual captures use clearly identified synthetic component data. They do not establish authenticated Client/Assignee UI or native create/assignment/time-write acceptance. Full package acceptance remains open.
+
+### Deployment history and recovery
+
+[Azure upgrade10881](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10881) **remains Failed** at its early final public check: HTTP502 after successful backend upgrade, state preservation and transport start. The first recorded unchanged public fetch returned the exact release with200 at17:35:54 Dubai; the independent public asset/auth/service proof passed at17:38:28. The precise initial502 cause remains undetermined. No installer rerun, corrective service restart, rollback, reseed or database restoration was performed. The failed job and original receipt remain intact.
+
+The current configuration is `support-production-runtime-69703724.json`, SHA256 `12b04b571e0c8ea4436b92a3043097448541ceb7db43be1900335a646a3496be`. Runtime/state IDs, approved Client/native scopes and zero Support time writers are unchanged. The prior configuration/unit are retained; recovery uses the supported prior-unit restore path with native outcome reconciliation, never a database rewind. Original isolated rehearsal10864 is reused with explicit unchanged-installer/source-delta review; no new production or existing-unit rollback rehearsal is claimed.
+
+### ERP progress readback,17:40 Dubai
+
+| Package / task | Progress note | Verified state |
+| --- | --- | --- |
+| W05 / TASK-2026-06503 | `re70hgnccj` | Working; task-list/UI fix recorded |
+| W12 / TASK-2026-06509 | `refkl3us6v` | Working; Reports UI correction and external-mode boundary recorded |
+| W16 / TASK-2026-06513 | `renhj17gqv` | Working; exact live upgrade and failed-job reconciliation recorded |
+
+All three comments were read back. Ruman's native assignment, Task descriptions/dates, existing shares and prior history were preserved. This checkpoint created three progress comments and changed no Task status, assignment, share or time record. No full-scope package was marked Completed.
+
+### Private evidence identities
+
+| Record | SHA256 |
+| --- | --- |
+| final-validation-10880.json | `5e318eb4731b10cd40d65bae4cb5a1f9cf3ceeea366791d18fdca62de60156bc` |
+| support-staff-hotfix-public-20261203.json | `7e3acd624673ea84f5d6fe42dbaa5b7f81845cc5e96f82f0940f03f59a22cbaf` |
+| support-staff-hotfix-reconciliation-20261203.json | `d969afbaba57aff60b21b60666605de35688dab443c9eedab80212ac44db56ec` |
+| production-upgrade-69703724.json — original failed final check | `54647263c6fd7d6476be627263f64baf399f4e856fbe94f76a61d13a8d770578` |
+| support-kamran-catalog-fixed-native-readback-20261203.json | `09757f78f828f7340a3790125a3eb38c3df242e8a4754f44c1c97f036950baaa` |
+| support-kamran-catalog-provenance-69703724-20261203.json | `ab443cf677dac142c251ad988bb055c10efd99becba8a56de0de98282c0e49cd` |
+| support-hotfix-erp-note-readback-69703724-20261203.json | `289e349a02751d289d680b34c4549fb3c86df5bbd413a7985500457bbc3a98e7` |
+
+All CI/deployment observers are terminal; automatic retries/actuation are disabled. The initial-release history below remains preserved.
+
+---
+
+## Initial technical release — verified 3 December, 16:23 Dubai
+
+**The initial owner-authorized limited release was verified at https://support.abit.ai. Independent public verification at 16:23:36 Dubai (12:23:36 UTC) matched build 10868, source `01a87bd5947b0baff37a9ac747d88be197ee4c97` and release `support-prod-20261203-01a87bd5`. Full DevPulse consolidation and original T01–T28 acceptance remain open.**
 
 The public verification passed eight checks: exact backend identity, both new published assets, fresh HTML with `Cache-Control: no-store`, both retained cached Client assets, signed-out API rejection (401), and existing DevPulse availability (200). A separate service readback at 16:25 Dubai verified both Linux services active/running, enabled and running as `mcpdev`.
 
