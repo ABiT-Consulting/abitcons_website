@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl } from "./support-staff-ui.js";
 
 const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -335,6 +335,8 @@ const stageLabel = value => text(value).toLowerCase().replace(/_/g, " ");
 export function renderSupportInternalTask(state) {
   if (!state?.authorized) return "";
   const options = state.options;
+  const externalUrl = supportWorkspaceAccess(state.identity).canRecordTime
+    ? supportExternalTimeUrl(options?.externalTimeTracking) : "";
   const draft = state.draft;
   const busy = state.loading || state.busy;
   const disabled = condition => condition ? " disabled" : "";
@@ -365,7 +367,9 @@ export function renderSupportInternalTask(state) {
     const applications = internalApplicationsForProject(options, draft.projectId);
     const isAdmin = supportWorkspaceAccess(state.identity).isAdmin;
     const canStart = canStartSupportInternalTask(state.identity, options, draft.assignee);
-    const timerReason = options.timerAvailable !== true ? "Timer start is unavailable in this workspace. Use Create Only." :
+    const timerReason = options.timerAvailable !== true ? (externalUrl
+      ? "Create the task here, then select the same ERP task in DevPulse to record time."
+      : "Timer start is unavailable in this workspace. Use Create Only.") :
       draft.assignee !== state.identity.erpUser ? "A timer can be started only for a task assigned to your own account. Use Create Only." :
       "Timer start is not permitted for your current account. Use Create Only.";
     form = '<section class="sp-panel"><div class="sp-panel-head"><div><h3>Internal task details</h3><p>Internal tasks remain outside Client access.</p>' +
@@ -397,5 +401,7 @@ export function renderSupportInternalTask(state) {
     (state.notice ? '<p class="support-alert" role="status">' + escape(state.notice) + "</p>" : "") +
     (options?.creationAvailable === false ? '<p class="support-alert" role="status">' +
       escape(options.unavailableReason || "Internal task creation is unavailable in this workspace.") + "</p>" : "") +
+    (externalUrl ? '<p><a class="sp-plain-btn" href="' + externalUrl +
+      '" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></p>' : "") +
     result + form;
 }

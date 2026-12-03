@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl } from "./support-staff-ui.js";
 const esc = value => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const fail = message => { throw new Error(message); };
@@ -134,6 +134,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!state.options.assignees.some(row => row.erpUser === assignee)) fail("Choose an eligible current Assignee.");
     const action = values.action === "REASSIGN" ? "REASSIGN" : "ASSIGN", reason = String(values.reason || "").trim();
     if (action === "REASSIGN" && reason.length < 3) fail("Enter a reason for reassignment.");
+    if (state.options.reassignmentAvailable === false && (action === "REASSIGN" ||
+        state.assignment.nativeAssignments?.some(row => row.assignee !== assignee)))
+      fail(state.options.reassignmentUnavailableReason || "A verified timer handoff is required before reassignment.");
     const payload = { requestId: randomId(), assignee, action, expectedVersion: state.assignment.version, reason };
     state.assignmentCommand = { taskId: state.taskId, payload, state: "PENDING" }; emit();
     try {
@@ -461,6 +464,7 @@ export function renderSupportAssignments(state) {
     (state.error ? '<p role="alert">'+esc(state.error)+'</p>' : '') +
     (state.notice ? '<p role="status">'+esc(state.notice)+'</p>' : '') +
     (options && !options.writesAvailable ? '<p role="status">Native assignment is not enabled for this environment.</p>' : '') +
+    (options?.reassignmentUnavailableReason ? '<p role="status">'+esc(options.reassignmentUnavailableReason)+'</p>' : '') +
     '<form data-assignment-select><label>ERP Task ID<input name="taskId" list="support-assignment-task-list" value="'+esc(state.taskId)+'" required'+busy+'></label><datalist id="support-assignment-task-list">'+
     (options?.tasks || []).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.approvalState)+'</option>').join('')+
     '</datalist><button type="submit" class="sp-plain-btn"'+busy+'>Read current assignment</button></form>'+
@@ -468,7 +472,7 @@ export function renderSupportAssignments(state) {
     (state.assignment?.recoveryOwner ? '<p role="status">Pending request '+esc(state.assignment.pendingRequestId)+' must be reconciled by its original Admin: '+esc(state.assignment.recoveryOwner)+'.</p>' : '')+
     '<form data-assignment-command><label>Assignee<select name="assignee" required'+(locked ? ' disabled' : busy)+'><option value="">Choose assignee</option>'+
     (options?.assignees || []).map(row=>'<option value="'+esc(row.erpUser)+'">'+esc(row.fullName || row.erpUser)+'</option>').join('')+
-    '</select></label><label>Action<select name="action"'+(locked?' disabled':busy)+'><option value="ASSIGN">Approve and Assign</option><option value="REASSIGN">Reassign</option></select></label>'+
+    '</select></label><label>Action<select name="action"'+(locked?' disabled':busy)+'><option value="ASSIGN">Approve and Assign</option><option value="REASSIGN"'+(options?.reassignmentAvailable===false?' disabled':'')+'>Reassign</option></select></label>'+
     '<label>Reason (required for reassignment)<input name="reason" maxlength="1000"'+(locked?' disabled':busy)+'></label>'+
     '<button type="submit" class="sp-plain-btn"'+(locked?' disabled':busy)+'>Verify assignment in ERP</button></form>'+
     renderAssignmentRecovery(state.assignmentCommand, busy)+'</section>';
@@ -477,6 +481,12 @@ export function renderSupportAssignments(state) {
 export function renderSupportTime(state) {
   if (!state?.authorized) return "";
   const time = state.time, busy = state.busy ? " disabled" : "";
+  const externalUrl = time?.available === false ? supportExternalTimeUrl(time.externalTimeTracking) : "";
+  if (externalUrl) return '<section class="sp-panel"><div class="sp-panel-head"><h2>My Time</h2></div>' +
+    (state.error ? '<p role="alert">'+esc(state.error)+'</p>' : '') +
+    '<p>Your existing DevPulse session and timers continue there. Select the same ERP task to record time.</p>' +
+    '<p>In-portal timers are not enabled for this release.</p>' +
+    '<a class="sp-plain-btn" href="'+externalUrl+'" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></section>';
   const tasks = time?.catalog?.tasks || [];
   const duration = value => Math.floor((value || 0)/3600)+'h '+Math.floor((value || 0)%3600/60)+'m '+Math.floor((value || 0)%60)+'s';
   const rows = [...(time?.active || []),...(time?.history || [])].filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);

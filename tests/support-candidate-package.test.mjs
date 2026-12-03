@@ -4,7 +4,9 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,chmodSync,symlinkSync } from "node:fs";
 import { dirname,join } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, hostname, userInfo } from "node:os";
+import { realpathSync, chownSync } from "node:fs";
+import { planSupportBackendInstall } from "../scripts/install-support-backend.mjs";
 import { packageSupportCandidate,validateCandidateCi,verifySupportCandidate } from "../scripts/package-support-candidate.mjs";
 const hash=v=>createHash("sha256").update(v).digest("hex");
 const CONFIG={schemaVersion:1,environment:"DEV",reviewed:false,applicationId:"ai.abit.supportportal.dev",origin:"",
@@ -296,4 +298,49 @@ test("W16 removing or changing required compiled VMC root data cannot produce a 
     assert.throws(()=>f.run(),/compiled data is missing or differs/);
     assert.equal(existsSync(f.output),false);
   }
+});
+
+
+test("production external-time installation plan never receives ledger access or writer service rights", t => {
+  const f=fixture(t), artifact=f.run(), base=dirname(f.output), state=join(base,"production-state"),
+    evidence=join(base,"production-evidence"), environmentFile=join(base,"production.env"), configurationPath=join(base,"production.json");
+  mkdirSync(state,{mode:0o700});mkdirSync(evidence,{mode:0o700});
+  const environmentBytes="ERPNEXT_SUPPORT_URL=https://erp.abit.ai\nSUPPORT_INTERNAL_CREATE_ENABLED=0\nSUPPORT_ASSIGNMENT_WRITES_ENABLED=0\n";
+  writeFileSync(environmentFile,environmentBytes,{mode:0o600});
+  const currentUid=process.getuid(), serviceUser=currentUid===0?"nobody":userInfo().username;
+  const serviceUid=Number(execFileSync("id",["-u",serviceUser],{encoding:"utf8"}).trim());
+  const serviceGroup=execFileSync("id",["-gn",serviceUser],{encoding:"utf8"}).trim();
+  const serviceGid=Number(execFileSync("id",["-g",serviceUser],{encoding:"utf8"}).trim());
+  const nodeExecutable=realpathSync(process.execPath), sourceRevision=artifact.sourceCommit,
+    artifactDigest=artifact.contentDigest, expiresAt="2099-01-01T00:00:00Z";
+  const value={version:1,environment:"PRODUCTION",applicationId:"ai.abit.supportportal",reviewed:true,
+    releaseId:"synthetic-coexistence",runtimeId:"synthetic-coexistence-runtime",sourceRevision,artifactDigest,
+    host:{platform:"linux",hostname:hostname(),serviceName:"abit-support-backend-external-fixture.service"},
+    publicOrigin:"https://support.abit.ai",bindHost:"127.0.0.1",port:18190,expiresAt,stateRoot:state,
+    nativeScope:{erpSite:"https://erp.abit.ai",allowedOperations:["INTERNAL_TASK_CREATE"]},
+    configurationReferences:{environmentFile},
+    timerIntegration:{version:1,environment:"PRODUCTION",applicationId:"ai.abit.supportportal",
+      mode:"EXTERNAL_DEVPULSE_EXISTING",runtimeId:"synthetic-coexistence-runtime",sourceRevision,
+      erpSite:"https://erp.abit.ai",origin:"https://devpulse.abit.ai",access:"LINK_ONLY",reviewed:true,
+      reviewId:"synthetic-only",reviewedBy:"synthetic-test",evidenceSha256:"a".repeat(64),expiresAt},
+    deployment:{serviceUser,serviceGroup,nodeExecutable,nodeSha256:hash(readFileSync(nodeExecutable)),
+      environmentSha256:hash(environmentBytes),allowNewService:true,enableOnBoot:false,
+      expectedCurrentUnitSha256:null,evidenceDirectory:evidence,
+      bridge:{reviewed:true,currentRoutingEvidenceSha256:"b".repeat(64),publicOrigin:"https://support.abit.ai",
+        upstream:"http://127.0.0.1:18190",frontendArtifactDigest:artifactDigest,apiPathPrefix:"/api/",
+        forwardedHost:"support.abit.ai",forwardedProto:"https",applicationMode:"OWNER_MANAGED_EXISTING_ROUTE",
+        clientBaselineAccepted:true},
+      rollback:{evidenceSha256:"c".repeat(64),restoreBusinessData:false,nativeReconciliationRequired:true,
+        action:"REMOVE_NEW_UNIT_STOPPED"}}};
+  writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
+  if(currentUid===0)for(const path of[state,environmentFile,configurationPath])chownSync(path,serviceUid,serviceGid);
+  const plan=planSupportBackendInstall({releaseRoot:f.output,configurationPath});
+  assert.equal(plan.timerMode,"EXTERNAL_DEVPULSE_EXISTING");
+  assert.equal(plan.ownsTimerWriter,false);
+  assert.equal(plan.approvalReady,false);
+  assert.equal(plan.service.split("\n").find(line=>line.startsWith("ReadWritePaths=")),"ReadWritePaths=\""+state+"\"");
+  assert.doesNotMatch(plan.service,/timelog|devpulse-watchdog|ledgerRoot/);
+  value.deployment.ledgerRoot="/must-not-access/legacy-ledger";
+  writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
+  assert.throws(()=>planSupportBackendInstall({releaseRoot:f.output,configurationPath}),/cannot own or read/);
 });

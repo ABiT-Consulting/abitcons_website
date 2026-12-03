@@ -2,6 +2,7 @@ import { readDevPulseLegacyReadConfiguration } from "./support-devpulse-legacy-r
 import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycle.js";
 import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportProductionRuntime } from "./support-production-runtime.js";
+import { createExternalDevPulseFactory, EXTERNAL_DEVPULSE_MODE } from "./support-external-devpulse.js";
 import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
 import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
 import { configuredSupportAssignmentHistory } from "./support-assignment-history-config.js";
@@ -81,9 +82,10 @@ for (const [key, value] of Object.entries(runtimeReferences)) {
     throw Object.assign(new Error("Unknown or noncanonical production configuration reference."),
       { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
 }
-if (productionRuntime && ["environmentFile", "timerConfigurationFile", "assignmentContractFile"]
-    .some(key => !runtimeReferences[key]))
-  throw Object.assign(new Error("Production requires explicit environment, timer and assignment references."),
+const externalTimeMode = productionRuntime?.timerIntegration.mode === EXTERNAL_DEVPULSE_MODE;
+if (productionRuntime && ["environmentFile", "assignmentContractFile",
+    ...(externalTimeMode ? [] : ["timerConfigurationFile"])].some(key => !runtimeReferences[key]))
+  throw Object.assign(new Error("Production requires its reviewed environment, assignment and selected time integration references."),
     { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
 const reference = (key, fallback = undefined) => runtimeReferences[key] ||
   (productionRuntime ? key === "pwaArtifactRoot" ? resolve(rootDir, "platforms/support-dev/pwa/dist") : "" : fallback);
@@ -126,7 +128,10 @@ if (productionRuntime) {
   process.env.SUPPORT_ENROLLMENTS_FILE = runtimeReferences.enrollmentsFile || "";
   process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE = runtimeReferences.visibilityManifestFile || "";
 }
-const timerFactory = devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW" ? null :
+const timerFactory = externalTimeMode
+  ? createExternalDevPulseFactory(productionRuntime.timerIntegration, {
+    runtimeIdentity: productionRuntime.runtimeIdentity, assertCurrent: productionRuntime.assertCurrent })
+  : devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW" ? null :
   configuredDevPulseFactory(reference("timerConfigurationFile"), {
     environment: expectedEnvironment, runtimeIdentity: supportRuntime?.runtimeIdentity,
     ...(supportRuntime ? { requiredOwnershipMode: productionRuntime ? "PRODUCTION_HANDOFF" : "ISOLATED_DEV",
@@ -134,7 +139,7 @@ const timerFactory = devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW" ? n
   });
 const assignmentContract = readSupportAssignmentContract(reference("assignmentContractFile"), { expectedEnvironment });
 if (productionRuntime && (!timerFactory || !assignmentContract))
-  throw Object.assign(new Error("Production requires reviewed timer ownership and native assignment references."),
+  throw Object.assign(new Error("Production requires its reviewed time integration and native assignment references."),
     { code: "SUPPORT_PRODUCTION_INTEGRATION_REQUIRED", status: 503 });
 const erpSupport = createErpSupportService({
   rootDir, timerFactory, assignmentContract,

@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { reviewSupportTimerIntegration } from "./support-external-devpulse.js";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { verifySupportCandidate } from "../scripts/package-support-candidate.mjs";
@@ -95,6 +96,7 @@ export function readSupportProductionRuntime({ rootDir,
     fail("Production startup requires approval bound to the exact release, host, origin and accepted rollback evidence.");
 
   const projects = validateScope(config.nativeScope);
+  const timerIntegration = reviewSupportTimerIntegration(config, { now });
   const sourceRoot = realpathSync(rootDir);
   const candidate = verifyCandidate(sourceRoot);
   if (candidate.verified !== true || candidate.sourceCommit !== config.sourceRevision ||
@@ -151,7 +153,8 @@ export function readSupportProductionRuntime({ rootDir,
   const runtimeIdentity = Object.freeze({ environment: "PRODUCTION", applicationId: config.applicationId,
     runtimeId: config.runtimeId, sourceRevision: config.sourceRevision });
   const publicIdentity = Object.freeze({ ...runtimeIdentity, mode: "PRODUCTION", releaseId: config.releaseId,
-    buildId: String(candidate.buildId), nativeIntegrationAccepted: false, productionDeployed: false });
+    buildId: String(candidate.buildId), timerMode: timerIntegration.mode,
+    ownsTimerWriter: timerIntegration.ownsTimerWriter, nativeIntegrationAccepted: false, productionDeployed: false });
   const publicUrl = new URL(config.publicOrigin);
   const mutationOps = new Set(config.nativeScope.allowedOperations);
   const assertConfiguration = () => {
@@ -174,7 +177,8 @@ export function readSupportProductionRuntime({ rootDir,
     bindHost: config.bindHost, port: config.port, publicOrigin: config.publicOrigin, runtimeIdentity, publicIdentity,
     applicationDbPath: config.applicationDbPath, sessionDbPath: config.sessionDbPath,
     expiresAtMs: Date.parse(config.expiresAt), erpSite: config.nativeScope.erpSite,
-    requiredOwnershipMode: "PRODUCTION_HANDOFF",
+    requiredOwnershipMode: timerIntegration.ownsTimerWriter ? "PRODUCTION_HANDOFF" : null,
+    timerIntegration,
     configurationReferences: Object.freeze({ ...(config.configurationReferences || {}) }),
     assertCurrent, initializeState,
     renderIndex(html) { return html; },

@@ -284,6 +284,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     readOwnTime: scope => nativeOwnTime(scope) });
   const timerAvailable = () => internalTaskTimer?.available === true &&
     internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
+  const externalTimeTracking = () => internalTaskTimer?.externalTimeTracking?.() || null;
   const personalCatalog = async session => {
     const catalog = await assignmentCatalog.read(session, { fresh: true, allowStale: false });
     const available = timerAvailable();
@@ -299,7 +300,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       return { ...task, approvalState: approval || null,
         canStart: available && task.canStart && !approvalBlocked,
         unavailableReason: approvalBlocked ? "Client ticket approval is pending or unverified."
-          : task.unavailableReason || (available ? "" : "Time tracking is not available yet.") };
+          : task.unavailableReason || (available ? "" : externalTimeTracking()
+            ? "Continue time tracking in the existing DevPulse workspace." : "Time tracking is not available yet.") };
     });
     const revision = catalog.revision ? createHash("sha256").update(JSON.stringify([
       catalog.revision, tasks.map(task => [task.id, task.approvalState, task.canStart]),
@@ -1062,6 +1064,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     });
     const active = taskCards.filter(task => !/completed|closed|cancelled/i.test(task.stage));
     return { ...identityPayload(current), tasks: taskCards, projects, catalog, tickets: [], companies: [],
+      ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
       login: current.login, clientCode: current.isSupportAdmin ? "ADMIN" : "STAFF",
       companyName: current.isSupportAdmin ? "ABiT Support Admin" : "ABiT Support Team",
       summary: { totalTasks: catalog.status === "error" ? null : taskCards.length,
@@ -1351,7 +1354,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const internalWritesEnabled = () => internalCreateEnabled === true && validSupportAssignmentContract(assignmentContract, erpSite, Date.now(), nativeEnvironment);
   const requireInternalWriteScope = payload => {
     if (!internalWritesEnabled() || !supportAssignmentProjectIds(assignmentContract).includes(payload.projectId)) {
-      throw applicationError("Internal creation requires a reviewed DEV project and suppressed-notification contract.", 503);
+      throw applicationError("Internal creation requires a reviewed Project and native assignment/notification contract.", 503);
     }
   };
   const internalSession = async request => {
@@ -1527,7 +1530,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         : !availableProjects.length ? "An active application in an allowed ERP project is required."
         : !assignees.length ? "No eligible Assignee could be verified." : "",
       timerAvailable: timerAvailable(),
-      timerUnavailableReason: timerAvailable() ? "" : "Time tracking is not available yet. You can create the task without starting a timer." };
+      ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
+      timerUnavailableReason: timerAvailable() ? "" : externalTimeTracking()
+        ? "Create the task here, then select the same ERP task in DevPulse to record time."
+        : "Time tracking is not available yet. You can create the task without starting a timer." };
   };
   const checkedInternalApplication = (payload, company) => {
     const selected = applications.getApplication(payload.applicationId);
@@ -2047,7 +2053,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const current = await authorizeTime(request);
     const catalog = await personalCatalog(current);
     if (!timerAvailable()) return { ...identityPayload(current), available: false, complete: false,
-      active: [], history: [], activities: [], catalog, unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" };
+      active: [], history: [], activities: [], catalog,
+      ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
+      unavailableReason: externalTimeTracking() ? "EXTERNAL_DEVPULSE_EXISTING" : "AUTHORITATIVE_TIMER_NOT_CONFIGURED" };
     const state = await internalTaskTimer.status(ctx);
     const activities = await internalTaskTimer.listActivities(ctx);
     const fresh = await authorizeTime(request);
@@ -2589,7 +2597,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     if (["command", "claim", "claim-commit", "add", "remove"].includes(scope.stage) && scope.assignee &&
         (!assignmentNativeReady() || !supportAssignmentProjectIds(assignmentContract).includes(task.project))) {
-      throw applicationError("Native assignment requires a reviewed DEV project and suppressed-notification contract.", 503);
+      throw applicationError("Native assignment requires a reviewed Project and native assignment/notification contract.", 503);
     }
     if (scope.assignee) await verifiedApplicationOwner(scope.assignee, ctx.request);
     const fresh = await assignmentActor(ctx);
@@ -2707,6 +2715,11 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const ctx = await assignmentContext(request);
     if (!assignmentNativeReady()) throw applicationError("Native assignment is not enabled for this DEV target.", 503);
     const body = applicationBody(rawBody, ["requestId", "assignee", "action", "expectedVersion", "reason"]);
+    if (externalTimeTracking()) {
+      const before = await assignmentWorkflow.status(ctx, exactIdentifier(taskId, "ERP Task ID"));
+      if (body.action === "REASSIGN" || before.nativeAssignments.some(row => row.assignee !== body.assignee))
+        throw applicationError("Reassignment remains unavailable while the existing DevPulse timer boundary cannot be verified. Initial assignment is available for unassigned tasks.", 503);
+    }
     const result = await assignmentWorkflow.execute(ctx, { ...body,
       taskId: exactIdentifier(taskId, "ERP Task ID"), channel: "PORTAL" });
     if (result?.verified === true && result.state === "VERIFIED") assignmentCatalog.invalidate();
@@ -2725,7 +2738,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const current = await authorizeAssignment(request);
     if (current.erpUser !== actor.erpUser) throw applicationError("Support identity changed.", 403);
     return { ...identityPayload(current), tasks, assignees, complete: true,
-      writesAvailable: assignmentNativeReady() };
+      writesAvailable: assignmentNativeReady(),
+      reassignmentAvailable: timerAvailable() && typeof internalTaskTimer.freezeAssignment === "function",
+      ...(externalTimeTracking() ? { reassignmentUnavailableReason:
+        "Existing DevPulse timers continue unchanged. Reassignment requires a verified timer handoff." } : {}) };
   };
 
   // A channel can supply a principal only through a server-owned context after

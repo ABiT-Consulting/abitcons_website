@@ -34,6 +34,12 @@ export function supportWorkspaceAccess(response) {
   });
 }
 
+export function supportExternalTimeUrl(value) {
+  return value?.mode === "EXTERNAL_DEVPULSE_EXISTING" && value.origin === "https://devpulse.abit.ai" &&
+    value.url === "https://devpulse.abit.ai/timelog" && value.available === false &&
+    value.ownedTimeWriters === 0 && value.migrationAccepted === false ? value.url : "";
+}
+
 export function supportTabFor(access, requested) {
   return access?.tabs?.includes(requested) ? requested : access?.defaultTab || "dashboard";
 }
@@ -133,6 +139,10 @@ export function renderSupportMyTasks(overview, user, error = "", filters = {}) {
   const tasks = catalog.tasks;
   const filtered = filterSupportMyTasks(catalog, filters);
   const actionable = catalog.status === "complete" && catalog.freshness === "fresh" && catalog.readOnly === false;
+  const externalUrl = supportWorkspaceAccess(overview).canRecordTime
+    ? supportExternalTimeUrl(overview?.externalTimeTracking) : "";
+  const externalTime = externalUrl ? '<p role="status">Record time in your existing DevPulse workspace. Select the same ERP task there. ' +
+    '<a class="sp-plain-btn" href="' + externalUrl + '" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></p>' : "";
   const create = supportWorkspaceAccess(user).canCreateInternalTask
     ? '<button type="button" class="sp-plain-btn" data-staff-internal-create>New Internal Task</button> ' : "";
   const warnings = (catalog.errors || []).map(message => '<p role="status">' + escapeHtml(message) + "</p>").join("");
@@ -171,7 +181,7 @@ export function renderSupportMyTasks(overview, user, error = "", filters = {}) {
     ? "No tasks are currently assigned to your ERP user." : "A complete assigned task list is not available.";
   return title + '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Assigned Task List</h2><p>' +
     tasks.length + " assigned task(s)" + (filtered.length !== tasks.length ? " · " + filtered.length + " match filters" : "") +
-    "</p></div><div>" + create + refresh + "</div></div>" + metadata + controls +
+    "</p></div><div>" + create + refresh + "</div></div>" + externalTime + metadata + controls +
     (filtered.length ? '<div class="sp-scroll"><table class="sp-table"><thead><tr><th scope="col">Task</th><th scope="col">Company</th>' +
       '<th scope="col">Project</th><th scope="col">Application</th><th scope="col">Source</th><th scope="col">Status</th>' +
       '<th scope="col">Priority</th><th scope="col">Due</th><th scope="col">Own time</th></tr></thead><tbody>' +

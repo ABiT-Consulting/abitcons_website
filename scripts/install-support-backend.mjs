@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSy
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifySupportCandidate } from "./package-support-candidate.mjs";
+import { reviewSupportTimerIntegration } from "../server/support-external-devpulse.js";
 
 const plans = new WeakMap();
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -73,6 +74,7 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
   const artifact = verifySupportCandidate(releaseRoot);
   const config = readPrivate(configurationPath), value = config.value, deployment = value.deployment;
   const approval = identityOfConfig(value, artifact);
+  const timerIntegration = reviewSupportTimerIntegration(value);
   if (!deployment || !/^[A-Za-z_][A-Za-z0-9_.@-]{0,100}$/.test(deployment.serviceUser || "") ||
       !/^[A-Za-z_][A-Za-z0-9_.@-]{0,100}$/.test(deployment.serviceGroup || "") ||
       !/^abit-support-backend(?:-[a-z0-9_-]+)?\.service$/.test(value.host.serviceName || "") ||
@@ -104,9 +106,10 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
     envSeen.add(pair[1]);
   }
   const stateStat = canonical(value.stateRoot, { directory: true, privateMode: true });
-  const ledgerStat = canonical(deployment.ledgerRoot, { directory: true, privateMode: true });
-  if (stateStat.uid !== serviceUid || ledgerStat.uid !== serviceUid || inside(value.stateRoot, releaseRoot) ||
-      inside(deployment.ledgerRoot, releaseRoot) || inside(configurationPath, releaseRoot) ||
+  const ledgerStat = timerIntegration.ownsTimerWriter
+    ? canonical(deployment.ledgerRoot, { directory: true, privateMode: true }) : null;
+  if (stateStat.uid !== serviceUid || ledgerStat && (ledgerStat.uid !== serviceUid || inside(deployment.ledgerRoot, releaseRoot)) ||
+      inside(value.stateRoot, releaseRoot) || inside(configurationPath, releaseRoot) ||
       inside(value.configurationReferences?.environmentFile, releaseRoot))
     fail("Private state, ledger and configuration must belong to the service account outside the immutable artifact.");
   canonical(deployment.evidenceDirectory, { directory: true, privateMode: true });
@@ -139,7 +142,8 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
     "Environment=" + quote("SUPPORT_PRODUCTION_RUNTIME_CONFIG_FILE=" + configurationPath),
     "ExecStart=" + quote(deployment.nodeExecutable) + " " + quote(join(releaseRoot, "server/index.js")),
     "Restart=on-failure", "RestartSec=5", "UMask=0077", "NoNewPrivileges=true", "PrivateTmp=true",
-    "ProtectSystem=strict", "ReadWritePaths=" + quote(value.stateRoot) + " " + quote(deployment.ledgerRoot),
+    "ProtectSystem=strict", "ReadWritePaths=" + quote(value.stateRoot) +
+      (timerIntegration.ownsTimerWriter ? " " + quote(deployment.ledgerRoot) : ""),
     // A blocked native outcome must retain its owner until an operator resolves it.
     "TimeoutStopSec=infinity", "KillSignal=SIGTERM", "",
     "[Install]", "WantedBy=multi-user.target", "",
@@ -150,6 +154,7 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
     serviceName: value.host.serviceName, servicePath, serviceSha256: hash(service), service,
     bridge: Object.freeze({ ...bridge }), approvalRequired: true, approvalReady: approval.approved,
     productionDeployed: false, nativeAcceptance: "pending",
+    timerMode: timerIntegration.mode, ownsTimerWriter: timerIntegration.ownsTimerWriter,
     rollback: Object.freeze({ ...rollback }),
   });
   plans.set(plan, { releaseRoot, configurationPath, configSha256: hash(config.bytes), artifact, previous,
