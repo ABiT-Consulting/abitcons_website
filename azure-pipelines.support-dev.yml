@@ -265,6 +265,15 @@ jobs:
 
       - bash: |
           set -eu
+          node scripts/capture-support-staff-ui-fixtures.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Capture synthetic Staff desktop and mobile layout evidence
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
           node platforms/support-dev/scripts/assert-platform-ci.mjs
           node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
           destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
