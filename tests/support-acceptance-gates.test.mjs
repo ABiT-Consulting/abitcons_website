@@ -155,6 +155,60 @@ test('W15 native time requires exact duration, owner, immutable attribution, Dra
   }
 });
 
+function employeeOptionalRecord(register) {
+  const record = recordFor(register, 'T21');
+  const proof = record.readbacks.find(row => row.kind === 'NATIVE_TIMESHEET');
+  proof.expected.employee = proof.actual.employee = null;
+  record.artifacts.push(artifact(record, 'NATIVE_TIME_SCHEMA'), artifact(record, 'NATIVE_EMPLOYEE_LOOKUP'));
+  Object.assign(proof.nativeTimeSchema, { verified: true, reviewed: true, erpSite: SITE,
+    artifactId: 'NATIVE_TIME_SCHEMA', observedAt: END,
+    identity: { version: 1, revision: 'reviewed-installed-identity', doctype: 'Timesheet',
+      userField: 'user', userFieldType: 'Link', userOptions: 'User', userReadOnly: true,
+      employeeField: 'employee', employeeFieldType: 'Link', employeeOptions: 'Employee', employeeRequired: false,
+      companyField: 'company', companyFieldType: 'Link', companyOptions: 'Company' } });
+  proof.employeeLookup = { verified: true, readOnly: true, complete: true, erpSite: SITE,
+    erpUser: proof.actual.erpUser, company: proof.actual.company, matches: [],
+    artifactId: 'NATIVE_EMPLOYEE_LOOKUP', observedAt: END };
+  return reviewed(record);
+}
+test('W15 optional Employee needs actual reviewed schema and exact empty native User lookup', () => {
+  const r = registry(), record = employeeOptionalRecord(r);
+  assert.equal(assess(r, record).accepted, true, JSON.stringify(assess(r, record)));
+  const result = evaluateAcceptance(r, { records: [record] });
+  assert.equal(result.counts.installedAcceptancePassed, 1);
+  assert.equal(result.counts.fullAcceptanceCompleted, 0);
+  assert.equal(result.complete, false);
+  assert.equal(base.acceptanceRecords.length, 0);
+});
+test('W15 missing Employee cannot be accepted from absent, foreign, stale or incomplete metadata', () => {
+  const r = registry();
+  for (const mutate of [
+    proof => { proof.expected.employee = proof.actual.employee = undefined; },
+    proof => { proof.expected.employee = proof.actual.employee = ''; },
+    proof => { proof.nativeTimeSchema.verified = false; },
+    proof => { proof.nativeTimeSchema.reviewed = false; },
+    proof => { proof.nativeTimeSchema.erpSite = 'https://foreign.test'; },
+    proof => { proof.nativeTimeSchema.identity.employeeRequired = true; },
+    proof => { proof.nativeTimeSchema.identity.userOptions = 'Employee'; },
+    proof => { proof.nativeTimeSchema.identity = null; },
+    proof => { proof.nativeTimeSchema.artifactId = 'missing'; },
+    proof => { proof.nativeTimeSchema.observedAt = '2026-01-01T00:00:00Z'; },
+    proof => { proof.employeeLookup = null; },
+    proof => { proof.employeeLookup.complete = false; },
+    proof => { proof.employeeLookup.readOnly = false; },
+    proof => { proof.employeeLookup.erpUser = 'foreign@synthetic.test'; },
+    proof => { proof.employeeLookup.company = 'Other Company'; },
+    proof => { proof.employeeLookup.matches = [{ name: 'EMPLOYEE-EXISTS' }]; },
+    proof => { proof.employeeLookup.artifactId = 'missing'; },
+    proof => { proof.employeeLookup.observedAt = '2026-01-01T00:00:00Z'; },
+  ]) {
+    const record = employeeOptionalRecord(r), proof = record.readbacks.find(row => row.kind === 'NATIVE_TIMESHEET');
+    mutate(proof); reviewed(record);
+    assert.equal(assess(r, record).accepted, false);
+    assert.ok(assess(r, record).issues.includes('DRAFT_NONBILLABLE_TIME_IDENTITY_REQUIRED'));
+  }
+});
+
 test('W15 stale actors, foreign record scope, unknown deployment or changed source commit cannot close a criterion', () => {
   const r = registry();
   for (const mutate of [

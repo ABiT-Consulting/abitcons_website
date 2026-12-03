@@ -44,6 +44,22 @@ export function readSupportAssignmentContract(path = process.env.SUPPORT_ASSIGNM
   } catch { return null; }
 }
 
+const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function reviewedNotificationPolicy(value, expectedEnvironment) {
+  // Existing DEV and legacy reviews retain their exact suppression requirement.
+  if (value.nativeNotificationPolicy === undefined) return value.nativeNotificationsSuppressed === true;
+  const policy = value.nativeNotificationPolicy;
+  // Production can preserve installed native hooks, user preferences and normal
+  // business notifications without making a false blanket suppression claim.
+  // This private review does not authorize real-recipient test messages or enable
+  // the separately configured Support messaging worker.
+  return expectedEnvironment === "PRODUCTION" && value.version === 2 &&
+    value.nativeNotificationsSuppressed === false && policy && typeof policy === "object" && !Array.isArray(policy) &&
+    policy.mode === "PRESERVE_NATIVE_DEFAULTS" && policy.installedHooksReviewed === true &&
+    digest(policy.installedHooksEvidenceSha256) && identifier(policy.authorizationReference) &&
+    policy.normalBusinessNotificationsAuthorized === true;
+}
+
 /** Version 1 preserves the existing DEV assign_to contract only.
  * Version 2 adds explicit actor/recipient/API-principal scope and the reviewed
  * native ToDo route. PRODUCTION always requires version 2 plus an explicit
@@ -51,8 +67,11 @@ export function readSupportAssignmentContract(path = process.env.SUPPORT_ASSIGNM
  *
  * V2 common fields: approvedProjectIds, approvedActorUserIds,
  * approvedAssigneeUserIds, apiPrincipalUserId, and the existing review/site/
- * expiry/verified/nativeNotificationsSuppressed fields. The direct ToDo route
- * additionally requires nativeToDoWritesReviewed and
+ * expiry/verified/nativeNotificationsSuppressed fields. An explicit production
+ * nativeNotificationPolicy may instead preserve reviewed native defaults; its
+ * installed-hook evidence hash and owner authorization reference are mandatory,
+ * and nativeNotificationsSuppressed must be false. DEV never accepts this mode.
+ * The direct ToDo route additionally requires nativeToDoWritesReviewed and
  * nativeTaskAssignmentSyncReviewed to be true based on installed evidence.
  * These declarations do not themselves perform any installed native acceptance.
  */
@@ -60,7 +79,7 @@ export function validSupportAssignmentContract(value, erpSite, now = Date.now(),
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       !["DEV", "PRODUCTION"].includes(expectedEnvironment) ||
       value.environment !== expectedEnvironment || !canonicalSite(erpSite) || value.erpSite !== erpSite ||
-      value.verified !== true || value.nativeNotificationsSuppressed !== true ||
+      value.verified !== true || !reviewedNotificationPolicy(value, expectedEnvironment) ||
       !identifier(value.reviewId) || !identifier(value.reviewedBy) ||
       !Number.isFinite(now) || !Number.isFinite(Date.parse(value.expiresAt)) || Date.parse(value.expiresAt) <= now) {
     return false;

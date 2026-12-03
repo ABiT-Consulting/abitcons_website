@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync, chmodSync, symlinkSync, rmSync } from "node
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { readSupportAssignmentContract, validSupportAssignmentContract } from "../server/support-assignment-config.js";
+import { readSupportAssignmentContract, validSupportAssignmentContract, supportAssignmentContractAllowsScope }
+  from "../server/support-assignment-config.js";
 import { configuredDevPulseFactory } from "../server/support-devpulse-config.js";
 
 const SITE = "https://isolated-runtime.test", USER = "engineer@isolated.test";
@@ -28,6 +29,52 @@ test("native assignment contract requires exact site, DEV scope and current noti
     assert.equal(validSupportAssignmentContract(value, SITE, NOW), false);
   }
 });
+const nativeDefaultContract = () => ({ version: 2, environment: "PRODUCTION", erpSite: SITE, verified: true,
+  nativeNotificationsSuppressed: false, assignmentApi: "frappe.resource.ToDo",
+  reviewId: "production-native-fixture", reviewedBy: "synthetic-owner", expiresAt: "2099-01-01T00:00:00Z",
+  approvedProjectIds: ["PROJECT-RELEASE"], approvedActorUserIds: [USER], approvedAssigneeUserIds: [USER],
+  apiPrincipalUserId: USER, nativeToDoWritesReviewed: true, nativeTaskAssignmentSyncReviewed: true,
+  nativeNotificationPolicy: { mode: "PRESERVE_NATIVE_DEFAULTS", installedHooksReviewed: true,
+    installedHooksEvidenceSha256: "a".repeat(64), authorizationReference: "synthetic-owner-release-reference",
+    normalBusinessNotificationsAuthorized: true } });
+
+test("production may preserve reviewed native notifications without asserting suppression", () => {
+  const value = nativeDefaultContract();
+  assert.equal(validSupportAssignmentContract(value, SITE, NOW, "PRODUCTION"), true);
+  assert.equal(validSupportAssignmentContract(value, SITE, NOW, "DEV"), false);
+  const scope = { erpSite: SITE, environment: "PRODUCTION", projectId: "PROJECT-RELEASE",
+    actorUserId: USER, assigneeUserId: USER, apiPrincipalUserId: USER };
+  assert.equal(supportAssignmentContractAllowsScope(value, scope, NOW), true);
+  for (const field of ["projectId", "actorUserId", "assigneeUserId", "apiPrincipalUserId"])
+    assert.equal(supportAssignmentContractAllowsScope(value, { ...scope, [field]: "foreign-scope" }, NOW), false, field);
+});
+test("native-default production policy fails closed without exact review, authorization and native flags", () => {
+  for (const edit of [
+    v => { v.nativeNotificationPolicy = undefined; }, v => { v.nativeNotificationsSuppressed = true; },
+    v => { v.nativeNotificationPolicy.mode = "ALLOW_ALL"; },
+    v => { v.nativeNotificationPolicy.installedHooksReviewed = false; },
+    v => { v.nativeNotificationPolicy.installedHooksEvidenceSha256 = "not-a-digest"; },
+    v => { v.nativeNotificationPolicy.authorizationReference = ""; },
+    v => { v.nativeNotificationPolicy.normalBusinessNotificationsAuthorized = false; },
+    v => { v.nativeToDoWritesReviewed = false; }, v => { v.nativeTaskAssignmentSyncReviewed = false; },
+    v => { v.expiresAt = "2025-01-01T00:00:00Z"; }, v => { v.version = 1; },
+  ]) {
+    const value = nativeDefaultContract(); edit(value);
+    assert.equal(validSupportAssignmentContract(value, SITE, NOW, "PRODUCTION"), false);
+  }
+  for (const version of [1, 2]) {
+    const value = version === 1 ? contract() : { ...nativeDefaultContract(), environment: "DEV" };
+    value.nativeNotificationPolicy = nativeDefaultContract().nativeNotificationPolicy;
+    for (const suppressed of [true, false]) {
+      value.nativeNotificationsSuppressed = suppressed;
+      assert.equal(validSupportAssignmentContract(value, SITE, NOW, "DEV"), false);
+    }
+  }
+  const previousProduction = nativeDefaultContract(); delete previousProduction.nativeNotificationPolicy;
+  previousProduction.nativeNotificationsSuppressed = true;
+  assert.equal(validSupportAssignmentContract(previousProduction, SITE, NOW, "PRODUCTION"), true);
+});
+
 test("assignment configuration references accept only private regular files", t => {
   const root = mkdtempSync(join(tmpdir(), "support-assignment-config-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { normalizeSupportTimeIdentityPolicy } from '../server/support-time-identity.js';
 
 export const SPECIFICATION_SHA256 = '3c5e9576615af661d747b6059844e35619726f5d6e93e8c810aebbfb3fc310ae';
 export const REQUIREMENTS_SHA256 = '577cd30424426e9a39a630d821b42ccd60ac477ba5184340c8742dba2779aa8c';
@@ -72,6 +73,24 @@ export function validateAcceptanceRegister(register) {
   return true;
 }
 
+function verifiedNativeEmployee(readback, value, record, artifactIds) {
+  if (text(value.employee)) return true;
+  // Absence is an explicit native result, never inferred from a missing field.
+  if (value.employee !== null) return false;
+  const schema = readback.nativeTimeSchema, lookup = readback.employeeLookup;
+  const observedDuring = observedAt => instant(observedAt) &&
+    Date.parse(observedAt) >= Date.parse(record.startedAt) && Date.parse(observedAt) <= Date.parse(record.completedAt);
+  if (schema?.verified !== true || schema.reviewed !== true || schema.erpSite !== record.target.erpSite ||
+      !artifactIds.has(schema.artifactId) || !observedDuring(schema.observedAt) ||
+      lookup?.verified !== true || lookup.readOnly !== true || lookup.complete !== true ||
+      lookup.erpSite !== record.target.erpSite || lookup.erpUser !== value.erpUser || lookup.company !== value.company ||
+      !Array.isArray(lookup.matches) || lookup.matches.length !== 0 ||
+      !artifactIds.has(lookup.artifactId) || !observedDuring(lookup.observedAt)) return false;
+  try {
+    return normalizeSupportTimeIdentityPolicy(schema.identity)?.employeeRequired === false;
+  } catch { return false; }
+}
+
 function validateNativeReadback(readback, kind, record, artifactIds, issues) {
   if (!object(readback) || readback.kind !== kind || readback.verified !== true || readback.readOnly !== true ||
       readback.complete !== true || readback.erpSite !== record.target.erpSite || !artifactIds.has(readback.artifactId) ||
@@ -90,7 +109,7 @@ function validateNativeReadback(readback, kind, record, artifactIds, issues) {
     if (!assigned && !denied) add(issues, 'EXACT_OPEN_TODO_OR_VERIFIED_DENIAL_REQUIRED');
   }
   if (kind === 'NATIVE_TIMESHEET') {
-    if (!text(value.timesheetId) || !text(value.erpUser) || !text(value.employee) || !text(value.company) ||
+    if (!text(value.timesheetId) || !text(value.erpUser) || !verifiedNativeEmployee(readback, value, record, artifactIds) || !text(value.company) ||
         !(Array.isArray(record.actors) ? record.actors : []).some(actor => actor.erpUser === value.erpUser && ['Assignee','Admin'].includes(actor.role)) || !record.scope?.companyIds?.includes(value.company) ||
         !Number.isSafeInteger(value.seconds) || value.seconds <= 0 || value.docstatus !== 0 ||
         value.isBillable !== false || value.billableHours !== 0 || !Array.isArray(value.rows) || !value.rows.length ||
