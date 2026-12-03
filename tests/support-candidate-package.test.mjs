@@ -178,3 +178,60 @@ test("W16 includes reviewed bundled PDF fonts only under the dedicated vendor di
   g.source("server/unreviewed.ttf","OTHER_FONT_BYTES"); g.commit(); g.evidence();
   assert.throws(()=>g.run(),/unapproved or private/);
 });
+
+function vmcRuntimeFixture(t,change={}){
+  const f=fixture(t),locked=JSON.parse(readFileSync(new URL("../package-lock.json",import.meta.url)))
+    .packages["node_modules/@postalsys/vmc"];
+  assert.equal(locked.version,"1.1.5","This test reviews the actual pinned VMC package.");
+  const name=change.name||"@postalsys/vmc",version=change.version||locked.version,
+    integrity=change.integrity||locked.integrity,modulePath="node_modules/"+name;
+  const pkg={...f.pkg,devDependencies:{},dependencies:{[name]:version}};
+  f.source("package.json",pkg);f.source("package-lock.json",{name:pkg.name,version:pkg.version,
+    lockfileVersion:3,packages:{"":pkg,[modulePath]:{version,integrity}}});
+  f.commit();f.evidence();
+  // A synthetic installed module tree exercises packaging only. The retained
+  // compiled public root data comes from the exact npm-ci dependency under test.
+  f.source(modulePath+"/package.json",{name,version,main:"lib/vmc.js"});
+  f.source(modulePath+"/lib/vmc.js","module.exports = require('./root-store');\n");
+  f.source(modulePath+"/lib/root-store.js","module.exports = require('../data/root-store.json');\n");
+  const roots=readFileSync(new URL("../node_modules/@postalsys/vmc/data/root-store.json",import.meta.url),"utf8");
+  f.source(modulePath+"/data/root-store.json",roots);
+  f.source(modulePath+"/data/root-store/raw.pem","SYNTHETIC_BUILD_CERTIFICATE_INPUT");
+  f.source(modulePath+"/test/fixtures/postal_vmc.key","SYNTHETIC_TEST_KEY_ONLY");
+  f.source(modulePath+"/examples/vmc.js","// Unused fixture example\n");
+  f.source(modulePath+"/build-root-store.js","throw Error('Build tool must not execute in the release');\n");
+  return {...f,modulePath,roots};
+}
+test("W16 exact pinned VMC runtime keeps compiled roots and code while excluding reviewed build and test assets",t=>{
+  const f=vmcRuntimeFixture(t);f.run();
+  const manifest=JSON.parse(readFileSync(join(f.output,"support-candidate-manifest.json")));
+  for(const path of ["lib/vmc.js","lib/root-store.js","data/root-store.json"])
+    assert.ok(manifest.files.some(row=>row.path===f.modulePath+"/"+path));
+  assert.equal(manifest.files.find(row=>row.path===f.modulePath+"/data/root-store.json").sha256,hash(f.roots));
+  for(const path of ["test/","examples/","data/root-store/","build-root-store.js"])
+    assert.equal(manifest.files.some(row=>row.path.startsWith(f.modulePath+"/"+path)),false);
+  assert.equal(verifySupportCandidate(f.output).verified,true);
+});
+test("W16 runtime build-asset omission cannot be inherited by another package version or integrity",t=>{
+  for(const change of [{name:"unreviewed-vmc"},{version:"1.1.6"},
+    {integrity:"sha512-"+createHash("sha512").update("different fixture integrity").digest("base64")}]){
+    const f=vmcRuntimeFixture(t,change);
+    assert.throws(()=>f.run(),/unapproved private\/runtime-data path/);
+    assert.equal(existsSync(f.output),false);
+  }
+});
+test("W16 reviewed VMC package still rejects arbitrary runtime keys PEM database and environment files",t=>{
+  for(const path of ["lib/runtime.key","lib/private.pem","data/state.sqlite",".env"]){
+    const f=vmcRuntimeFixture(t);f.source(f.modulePath+"/"+path,"SYNTHETIC_PRIVATE_DATA");
+    assert.throws(()=>f.run(),/unapproved private\/runtime-data path/);
+    assert.equal(existsSync(f.output),false);
+  }
+});
+test("W16 removing or changing required compiled VMC root data cannot produce a candidate",t=>{
+  for(const missing of [true,false]){
+    const f=vmcRuntimeFixture(t),path=join(f.root,f.modulePath,"data/root-store.json");
+    if(missing)rmSync(path);else writeFileSync(path,"{}");
+    assert.throws(()=>f.run(),/compiled data is missing or differs/);
+    assert.equal(existsSync(f.output),false);
+  }
+});

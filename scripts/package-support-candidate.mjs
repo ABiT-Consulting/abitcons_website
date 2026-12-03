@@ -56,18 +56,44 @@ const runtimeRoot=p=>safe(p)&&/^node_modules\/(?:@[^/]+\/)?[^/]+(?:\/node_module
 const runtimeRelative=p=>safe(p)&&!p.split("/").includes("node_modules")&&
   !p.split("/").some(part=>/^(?:\.git|\.env(?:\..*)?|\.npmrc)$/i.test(part))&&
   !/\.(?:sqlite(?:3)?(?:-(?:wal|shm))?|db|log|pem|key|p12|pfx|p7b|keystore|jks|bak|zip|tar|gz|map)$/i.test(p);
+// Reviewed against the exact npm tarball integrity below. VMC loads
+// lib/root-store.js -> data/root-store.json at runtime. Raw certificate inputs,
+// its builder, examples and test keys are build/test assets, never runtime data.
+// This omits those assets; it does not permit PEM, keys or databases in bundles.
+const REVIEWED_RUNTIME_LAYOUTS=[Object.freeze({
+  name:"@postalsys/vmc",version:"1.1.5",
+  integrity:"sha512-WwleGWC51o/VWQFTId6xMiO9aqkIVCM7ODy6UWfzFoQ6UzXewsNrm3ANa4HbBcyYaTK6YPvp4Gt0U+1cXLTbzw==",
+  omitDirectories:["test","examples","data/root-store"],omitFiles:["build-root-store.js"],
+  requiredData:[{path:"data/root-store.json",sha256:"6e1af39926746a61fa62088a9c7390e7eb8687aefe37c2e0929b06407b2f46ed"}],
+})];
+const reviewedRuntimeLayout=dependency=>REVIEWED_RUNTIME_LAYOUTS.find(layout=>dependency&&
+  layout.name===dependency.name&&layout.version===dependency.version&&layout.integrity===dependency.integrity);
+const runtimeBuildAsset=(dependency,path)=>{
+  const layout=reviewedRuntimeLayout(dependency);
+  return Boolean(layout&&(layout.omitFiles.includes(path)||layout.omitDirectories.some(prefix=>
+    path===prefix||path.startsWith(prefix+"/"))));
+};
+function verifyReviewedRuntimeData(directory,dependency){
+  for(const item of reviewedRuntimeLayout(dependency)?.requiredData||[]){
+    const path=join(directory,item.path);
+    if(!existsSync(path)||hash(regular(path))!==item.sha256)
+      fail("The reviewed runtime package compiled data is missing or differs from its pinned bytes.");
+  }
+}
 function runtimeFile(path,origin,lockSha,packages){
   if(!lockSha||!Array.isArray(packages))return false;
   const pkg=packages.find(p=>origin==="npm-runtime:"+lockSha+":"+p.path&&path.startsWith(p.path+"/"));
-  return Boolean(pkg&&runtimeRoot(pkg.path)&&runtimeRelative(path.slice(pkg.path.length+1)));
+  return Boolean(pkg&&runtimeRoot(pkg.path)&&runtimeRelative(path.slice(pkg.path.length+1))&&
+    !runtimeBuildAsset(pkg,path.slice(pkg.path.length+1)));
 }
-function runtimeWalk(dir,prefix=""){
+function runtimeWalk(dir,dependency,prefix=""){
   const out=[];
   for(const e of readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
     if(e.name==="node_modules")continue;
     const p=prefix?prefix+"/"+e.name:e.name;
     if(e.isSymbolicLink())fail("Runtime dependency files must not contain symbolic links.");
-    if(e.isDirectory())out.push(...runtimeWalk(join(dir,e.name),p));
+    if(runtimeBuildAsset(dependency,p))continue;
+    if(e.isDirectory())out.push(...runtimeWalk(join(dir,e.name),dependency,p));
     else if(e.isFile()){
       if(/\.(?:map|zip|tar|gz)$/i.test(p))continue;
       if(!runtimeRelative(p))fail("Runtime dependency contains an unapproved private/runtime-data path.");
@@ -181,7 +207,8 @@ export function packageSupportCandidate({root,output,pwaArtifact,validationManif
     runtimeDependencyLockSha256=hash(records.get("package-lock.json").bytes);
     for(const dependency of runtimePackages){
       const packageDirectory=directory(join(root,dependency.path));
-      for(const name of runtimeWalk(packageDirectory))
+      verifyReviewedRuntimeData(packageDirectory,dependency);
+      for(const name of runtimeWalk(packageDirectory,dependency))
         add(dependency.path+"/"+name,regular(join(packageDirectory,name)),
           "npm-runtime:"+runtimeDependencyLockSha256+":"+dependency.path);
     }
@@ -262,6 +289,7 @@ export function verifySupportCandidate(path){
       fail("Manifest path is private or unsafe.");const bytes=regular(join(path,r.path));
     if(bytes.length!==r.bytes||hash(bytes)!==r.sha256)fail("Candidate content hash mismatch.");}
   for(const dependency of runtimePackages){
+    verifyReviewedRuntimeData(join(path,dependency.path),dependency);
     const metadata=readJson(join(path,dependency.path,"package.json"));
     if(metadata.name!==dependency.name||metadata.version!==dependency.version||
       !m.files.some(file=>file.path===dependency.path+"/package.json"&&
