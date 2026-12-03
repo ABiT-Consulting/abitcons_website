@@ -136,7 +136,9 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
     "[Unit]", "Description=ABiT Support backend " + value.releaseId,
     "After=network-online.target", "Wants=network-online.target", "StartLimitIntervalSec=60", "StartLimitBurst=3", "",
     "[Service]", "Type=simple", "User=" + deployment.serviceUser, "Group=" + deployment.serviceGroup,
-    "WorkingDirectory=" + quote(releaseRoot),
+    // WorkingDirectory is a scalar path: systemd treats surrounding quotes as
+    // literal path bytes. Escape specifiers, but retain quoting on list values.
+    "WorkingDirectory=" + releaseRoot.replace(/%/g, "%%"),
     "EnvironmentFile=" + quote(value.configurationReferences?.environmentFile),
     "Environment=" + quote("NODE_ENV=production"),
     "Environment=" + quote("SUPPORT_PRODUCTION_RUNTIME_CONFIG_FILE=" + configurationPath),

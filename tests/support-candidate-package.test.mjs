@@ -301,7 +301,7 @@ test("W16 removing or changing required compiled VMC root data cannot produce a 
 });
 
 
-test("production external-time installation plan never receives ledger access or writer service rights", t => {
+test("production external-time installation plan never receives ledger access or writer service rights", async t => {
   const f=fixture(t), artifact=f.run(), base=dirname(f.output), state=join(base,"production-state"),
     evidence=join(base,"production-evidence"), environmentFile=join(base,"production.env"), configurationPath=join(base,"production.json");
   mkdirSync(state,{mode:0o700});mkdirSync(evidence,{mode:0o700});
@@ -340,6 +340,21 @@ test("production external-time installation plan never receives ledger access or
   assert.equal(plan.approvalReady,false);
   assert.equal(plan.service.split("\n").find(line=>line.startsWith("ReadWritePaths=")),"ReadWritePaths=\""+state+"\"");
   assert.doesNotMatch(plan.service,/timelog|devpulse-watchdog|ledgerRoot/);
+  // The actual native parser, without loading/starting/installing any unit. A
+  // negative control reproduces the failed real deployment missed by mocks.
+  const unitPath=join(base,value.host.serviceName);
+  const verifyUnit=()=>execFileSync("systemd-analyze",["verify","--man=no",unitPath],{
+    encoding:"utf8",timeout:15000,stdio:["ignore","pipe","pipe"]});
+  await t.test("generated production service passes native systemd parsing",()=>{
+    writeFileSync(unitPath,plan.service,{mode:0o600});
+    assert.doesNotThrow(verifyUnit);
+  });
+  await t.test("native systemd parser rejects the former quoted scalar WorkingDirectory",()=>{
+    const broken=plan.service.replace(/^WorkingDirectory=.*$/m,'WorkingDirectory="'+f.output+'"');
+    writeFileSync(unitPath,broken,{mode:0o600});
+    assert.throws(verifyUnit,error=>
+      /WorkingDirectory=.*path is not absolute|WorkingDirectory=.*not absolute|path is not absolute/.test(String(error.stderr)));
+  });
   value.deployment.ledgerRoot="/must-not-access/legacy-ledger";
   writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
   assert.throws(()=>planSupportBackendInstall({releaseRoot:f.output,configurationPath}),/cannot own or read/);
