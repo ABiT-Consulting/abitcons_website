@@ -10,7 +10,7 @@ parameters:
     values: [Readiness, QuiesceCapture, RestoreReviewedOrigin]
   - name: reconciliationSha256
     type: string
-    default: ''
+    default: NONE
 
 name: support-windows-$(Date:yyyyMMdd).$(Rev:r)
 
@@ -95,7 +95,7 @@ jobs:
               exit 0
             }
             if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) { throw 'Azure job token missing.' }
-            if (-not [string]::IsNullOrWhiteSpace($env:SUPPORT_RECONCILIATION_SHA256)) {
+            if ($env:SUPPORT_RECONCILIATION_SHA256 -cne 'NONE') {
               throw 'Reconciliation input is valid only for reviewed restore.'
             }
             $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
