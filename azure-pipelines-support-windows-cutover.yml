@@ -100,7 +100,7 @@ jobs:
             }
             $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
             $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
-            $expected = 'd7a12f61ab1f03726d24dd0ba87fbd171a60e2796ea03418634053dbd201eaeb'
+            $expected = '2e8a17f6c51bfdbd7563e1b1bd00b6b3fbd0f14e3623df5351b37ab6e202bea3'
             $prior = '4b9175b8935f2475962072c7a43725c1fca4251303da2ea4b7de0bcb5c08c9a6'
             $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-d09badd7-20261203.ps1'
             Assert-RegularCanonicalFile $source
