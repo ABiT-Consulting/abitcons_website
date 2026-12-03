@@ -135,8 +135,12 @@ test("W12 permission errors invoke access loss and rendering escapes command tex
   const html=renderSupportCommands({authorized:true,busy:false,options:{available:true},text:"<script>bad</script>",
     language:"en-US",error:"<img onerror=x>",pending:{requestId:"safe-request"},receipt:{state:"PLANNED",
       plan:{action:"CLARIFY",question:"<svg onload=bad>"},planHash:HASH}});
-  assert.ok(!html.includes("<script>"));assert.ok(!html.includes("<img "));assert.ok(!html.includes("<svg "));
+  assert.ok(!html.includes("<script>"));assert.ok(!html.includes("<img "));
+  // Trusted workspace icons may contain SVG; untrusted event-handler markup must remain escaped.
+  assert.doesNotMatch(html, /<svg\b[^>]*\bonload\s*=/i);
   assert.match(html,/&lt;script&gt;/);
+  assert.match(html,/&lt;img onerror=x&gt;/);
+  assert.match(html,/&lt;svg onload=bad&gt;/);
 });
 test("W12 language selection stays fixed while recording and invalid languages are ignored",async()=>{
   const f=fixture();await f.ready();f.controller.language("ur-PK");
