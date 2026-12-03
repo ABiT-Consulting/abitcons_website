@@ -59,6 +59,11 @@ async function prepareConfiguration({ validated, platform, targetRoot = sourceRo
     metadata.build.mac.artifactName = artifact + "-$" + "{version}-$" + "{arch}.$" + "{ext}";
     if (production) metadata.build.nsis.artifactName = artifact + "-$" + "{version}-$" + "{arch}.$" + "{ext}";
     metadata.build.forceCodeSigning = production && !internal;
+    delete metadata.build.mac.sign;
+    if (internal) {
+      metadata.build.mac.sign = "./sign-internal.cjs";
+      if (root !== sourceRoot) await copyFile(join(sourceRoot, "desktop/sign-internal.cjs"), join(root, "desktop/sign-internal.cjs"));
+    }
     if (production && !internal) {
       delete metadata.build.mac.identity; // Signing identity comes only from the approved build keychain/secret reference.
       metadata.build.mac.hardenedRuntime = true;

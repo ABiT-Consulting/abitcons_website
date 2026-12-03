@@ -81,7 +81,7 @@ jobs:
         workingDirectory: platforms/support-dev/desktop
         displayName: Build unsigned non-notarized arm64 and x64 ZIP packages
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          SUPPORT_INTERNAL_DISTRIBUTION: 'true'
       - bash: |
           set -eu
           destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-macos-internal"

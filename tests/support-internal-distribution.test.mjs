@@ -17,14 +17,23 @@ test("internal unsigned desktops require a separate exact current Support review
   assert.equal(metadata.build.forceCodeSigning,true);
   assert.equal(metadata.build.mac.hardenedRuntime,true);
   assert.equal(Object.hasOwn(metadata.build.mac,"identity"),false);
+  assert.equal(Object.hasOwn(metadata.build.mac,"sign"),false);
   await prepareProductionConfiguration({config,platform:"desktop",targetRoot:root,expectedOrigin:config.origin,applicationId:config.applicationId,distributionReview:review});
   metadata=JSON.parse(await readFile(join(root,"desktop/package.json")));
   assert.equal(metadata.build.forceCodeSigning,false);assert.equal(metadata.build.mac.identity,"-");
+  assert.equal(metadata.build.mac.sign,"./sign-internal.cjs");
+  assert.equal(await readFile(join(root,"desktop/sign-internal.cjs"),"utf8"),
+    await readFile(new URL("../platforms/support-dev/desktop/sign-internal.cjs",import.meta.url),"utf8"));
   assert.equal(metadata.version,review.version);
   assert.equal(metadata.build.appId,"ai.abit.supportportal");
   assert.match(metadata.build.nsis.artifactName,/^ABiT-Support-/);assert.doesNotMatch(metadata.build.nsis.artifactName,/DEV/);
   const packedConfig=JSON.parse(await readFile(join(root,"desktop/configuration.json")));
   assert.equal(Object.hasOwn(packedConfig,"channel"),false);assert.equal(packedConfig.origin,config.origin);
+  await prepareProductionConfiguration({config,platform:"desktop",targetRoot:root,expectedOrigin:config.origin,applicationId:config.applicationId});
+  metadata=JSON.parse(await readFile(join(root,"desktop/package.json")));
+  assert.equal(metadata.build.forceCodeSigning,true);
+  assert.equal(Object.hasOwn(metadata.build.mac,"sign"),false);
+  assert.equal(Object.hasOwn(metadata.build.mac,"identity"),false);
 });
 test("internal review cannot allow another origin, debug Android, fake iOS release or unsigned public/store distribution",()=>{
   const {config,review}=inputs();

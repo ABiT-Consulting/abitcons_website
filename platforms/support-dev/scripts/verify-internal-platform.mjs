@@ -80,8 +80,11 @@ try {
       const files=walk(app).filter(path=>path.endsWith("app.asar"));
       if(files.length!==1)throw new Error("Actual installer application archive is ambiguous.");
       asarFile=files[0];
-      const result=execFileSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",
-        "$s=Get-AuthenticodeSignature -LiteralPath $env:SUPPORT_VERIFY_FILE; [pscustomobject]@{status=[string]$s.Status;hasSigner=($null -ne $s.SignerCertificate)}|ConvertTo-Json -Compress"],
+      const powershell=join(process.env.ProgramFiles || "C:\\Program Files","PowerShell","7","pwsh.exe");
+      if(!existsSync(powershell)||!lstatSync(powershell).isFile()||lstatSync(powershell).isSymbolicLink()||realpathSync(powershell)!==powershell)
+        throw new Error("The hosted PowerShell 7 executable is required.");
+      const result=execFileSync(powershell,["-NoProfile","-NonInteractive","-Command",
+        "$ErrorActionPreference='Stop'; Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $s=Get-AuthenticodeSignature -LiteralPath $env:SUPPORT_VERIFY_FILE; [pscustomobject]@{status=[string]$s.Status;hasSigner=($null -ne $s.SignerCertificate)}|ConvertTo-Json -Compress"],
         {encoding:"utf8",env:{...process.env,SUPPORT_VERIFY_FILE:file},maxBuffer:65536});
       signature=JSON.parse(result.trim());
       if(signature.status!=="NotSigned"||signature.hasSigner)throw new Error("Expected explicitly unsigned internal Windows package.");
