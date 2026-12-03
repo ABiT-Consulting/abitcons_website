@@ -42,13 +42,16 @@ jobs:
             import fs from 'node:fs';
             import os from 'node:os';
 
+            // The recorded lifecycle rehearsal remains the exact d09 candidate.
+            // Production binds the separately validated cached-Client compatibility correction.
+            const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const expected = Object.freeze({
               projectId: 'dbd9c8f3-4866-4d86-b98d-d274870f7ff9',
               definitionId: 194,
-              buildId: 10863,
-              sourceRevision: 'd09badd7b34f38698f95926e0748336ffa2535d7',
+              buildId: rehearsal ? 10863 : 10868,
+              sourceRevision: rehearsal ? 'd09badd7b34f38698f95926e0748336ffa2535d7' : '01a87bd5947b0baff37a9ac747d88be197ee4c97',
               sourceBranch: 'refs/heads/dev/support-v2-w01-20261201',
-              artifactId: 6039,
+              artifactId: rehearsal ? 6039 : 6046,
               artifactName: 'support-dev-candidate'
             });
             assert.equal(os.hostname(), 'abit-dev-linux', 'Unexpected deployment host');
@@ -229,11 +232,11 @@ jobs:
               sealed('/run/abit-support-release', true); sealed(receiptPath);
               const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
               assert.equal(receipt.evidenceKind, 'SUPPORT_PRODUCTION_RELEASE');
-              assert.equal(receipt.buildId, 10863);
-              assert.equal(receipt.sourceRevision, 'd09badd7b34f38698f95926e0748336ffa2535d7');
-              assert.equal(receipt.artifactId, 6039);
-              assert.equal(receipt.artifactDigest, '4900f12480d4896ed2f9dbf20654c2d0fed852e1480ee2016f6b78e037a305d4');
-              assert.equal(receipt.releaseId, 'support-prod-20261203-d09badd7');
+              assert.equal(receipt.buildId, 10868);
+              assert.equal(receipt.sourceRevision, '01a87bd5947b0baff37a9ac747d88be197ee4c97');
+              assert.equal(receipt.artifactId, 6046);
+              assert.equal(receipt.artifactDigest, '608163a6a5e5900575f69f2599b1dfab7fd11d966bbedc775135a3ecd3c315ee');
+              assert.equal(receipt.releaseId, 'support-prod-20261203-01a87bd5');
               for (const key of ['backendIdentityVerified', 'applicationSeedVerified', 'transportVerified', 'publicOriginVerified']) {
                 assert.equal(receipt[key], true, key + ' is not verified');
               }

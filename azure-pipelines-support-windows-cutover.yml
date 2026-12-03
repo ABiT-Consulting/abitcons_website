@@ -83,13 +83,13 @@ jobs:
                 throw 'Reconciliation differs from the exact reviewed bytes.'
               }
               $record = Get-Content -LiteralPath $review -Raw | ConvertFrom-Json
-              if ($record.sourceRevision -cne 'd09badd7b34f38698f95926e0748336ffa2535d7') {
+              if ($record.sourceRevision -cne '01a87bd5947b0baff37a9ac747d88be197ee4c97') {
                 throw 'Reconciliation source differs.'
               }
-              if ($record.releaseId -cne 'support-prod-20261203-d09badd7') { throw 'Reconciliation release differs.' }
+              if ($record.releaseId -cne 'support-prod-20261203-01a87bd5') { throw 'Reconciliation release differs.' }
               Seal-PrivateFile $review
               $global:LASTEXITCODE = 0
-              & $restore -ReconciliationFile $review -ExpectedReconciliationSha256 $expectedReviewHash -ExpectedReleaseId 'support-prod-20261203-d09badd7' -Restore
+              & $restore -ReconciliationFile $review -ExpectedReconciliationSha256 $expectedReviewHash -ExpectedReleaseId 'support-prod-20261203-01a87bd5' -Restore
               $callSucceeded = $?
               if (-not $callSucceeded -or $LASTEXITCODE -ne 0) { throw 'Reviewed origin restoration failed.' }
               exit 0
@@ -100,9 +100,9 @@ jobs:
             }
             $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
             $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
-            $expected = '2e8a17f6c51bfdbd7563e1b1bd00b6b3fbd0f14e3623df5351b37ab6e202bea3'
+            $expected = '90a591ccb7258e5996efcf0a6834aaf0a3cac1205f9bd5dc6fcb012d3015a24f'
             $prior = '4b9175b8935f2475962072c7a43725c1fca4251303da2ea4b7de0bcb5c08c9a6'
-            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-d09badd7-20261203.ps1'
+            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-01a87bd5-20261203.ps1'
             Assert-RegularCanonicalFile $source
             $parent = Get-Item -LiteralPath (Split-Path -Parent $target)
             if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
