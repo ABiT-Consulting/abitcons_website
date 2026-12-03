@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, renderSupportStaffPage, renderSupportStaffError } from "./support-staff-ui.js";
 
 const escape = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/'/g, "&#39;").replace(/"/g, "&quot;");
@@ -117,36 +117,47 @@ export function renderSupportMessaging(state) {
   if (!state?.authorized) return "";
   const busy = state.loading || state.saving, data = state.settings, draft = state.draft;
   const disable = value => value ? " disabled" : "";
-  const label = value => ({ UNCONFIGURED: "Configuration required", APPROVAL_REQUIRED: "Dispatch approval required",
-    PAUSED: "Paused", ENABLED: "Enabled", UNAVAILABLE: "Unavailable", PROCESSING_ALLOWED: "Processing allowed",
-    NO_ENABLED_CHANNEL: "No enabled channel" })[value] || "Unavailable";
-  const checkbox = (name, title, capability) =>
-    '<label><input type="checkbox" name="' + name + '"' + (draft?.[name] ? " checked" : "") +
-    disable(busy || state.needsReload || !capability.canEnable && !draft?.[name]) + "> " + title + "</label>" +
-    '<p class="support-field-hint">' + escape(label(capability.state)) + "</p>";
-  const ready = value => value === true ? "Configured" : "Configuration required";
-  return '<div class="support-view-heading"><div><p class="eyebrow">Administration</p><h3>Messaging</h3></div></div>' +
-    '<section class="sp-panel"><div class="sp-panel-head"><div><h3>WhatsApp and email</h3>' +
-    '<p>Choose which approved channels may send notifications and whether queued work may be processed.</p></div>' +
-    '<button type="button" class="sp-plain-btn" data-messaging-refresh' + disable(busy) + ">Refresh</button></div>" +
-    (busy ? '<p class="sp-empty" role="status" aria-live="polite">' + (state.saving ? "Saving settings…" : "Loading messaging…") + "</p>" : "") +
-    (state.error ? '<div class="support-alert is-error" role="alert">' + escape(state.error) + "</div>" : "") +
-    (state.notice ? '<p class="support-alert" role="status" aria-live="polite">' + escape(state.notice) + "</p>" : "") +
-    (data ? '<form class="support-ticket-form support-ticket-form--app" data-messaging-settings-form><fieldset' +
-      disable(busy || state.needsReload) + '><legend>Delivery controls</legend><div class="support-form-grid">' +
-      '<div>' + checkbox("whatsappEnabled", "Enable WhatsApp notifications", data.channels.whatsapp) + "</div>" +
-      '<div>' + checkbox("emailEnabled", "Enable email notifications", data.channels.email) + "</div></div>" +
-      checkbox("workerEnabled", "Resume queued notification and reply processing", data.worker) +
-      '<p class="support-field-hint">Unavailable channels require approved configuration before they can be enabled. ' +
-      'Saving updates these controls only; queued processing uses the existing worker.</p>' +
-      '<button type="submit" class="btn primary">Save settings</button></fieldset></form>' +
-      '<p class="support-field-hint">Revision ' + escape(data.revision) + " · Updated " + escape(data.updatedAt) +
-      " · " + escape(data.updatedBy) + "</p>" : "") +
-    (state.readiness ? '<div class="sp-scroll"><table class="sp-table"><caption>Connection readiness</caption>' +
-      '<thead><tr><th scope="col">Channel</th><th scope="col">Outbound notifications</th><th scope="col">Reply intake</th></tr></thead><tbody>' +
-      "<tr><td>WhatsApp</td><td>" + ready(state.readiness.whatsappOutbound) + "</td><td>" +
-      ready(state.readiness.whatsappInbound) + "</td></tr><tr><td>Email</td><td>" + ready(state.readiness.emailOutbound) +
-      "</td><td>" + ready(state.readiness.emailInbound) + "</td></tr></tbody></table></div>" : "") +
-    '<p class="support-field-hint">Installed delivery and reply-assignment acceptance: pending. Configuration readiness does not confirm delivery.</p>' +
-    "</section>";
+  const label = value => ({ UNCONFIGURED: "Not connected", APPROVAL_REQUIRED: "Awaiting activation",
+    PAUSED: "Paused", ENABLED: "Enabled", UNAVAILABLE: "Unavailable", PROCESSING_ALLOWED: "Ready",
+    NO_ENABLED_CHANNEL: "No active channel" })[value] || "Unavailable";
+  const refresh = '<button type="button" class="sp-plain-btn" data-messaging-refresh' + disable(busy) + '>Refresh status</button>';
+  const error = renderSupportStaffError(state.error, "Messaging status couldn't be refreshed.");
+  const canChange = data && (data.channels.whatsapp.canEnable || data.channels.email.canEnable ||
+    data.worker.canEnable || names.some(name => data.settings[name]));
+  const channelCard = (name, title, description) => {
+    const capability = data.channels[name], key = name + "Enabled";
+    return '<section class="support-staff-channel"><div class="support-staff-channel__heading"><strong>' +
+      title + '</strong><span class="support-staff-badge">' + escape(label(capability.state)) + '</span></div><p>' +
+      description + '</p>' + (canChange ? '<label><input type="checkbox" name="' + key + '"' +
+        (draft?.[key] ? ' checked' : '') + disable(busy || state.needsReload || !capability.canEnable && !draft?.[key]) +
+        '> Enable ' + title + ' notifications</label>' : '<p>Setup is required before this channel can send Support notifications.</p>') + '</section>';
+  };
+  let body = error + (state.notice ? '<div class="support-staff-notice" role="status">' + escape(state.notice) + '</div>' : '');
+  if (data) {
+    const channels = '<div class="support-staff-channels">' +
+      channelCard("whatsapp", "WhatsApp", "Notify your team about new tickets and assignments.") +
+      channelCard("email", "Email", "Send ticket updates and support threaded replies.") + '</div>';
+    body += '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Notification channels</h2>' +
+      '<p>Review which channels are connected before changing delivery settings.</p></div></div>' +
+      (canChange ? '<form class="support-ticket-form support-ticket-form--app" data-messaging-settings-form><fieldset' +
+        disable(busy || state.needsReload) + '><legend>Delivery controls</legend>' + channels +
+        '<label><input type="checkbox" name="workerEnabled"' + (draft?.workerEnabled ? ' checked' : '') +
+        disable(busy || state.needsReload || !data.worker.canEnable && !draft?.workerEnabled) +
+        '> Process queued notifications and replies</label><p class="support-field-hint">' +
+        escape(label(data.worker.state)) + '. Saving changes these settings only; it does not send a message.</p>' +
+        '<div class="support-staff-actions"><button type="submit" class="sp-plain-btn support-staff-primary">Save settings</button></div></fieldset></form>'
+        : channels + '<div class="support-staff-notice" role="status"><strong>Support messaging is not active in this release</strong>' +
+          '<p>Continue reviewing and assigning tickets in the portal. Existing ERP notification behavior is unchanged.</p>' +
+          '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-staff-go="assignments">Go to Approve &amp; Assign</button></div></div>') +
+      '<details class="support-staff-details"><summary>Settings details</summary><p>Revision ' + escape(data.revision) +
+      ' · Updated ' + escape(data.updatedAt) + ' · ' + escape(data.updatedBy) + '</p>' +
+      (state.readiness ? '<p>WhatsApp replies: ' + (state.readiness.whatsappInbound ? 'Connected' : 'Not connected') +
+        ' · Email replies: ' + (state.readiness.emailInbound ? 'Connected' : 'Not connected') + '</p>' : '<p>Reply connection status has not been verified.</p>') +
+      '<p>Delivery and reply-assignment acceptance remain pending until separately verified.</p></details></section>';
+  } else {
+    body += '<section class="sp-panel"><p class="sp-empty" role="status" aria-live="polite">' +
+      (busy ? 'Loading messaging status…' : 'Refresh status to check the channels available in this workspace.') + '</p></section>';
+  }
+  return renderSupportStaffPage({ id: "messaging", title: "Messaging", eyebrow: "Administration", iconName: "bell",
+    description: "Manage WhatsApp and email updates for your support team.", actions: refresh, body });
 }

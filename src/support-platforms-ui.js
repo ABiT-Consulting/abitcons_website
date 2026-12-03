@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, renderSupportStaffPage, renderSupportStaffUnavailable } from "./support-staff-ui.js";
 import { installSupportPwa } from "../platforms/support-dev/pwa/install.mjs";
 
 const escapeHtml = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -25,12 +25,17 @@ export function renderSupportPlatformControls({ identity, state } = {}) {
   if (!supportWorkspaceAccess(identity).isStaff) return "";
   const available = state?.available === true && state?.identity?.erpUser === identity.erpUser &&
     state?.identity?.erpSite === identity.erpSite;
-  return '<section class="support-platform-install" aria-label="Support app installation">' +
-    '<h3>Install Support</h3><p>Open your Support workspace as a web app on this device.</p>' +
-    '<button type="button" data-support-platform-action="install-pwa"' + (available ? "" : " disabled") +
-    '>Install web app</button><p role="status" data-support-platform-status>' +
-    escapeHtml(available ? "Choose Install to continue in this browser." : "Installation is not available for this environment yet.") +
-    '</p></section>';
+  const body = available ? '<section class="sp-panel support-platform-install" aria-label="Support app installation">' +
+    '<div><h2>Keep Support a click away</h2><p>Install this web workspace on a supported browser. Your existing account and permissions stay the same.</p></div>' +
+    '<div class="support-staff-actions"><button class="sp-plain-btn support-staff-primary" type="button" data-support-platform-action="install-pwa">Install web app</button></div>' +
+    '<p role="status" data-support-platform-status>Choose Install to continue in this browser.</p></section>'
+    : renderSupportStaffUnavailable({ title: "Continue using Support in your browser",
+      description: "New Support app installers are not available for this release. Your existing DevPulse apps remain available for time tracking.",
+      externalTimeTracking: identity.externalTimeTracking, actionLabel: "Open DevPulse",
+      notes: ["Use this website for your assigned tasks and internal work.", "Existing desktop and mobile DevPulse apps remain unchanged.", "New Support downloads will appear here when they are ready."] }) +
+      '<p class="support-staff-details" role="status" data-support-platform-status>Installation is not available for this environment yet.</p>';
+  return renderSupportStaffPage({ id: "install", title: "Install App", eyebrow: "Your workspace", iconName: "folder",
+    description: "Use Support on the devices you work with.", body });
 }
 
 /**

@@ -20,7 +20,7 @@ const task = { id: "TASK-1", erpTaskId: "TASK-1", title: "Internal review", proj
   dueDate: "2026-12-04", available: true, ownTimeSeconds: null, ownTimeStatus: "unavailable", assignedTo: staff.erpUser };
 const taskCatalog = (identity = staff) => ({
   erpUser: identity.erpUser, erpSite: "https://erp.example.test", schemaVersion: 1, revision: "catalog-revision-1",
-  status: "complete", freshness: "fresh", readOnly: false, verifiedAt: "2026-12-02T10:00:00Z", tasks: [{ ...task }],
+  status: "complete", complete: true, freshness: "fresh", readOnly: false, verifiedAt: "2026-12-02T10:00:00Z", tasks: [{ ...task }],
   projects: [{ id: "PROJECT-A", name: "Project A", company: "COMPANY-A", canCreate: true }], missingTaskIds: [], missingProjectIds: [], errors: [],
 });
 const internalOptions = (identity = staff, patch = {}) => ({

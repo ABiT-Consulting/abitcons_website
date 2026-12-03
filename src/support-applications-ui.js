@@ -199,7 +199,7 @@ const options = (rows, value, key = "id", label = "name", placeholder = "Select"
   rows.map(row => '<option value="' + escape(row[key]) + '"' + (row[key] === value ? " selected" : "") + ">" + escape(row[label] || row[key]) + "</option>").join("");
 const catalogName = (rows, id, key = "id", label = "name") => rows.find(row => row[key] === id)?.[label] || id || "—";
 
-export function renderSupportApplications(state) {
+function renderSupportApplicationsBody(state) {
   if (!state?.authorized) return "";
   const catalog = state.catalog || { applications: [], categories: [], owners: [], companies: [], projects: [] };
   const busy = state.loading || state.saving;
@@ -254,4 +254,9 @@ export function renderSupportApplications(state) {
     (state.catalog ? '<div class="sp-scroll"><table class="sp-table"><caption>Application register, including archived entries</caption><thead><tr><th scope="col">Code / ID</th><th scope="col">Application / projects</th><th scope="col">Category</th><th scope="col">Owner</th><th scope="col">Company</th><th scope="col">State</th><th scope="col">Revision</th><th scope="col">Actions</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="8">No applications are registered.</td></tr>') + "</tbody></table></div>" : "") +
     "</section>" + form;
+}
+
+export function renderSupportApplications(state) {
+  if (!state?.authorized) return "";
+  return '<div class="support-staff-screen" data-support-staff-screen="applications">' + renderSupportApplicationsBody(state) + '</div>';
 }

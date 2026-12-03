@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSupportAssignmentCatalog } from "../server/support-assignment-catalog.js";
+import { createSupportAssignmentCatalog, supportAssignmentRowsActionable } from "../server/support-assignment-catalog.js";
 import { resolveSupportIdentity } from "../server/support-identity.js";
 
 const SITE = "https://catalog-erp.test";
@@ -133,23 +133,105 @@ test("Client, noncanonical, conflicting role and foreign-site identities are rej
   assert.equal(f.state.calls.length, 0);
 });
 
-test("missing assigned Task/Project references and unlinked tasks remain explicitly incomplete and read-only", async () => {
+test("fresh partial catalog preserves verified work while unavailable and unlinked references stay scoped", async () => {
   const f = fixture({ assignments: [
     todo("TODO-A", "TASK-A"), todo("TODO-MISSING", "TASK-MISSING"),
     todo("TODO-PROJECT", "PROJECT-MISSING", { reference_type: "Project" }),
-    todo("TODO-UNLINKED", "TASK-UNLINKED"),
-  ], tasks: [task("TASK-A"), task("TASK-UNLINKED", "")] });
+    todo("TODO-UNLINKED", "TASK-UNLINKED"), todo("TODO-PROJECT-DENIED", "TASK-PROJECT-DENIED"),
+  ], tasks: [task("TASK-A"), task("TASK-UNLINKED", ""),
+    task("TASK-PROJECT-DENIED", "PROJECT-MISSING")] });
   const value = await fresh(f.catalog);
-  assert.equal(value.status, "incomplete");
-  assert.equal(value.readOnly, true);
+  assert.equal(value.status, "partial");
+  assert.equal(value.complete, false);
+  assert.equal(value.freshness, "fresh");
+  assert.equal(value.readOnly, false);
+  assert.equal(supportAssignmentRowsActionable(value), true);
   assert.deepEqual(value.missingTaskIds, ["TASK-MISSING"]);
   assert.deepEqual(value.missingProjectIds, ["PROJECT-MISSING"]);
   assert.deepEqual(value.unlinkedTaskIds, ["TASK-UNLINKED"]);
-  assert.equal(value.counts.assignedTasks, 3);
-  assert.equal(value.counts.availableTasks, 2);
-  assert.ok(value.errors.length > 0);
-  assert.ok(value.tasks.every(row => !row.canStart));
-  assert.ok(value.projects.every(row => !row.canCreate));
+  assert.equal(value.counts.assignedTasks, 4);
+  assert.equal(value.counts.readableTasks, 3);
+  assert.equal(value.counts.availableTasks, 1);
+  assert.deepEqual(value.errors, []);
+  assert.deepEqual(value.notices.map(({ code, count, severity, scope }) => ({ code, count, severity, scope })), [
+    { code: "ASSIGNED_TASKS_UNAVAILABLE", count: 1, severity: "warning", scope: "TASKS" },
+    { code: "ASSIGNED_PROJECTS_UNAVAILABLE", count: 1, severity: "warning", scope: "PROJECTS" },
+    { code: "TASKS_WITHOUT_PROJECT", count: 1, severity: "warning", scope: "TASKS" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(value.notices), /deleted|not exist/i,
+    "A filtered read does not establish deletion or nonexistence");
+  assert.equal(value.tasks.find(row => row.id === "TASK-A").canStart, true);
+  assert.equal(value.tasks.find(row => row.id === "TASK-A").available, true);
+  assert.equal(value.tasks.some(row => row.id === "TASK-MISSING"), false);
+  for (const id of ["TASK-UNLINKED", "TASK-PROJECT-DENIED"]) {
+    const row = value.tasks.find(task => task.id === id);
+    assert.equal(row.canStart, false);
+    assert.equal(row.available, false);
+    assert.ok(row.unavailableReason);
+  }
+  assert.equal(value.projects.find(row => row.id === "PROJECT-A").canCreate, true);
+  assert.equal(value.projects.some(row => row.id === "PROJECT-MISSING"), false);
+  assert.ok(Object.isFrozen(value.notices));
+});
+
+test("partial application review affects only the corresponding verified task", async () => {
+  const f = fixture({ assignments: [todo("TODO-A", "TASK-A"), todo("TODO-B", "TASK-B"),
+    todo("TODO-C", "TASK-C")],
+  tasks: [task("TASK-A"), task("TASK-B", "PROJECT-B"), task("TASK-C", "PROJECT-C")],
+  projects: [project("PROJECT-A"), project("PROJECT-B"), project("PROJECT-C")] });
+  f.applications.delete("app-PROJECT-B");
+  f.primaries.get("TASK-C").company = "Changed Company";
+  const value = await fresh(f.catalog);
+  assert.equal(value.status, "partial");
+  assert.equal(value.readOnly, false);
+  assert.deepEqual(value.errors, []);
+  assert.deepEqual(new Set(value.notices.map(row => row.code)),
+    new Set(["APPLICATION_UNAVAILABLE", "APPLICATION_SCOPE_REVIEW"]));
+  assert.equal(value.tasks.find(row => row.id === "TASK-A").canStart, true);
+  assert.equal(value.tasks.find(row => row.id === "TASK-B").canStart, false);
+  assert.equal(value.tasks.find(row => row.id === "TASK-C").canStart, false);
+  assert.equal(value.tasks.find(row => row.id === "TASK-C").applicationStatus, "scope_changed");
+});
+
+test("completed task with an open ToDo stays readable without becoming an unavailable-reference warning", async () => {
+  const f = fixture({ assignments: [todo("TODO-A", "TASK-A"), todo("TODO-DONE", "TASK-DONE")],
+    tasks: [task("TASK-A"), task("TASK-DONE", "PROJECT-A", { status: "Completed" })] });
+  const value = await fresh(f.catalog);
+  assert.equal(value.status, "complete");
+  assert.deepEqual(value.notices, []);
+  assert.equal(value.tasks.find(row => row.id === "TASK-DONE").available, true);
+  assert.equal(value.tasks.find(row => row.id === "TASK-DONE").canStart, false);
+  assert.equal(value.tasks.find(row => row.id === "TASK-A").canStart, true);
+});
+
+test("cached or failed-refresh partial catalogs never retain action eligibility", async () => {
+  const f = fixture({ assignments: [todo("TODO-A", "TASK-A"), todo("TODO-MISSING", "TASK-MISSING")] });
+  const original = await fresh(f.catalog);
+  assert.equal(original.status, "partial");
+  assert.equal(supportAssignmentRowsActionable(original), true);
+  for (const malformed of [
+    { ...original, complete: true }, { ...original, status: "complete" },
+    { ...original, complete: undefined }, { ...original, complete: 0 },
+  ]) assert.equal(supportAssignmentRowsActionable(malformed), false,
+    "Only an explicit matching status/completeness contract may enable verified rows");
+  const cached = await f.catalog.read(principal(), { fresh: false });
+  assert.equal(cached.status, "partial");
+  assert.equal(cached.freshness, "cached");
+  assert.equal(supportAssignmentRowsActionable(cached), false);
+  assert.ok(cached.tasks.every(row => !row.canStart));
+  assert.ok(cached.projects.every(row => !row.canCreate));
+  f.state.outage = true;
+  const stale = await f.catalog.read(principal(), { fresh: true, allowStale: true });
+  assert.equal(stale.status, "incomplete");
+  assert.equal(stale.freshness, "stale");
+  assert.equal(stale.readOnly, true);
+  assert.equal(supportAssignmentRowsActionable(stale), false);
+  assert.ok(stale.errors.length);
+  const strict = await fresh(f.catalog);
+  assert.equal(strict.status, "error");
+  assert.equal(strict.counts.assignedTasks, null);
+  assert.deepEqual(strict.tasks, []);
+  assert.equal(supportAssignmentRowsActionable(strict), false);
 });
 
 test("a verified empty catalog is distinguishable from an unavailable upstream and never leaks provider errors", async () => {

@@ -26,6 +26,14 @@ const freeze = value => {
 const failure = (message, status = 503) => Object.assign(new Error(message),
   { status, code: "SUPPORT_CATALOG_UNAVAILABLE" });
 
+// A completely paged fresh read can contain individually unavailable references.
+// It grants actions only on its verified rows; it never grants missing rows.
+export function supportAssignmentRowsActionable(catalog) {
+  return ((catalog?.status === "complete" && catalog.complete === true) ||
+    (catalog?.status === "partial" && catalog.complete === false)) &&
+    catalog.freshness === "fresh" && catalog.readOnly === false;
+}
+
 function verifiedScope(identity, erpSite) {
   requireCapability(identity, CAP.STAFF_TASKS);
   const roles = identity?.roles;
@@ -181,10 +189,22 @@ export function createSupportAssignmentCatalog({
     const projectRows = await byIds("Project", PROJECT_FIELDS, [...projectIds].sort());
     const missingTaskIds = taskIds.filter(id => !taskRows.has(id));
     const missingProjectIds = [...projectIds].filter(id => !projectRows.has(id)).sort();
-    const errors = [];
-    if (missingTaskIds.length) errors.push("Some active assignments refer to unavailable ERP Tasks.");
-    if (missingProjectIds.length) errors.push("Some assigned work refers to unavailable ERP Projects.");
-    if (unlinkedTaskIds.length) errors.push("Some assigned tasks have no ERP Project.");
+    // A filtered native list does not prove a reference was deleted: it may be
+    // inaccessible to the configured ERP reader. Keep that uncertainty local
+    // to the affected rows instead of turning a partial list into a global outage.
+    const notices = [];
+    const notice = (code, scope, count, message) => {
+      if (!count) return;
+      const existing = notices.find(value => value.code === code);
+      if (existing) existing.count += count;
+      else notices.push({ code, severity: "warning", scope, count, message });
+    };
+    notice("ASSIGNED_TASKS_UNAVAILABLE", "TASKS", missingTaskIds.length,
+      "Some assigned task references are unavailable in the current ERP read scope. Available tasks are shown; an Admin can review access or stale assignments.");
+    notice("ASSIGNED_PROJECTS_UNAVAILABLE", "PROJECTS", missingProjectIds.length,
+      "Some assigned project references are unavailable in the current ERP read scope. Work requiring those projects remains unavailable.");
+    notice("TASKS_WITHOUT_PROJECT", "TASKS", unlinkedTaskIds.length,
+      "Some assigned tasks have no ERP Project. Those tasks need a project before work can be recorded.");
 
     const projects = [...projectRows.values()].map(project => {
       if (project.company && !canonical(project.company)) {
@@ -212,12 +232,16 @@ export function createSupportAssignmentCatalog({
           throw failure("Application attribution scope could not be verified.");
         }
         const record = getApplication(primary.applicationId);
-        if (primary.origin !== origin || primary.projectId !== task.project || primary.company !== project?.company) {
+        if (!project) {
+          applicationStatus = "scope_unverified";
+        } else if (primary.origin !== origin || primary.projectId !== task.project || primary.company !== project.company) {
           applicationStatus = "scope_changed";
-          errors.push("An assigned task's application scope requires review.");
+          notice("APPLICATION_SCOPE_REVIEW", "APPLICATIONS", 1,
+            "Some assigned tasks have application mappings that require review. Unaffected tasks remain available.");
         } else if (!record || record.erpSite !== erpSite || record.id !== primary.applicationId) {
           applicationStatus = "unavailable";
-          errors.push("An assigned task's application could not be verified.");
+          notice("APPLICATION_UNAVAILABLE", "APPLICATIONS", 1,
+            "Some assigned task applications could not be verified. Work on those tasks remains unavailable.");
         } else {
           application = { id: record.id, code: record.code, name: record.name,
             category: record.category, state: record.state, revision: record.revision };
@@ -227,7 +251,8 @@ export function createSupportAssignmentCatalog({
             !(origin === "INTERNAL" && record.isSystem) ? "mapped" : "ineligible";
         }
       }
-      const unavailableReason = !project ? "ERP Project is unavailable." :
+      const unavailableReason = !task.project ? "An ERP Project is required for this task." :
+        !project ? "ERP Project is unavailable in the current read scope." :
         !project.isActive || closed(project.status) ? "ERP Project is inactive or closed." :
         closed(task.status) ? "Task is closed or on hold." :
         /^(pending review|pending approval)$/i.test(task.status || "") ? "Task approval is pending." :
@@ -241,38 +266,31 @@ export function createSupportAssignmentCatalog({
         application, applicationStatus, primaryRevision: primary?.revision ?? null, origin, source: origin,
         status: text(task.status), priority: text(task.priority) || "Medium",
         dueDate: task.exp_end_date == null ? null : text(task.exp_end_date),
-        updatedAt: text(task.modified), available: true, assignedTo: scope.erpUser,
+        updatedAt: text(task.modified), available: Boolean(project?.company), assignedTo: scope.erpUser,
         ownTimeSeconds: time.values.has(task.name) ? time.values.get(task.name) : null,
         ownTimeStatus: time.values.has(task.name) ? "verified" : "unavailable",
         canStart: !unavailableReason, unavailableReason };
     }).sort((a, b) => a.id.localeCompare(b.id));
-    const complete = !missingTaskIds.length && !missingProjectIds.length &&
-      !unlinkedTaskIds.length && !errors.length;
-    if (!complete) {
-      for (const task of tasks) {
-        task.canStart = false;
-        task.unavailableReason ||= "The assignment catalog is incomplete. Refresh before continuing.";
-      }
-      for (const project of projects) project.canCreate = false;
-    }
+    const complete = notices.length === 0;
     const value = { erpSite, erpUser: scope.erpUser, schemaVersion: SUPPORT_ASSIGNMENT_CATALOG_SCHEMA,
-      status: complete ? "complete" : "incomplete", complete, freshness: "fresh",
-      readOnly: !complete, verifiedAt: now(), tasks, projects, missingTaskIds, missingProjectIds,
-      unlinkedTaskIds: unlinkedTaskIds.sort(), errors: [...new Set(errors)], ownTimeStatus: time.status,
-      counts: { assignedTasks: taskIds.length, availableTasks: tasks.length, projects: projects.length,
+      status: complete ? "complete" : "partial", complete, freshness: "fresh",
+      readOnly: false, verifiedAt: now(), tasks, projects, missingTaskIds, missingProjectIds,
+      unlinkedTaskIds: unlinkedTaskIds.sort(), errors: [], notices, ownTimeStatus: time.status,
+      counts: { assignedTasks: taskIds.length, readableTasks: tasks.length,
+        availableTasks: tasks.filter(task => task.available).length, projects: projects.length,
         missingTasks: missingTaskIds.length, missingProjects: missingProjectIds.length } };
     value.revision = hash([scope.key,
       assignments.map(row => [row.name, row.reference_type, row.reference_name]).sort((a, b) =>
         JSON.stringify(a).localeCompare(JSON.stringify(b))), tasks, projects,
-      value.status, missingTaskIds, missingProjectIds, value.unlinkedTaskIds]);
+      value.status, missingTaskIds, missingProjectIds, value.unlinkedTaskIds, notices]);
     return freeze(value);
   };
 
   const errorResult = (scope, message) => freeze({ erpSite, erpUser: scope.erpUser,
     schemaVersion: SUPPORT_ASSIGNMENT_CATALOG_SCHEMA, revision: null, status: "error", complete: false,
     freshness: "unavailable", readOnly: true, verifiedAt: null, tasks: [], projects: [],
-    missingTaskIds: [], missingProjectIds: [], unlinkedTaskIds: [], ownTimeStatus: "unavailable",
-    counts: { assignedTasks: null, availableTasks: 0, projects: 0, missingTasks: null, missingProjects: null },
+    missingTaskIds: [], missingProjectIds: [], unlinkedTaskIds: [], notices: [], ownTimeStatus: "unavailable",
+    counts: { assignedTasks: null, readableTasks: 0, availableTasks: 0, projects: 0, missingTasks: null, missingProjects: null },
     errors: [message] });
   const readonly = (value, freshness, refreshFailed = false) => freeze({ ...value,
     freshness, readOnly: true, ...(refreshFailed ? { status: "incomplete", complete: false } : {}),

@@ -13,7 +13,7 @@ const task = index => ({ id: "TASK-" + index, title: "Assigned work " + index, p
   company: "Fixture Company", application: { id: "APP-" + index }, canStart: true, available: true });
 const baseTime = () => ({ ...scope, available: true, active: [], history: [],
   serverNow: "2026-12-02T08:00:00.000Z", activities: [{ name: "Development" }],
-  catalog: { status: "complete", freshness: "fresh", readOnly: false, tasks: [task(1), task(2), task(3)] },
+  catalog: { status: "complete", complete: true, freshness: "fresh", readOnly: false, tasks: [task(1), task(2), task(3)] },
   multi: { ...scope, available: true, complete: true, manualAvailable: true, active: [], history: [],
     serverNow: "2026-12-02T08:00:00.000Z" } });
 const values = (patch = {}) => ({ tasks: [{ taskId: "TASK-1" }, { taskId: "TASK-2" }],

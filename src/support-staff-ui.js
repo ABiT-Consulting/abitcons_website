@@ -40,6 +40,57 @@ export function supportExternalTimeUrl(value) {
     value.ownedTimeWriters === 0 && value.migrationAccepted === false ? value.url : "";
 }
 
+// Shared presentation for Staff-only modules. None of these wrappers is used by
+// the existing Client renderer; CSS is scoped to support-staff-screen.
+export function renderSupportStaffPage({ id, title, description, eyebrow = "My work", iconName = "tasks", actions = "", body = "" }) {
+  return '<div class="support-staff-screen" data-support-staff-screen="' + escapeHtml(id) + '">' +
+    '<header class="support-staff-header"><span class="support-staff-icon">' + icon(iconName) + '</span>' +
+    '<div class="support-staff-header__copy"><p class="support-staff-eyebrow">' + escapeHtml(eyebrow) +
+    '</p><h1>' + escapeHtml(title) + '</h1><p>' + escapeHtml(description) + '</p></div>' +
+    (actions ? '<div class="support-staff-actions">' + actions + '</div>' : '') +
+    '</header><div class="support-staff-body">' + body + '</div></div>';
+}
+
+export function renderSupportStaffError(error, title = "We couldn't refresh this information.") {
+  if (!error) return "";
+  return '<div class="support-staff-notice support-staff-notice--error" role="alert"><strong>' +
+    escapeHtml(title) + '</strong><p>Refresh to try again. If the issue continues, share the details below with your administrator.</p>' +
+    '<details><summary>Error details</summary><p>' + escapeHtml(error) + '</p></details></div>';
+}
+
+export function renderSupportStaffUnavailable({ title, description, externalTimeTracking, actionLabel = "Open DevPulse", notes = [], navigateTo = "my-tasks", navigateLabel = "Go to My Tasks" }) {
+  const externalUrl = supportExternalTimeUrl(externalTimeTracking);
+  return '<section class="sp-panel support-staff-unavailable"><div class="support-staff-unavailable__copy">' +
+    '<span class="support-staff-badge">' + (externalUrl ? 'Continue in DevPulse' : 'Not available in this workspace') + '</span>' +
+    '<h2>' + escapeHtml(title) + '</h2><p>' + escapeHtml(description) + '</p>' +
+    '<div class="support-staff-actions">' + (externalUrl ? '<a class="sp-plain-btn support-staff-primary" href="' + externalUrl +
+      '" target="_blank" rel="noopener noreferrer">' + escapeHtml(actionLabel) + icon("chevron") + '</a>' : '') +
+    '<button type="button" class="sp-plain-btn" data-staff-go="' + escapeHtml(navigateTo) + '">' + escapeHtml(navigateLabel) + '</button></div>' +
+    '</div><div class="support-staff-unavailable__notes">' +
+    (notes.length ? notes : ['Use My Tasks to view your assigned work.', 'Your existing work and time entries are preserved.'])
+      .map(text => '<p>' + icon("tasks") + '<span>' + escapeHtml(text) + '</span></p>').join('') + '</div></section>';
+}
+
+export function supportTaskCatalogActionable(catalog) {
+  return catalog?.freshness === "fresh" && catalog.readOnly === false &&
+    (catalog.status === "complete" && catalog.complete === true ||
+      catalog.status === "partial" && catalog.complete === false);
+}
+
+function partialCatalogNotice(catalog) {
+  const counts = {
+    tasks: (catalog.missingTaskIds || []).length,
+    projects: (catalog.missingProjectIds || []).length,
+  };
+  const parts = [];
+  if (counts.tasks) parts.push(counts.tasks + " assigned task reference(s) could not be accessed.");
+  if (counts.projects) parts.push(counts.projects + " linked project reference(s) could not be accessed.");
+  if ((catalog.notices || []).some(item => ["TASKS_WITHOUT_PROJECT", "APPLICATION_SCOPE_REVIEW", "APPLICATION_UNAVAILABLE"].includes(item.code))) {
+    parts.push("Some tasks need a project or application review.");
+  }
+  return (parts.join(" ") || "Some assignment references need review.") + " Available tasks can still be opened.";
+}
+
 export function supportTabFor(access, requested) {
   return access?.tabs?.includes(requested) ? requested : access?.defaultTab || "dashboard";
 }
@@ -76,8 +127,9 @@ export async function loadVerifiedSupportWorkspace(request) {
 export function supportMyTaskCatalog(overview) {
   if (overview?.catalog) {
     const catalog = overview.catalog;
-    if (Array.isArray(catalog.tasks) && ["complete", "incomplete", "error"].includes(catalog.status) &&
-        ["fresh", "cached", "stale"].includes(catalog.freshness) && typeof catalog.readOnly === "boolean") return catalog;
+    if (Array.isArray(catalog.tasks) && ["complete", "partial", "incomplete", "error"].includes(catalog.status) &&
+        ["fresh", "cached", "stale"].includes(catalog.freshness) && typeof catalog.readOnly === "boolean" &&
+        (catalog.status !== "partial" || catalog.complete === false)) return catalog;
     return { tasks: [], status: "error", freshness: "stale", readOnly: true, revision: null,
       errors: ["The assigned-task catalog response could not be verified. Refresh your workspace."] };
   }
@@ -96,7 +148,8 @@ export function supportMyTaskCatalog(overview) {
 
 export function supportMyTasksNotice(overview) {
   const catalog = supportMyTaskCatalog(overview);
-  if (catalog.status === "complete" && catalog.freshness === "fresh" && catalog.readOnly === false) return "";
+  if (supportTaskCatalogActionable(catalog) && catalog.status === "complete") return "";
+  if (supportTaskCatalogActionable(catalog) && catalog.status === "partial") return partialCatalogNotice(catalog);
   return (catalog.errors || []).filter(Boolean).join(" ") ||
     "The assigned-task catalog is " + catalog.status + "/" + catalog.freshness + ". Refresh to verify the complete list.";
 }
@@ -130,60 +183,68 @@ const filterOptions = (rows, getValue, getLabel, selected, emptyLabel) => {
 };
 
 export function renderSupportMyTasks(overview, user, error = "", filters = {}) {
-  const title = '<header class="sp-hero"><div class="sp-hero-copy"><span class="sp-eyebrow">MY WORK</span>' +
-    '<h1>My Tasks</h1><p>Tasks assigned to ' + escapeHtml(user?.name || user?.login || "your ERP user") +
-    '.</p></div></header>';
-  const refresh = '<button type="button" class="sp-plain-btn" data-staff-refresh>' + icon("refresh") + " Refresh</button>";
-  if (error) return title + '<section class="sp-panel"><p class="sp-empty" role="alert">' + escapeHtml(error) + "</p>" + refresh + "</section>";
-  const catalog = supportMyTaskCatalog(overview);
-  const tasks = catalog.tasks;
+  const refresh = '<button type="button" class="sp-plain-btn" data-staff-refresh>' + icon("refresh") + ' Refresh</button>';
+  const heading = { id: "my-tasks", title: "My Tasks", description: "Tasks assigned to " +
+    (user?.name || user?.login || "your ERP user") + ".", iconName: "tasks", actions: refresh };
+  if (error) return renderSupportStaffPage({ ...heading,
+    body: renderSupportStaffError(error, "Your assigned tasks couldn't be loaded.") });
+  const catalog = supportMyTaskCatalog(overview), tasks = catalog.tasks;
   const filtered = filterSupportMyTasks(catalog, filters);
-  const actionable = catalog.status === "complete" && catalog.freshness === "fresh" && catalog.readOnly === false;
+  const actionable = supportTaskCatalogActionable(catalog);
   const externalUrl = supportWorkspaceAccess(overview).canRecordTime
     ? supportExternalTimeUrl(overview?.externalTimeTracking) : "";
-  const externalTime = externalUrl ? '<p role="status">Record time in your existing DevPulse workspace. Select the same ERP task there. ' +
-    '<a class="sp-plain-btn" href="' + externalUrl + '" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></p>' : "";
+  const externalTime = externalUrl ? '<div class="support-staff-notice support-staff-inline-help" role="status">' +
+    '<p>Keep recording time in DevPulse against the same ERP task.</p><a class="sp-plain-btn" href="' +
+    externalUrl + '" target="_blank" rel="noopener noreferrer">' + icon("clock") + ' Open DevPulse time tracking</a></div>' : "";
   const create = supportWorkspaceAccess(user).canCreateInternalTask
-    ? '<button type="button" class="sp-plain-btn" data-staff-internal-create>New Internal Task</button> ' : "";
-  const warnings = (catalog.errors || []).map(message => '<p role="status">' + escapeHtml(message) + "</p>").join("");
+    ? '<button type="button" class="sp-plain-btn support-staff-primary" data-staff-internal-create>' + icon("plus") + ' New Internal Task</button>' : "";
   const missing = [
     ["Task", catalog.missingTaskIds], ["Project", catalog.missingProjectIds],
   ].filter(([, ids]) => Array.isArray(ids) && ids.length).map(([label, ids]) =>
-    "<details><summary>" + ids.length + " unresolved " + label.toLowerCase() + " reference(s)</summary><p>" +
-    ids.map(escapeHtml).join(", ") + "</p></details>").join("");
-  const metadata = '<div class="support-alert" role="status"><strong>Catalog: ' + escapeHtml(catalog.status) +
-    "</strong> · Freshness: " + escapeHtml(catalog.freshness) + " · Revision: " + escapeHtml(catalog.revision || "Unavailable") +
-    (catalog.verifiedAt ? " · Verified: " + escapeHtml(catalog.verifiedAt) : "") +
-    (actionable ? "" : "<p>This list is read-only until the complete assignment catalog is verified.</p>") +
-    warnings + missing + "</div>";
+    '<p>' + label + ' references: ' + ids.map(escapeHtml).join(", ") + '</p>').join("");
+  const notice = catalog.status === "partial" && actionable
+    ? '<div class="support-staff-notice support-staff-notice--warning" role="status"><strong>Some assignments need attention</strong><p>' +
+      escapeHtml(partialCatalogNotice(catalog)) + '</p></div>'
+    : !actionable ? renderSupportStaffError((catalog.errors || []).join(" ") || "The assigned task list is not verified.",
+      "This task list is read-only until it can be refreshed.") : "";
+  const metadata = '<details class="support-staff-details"><summary>Sync details' +
+    (catalog.verifiedAt ? ' · ' + escapeHtml(catalog.verifiedAt) : '') + '</summary><p>Catalog: ' +
+    escapeHtml(catalog.status) + ' · Freshness: ' + escapeHtml(catalog.freshness) + ' · Revision: ' +
+    escapeHtml(catalog.revision || "Unavailable") + '</p>' + missing + '</details>';
   const controls = '<form class="sp-filter-row" data-staff-task-filters aria-label="Filter assigned tasks">' +
     '<label>Search<input name="query" type="search" value="' + escapeHtml(filters.query || "") + '" placeholder="Task, project or application"></label>' +
-    '<label>Status<select name="status">' + filterOptions(tasks, row => row.status, row => row.status, filters.status, "All statuses") + "</select></label>" +
-    '<label>Project<select name="project">' + filterOptions(tasks, row => row.projectId, row => row.projectName, filters.project, "All projects") + "</select></label>" +
-    '<label>Application<select name="application">' + filterOptions(tasks, row => row.application?.id || "unclassified", row => row.application?.name || "Unclassified", filters.application, "All applications") + "</select></label>" +
-    '<label>Source<select name="source">' + filterOptions(tasks, row => row.source || row.origin, row => row.source || row.origin, filters.source, "All sources") + "</select></label>" +
-    '<label>Priority<select name="priority">' + filterOptions(tasks, row => row.priority, row => row.priority, filters.priority, "All priorities") + "</select></label>" +
+    '<label>Status<select name="status">' + filterOptions(tasks, row => row.status, row => row.status, filters.status, "All statuses") + '</select></label>' +
+    '<label>Project<select name="project">' + filterOptions(tasks, row => row.projectId, row => row.projectName, filters.project, "All projects") + '</select></label>' +
+    '<label>Application<select name="application">' + filterOptions(tasks, row => row.application?.id || "unclassified", row => row.application?.name || "Unclassified", filters.application, "All applications") + '</select></label>' +
+    '<label>Source<select name="source">' + filterOptions(tasks, row => row.source || row.origin, row => row.source || row.origin, filters.source, "All sources") + '</select></label>' +
+    '<label>Priority<select name="priority">' + filterOptions(tasks, row => row.priority, row => row.priority, filters.priority, "All priorities") + '</select></label>' +
     '<button type="button" class="sp-plain-btn" data-staff-filter-reset>Reset filters</button></form>';
   const rows = filtered.map(task => {
-    const enabled = actionable && task.available !== false;
-    const reason = !enabled ? task.unavailableReason || "The current assignment catalog must be verified before opening this task." : "";
+    const enabled = actionable && task.available !== false && Boolean(task.erpTaskId || task.id);
+    const reason = !enabled ? task.unavailableReason || "Refresh the assignment catalog before opening this task." : "";
+    const time = externalUrl && task.ownTimeStatus !== "verified" ? "View in DevPulse" : ownTaskTime(task);
     return '<tr><td><button class="sp-task-link" type="button" data-staff-open-task="' + escapeHtml(task.erpTaskId || task.id) +
-      '"' + (enabled ? "" : ' disabled title="' + escapeHtml(reason) + '"') + "><strong>" + escapeHtml(task.title || task.erpTaskId || task.id) +
-      "</strong><small>" + escapeHtml(task.erpTaskId || task.id) + "</small></button>" +
-      (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + "</small>" : "") +
-      "</td><td>" + escapeHtml(task.company || "—") + "</td><td>" + escapeHtml(task.projectName || task.projectId || "Unavailable") +
-      "</td><td>" + escapeHtml(task.application?.name || "Unclassified") + "</td><td>" +
-      escapeHtml(task.source || task.origin || "Unavailable") + "</td><td>" + statusPill(task.status || "Unavailable") +
-      "</td><td>" + escapeHtml(task.priority || "Unavailable") + "</td><td>" + escapeHtml(task.dueDate || "—") +
-      "</td><td>" + ownTaskTime(task) + "</td></tr>";
+      '"' + (enabled ? "" : ' disabled title="' + escapeHtml(reason) + '"') + '><strong>' +
+      escapeHtml(task.title || task.erpTaskId || task.id) + '</strong><small>' + escapeHtml(task.erpTaskId || task.id) +
+      '</small></button>' + (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + '</small>' : "") +
+      '</td><td>' + escapeHtml(task.company || "—") + '</td><td>' + escapeHtml(task.projectName || task.projectId || "Unavailable") +
+      '</td><td>' + escapeHtml(task.application?.name || "Unclassified") + '</td><td>' +
+      escapeHtml(task.source || task.origin || "Unavailable") + '</td><td>' + statusPill(task.status || "Unavailable") +
+      '</td><td>' + escapeHtml(task.priority || "Unavailable") + '</td><td>' + escapeHtml(task.dueDate || "—") +
+      '</td><td>' + time + '</td></tr>';
   }).join("");
   const empty = tasks.length ? "No assigned tasks match these filters." : actionable
-    ? "No tasks are currently assigned to your ERP user." : "A complete assigned task list is not available.";
-  return title + '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Assigned Task List</h2><p>' +
-    tasks.length + " assigned task(s)" + (filtered.length !== tasks.length ? " · " + filtered.length + " match filters" : "") +
-    "</p></div><div>" + create + refresh + "</div></div>" + externalTime + metadata + controls +
+    ? catalog.status === "partial" ? "No accessible assigned tasks could be displayed. Review the sync details." : "No tasks are currently assigned to your ERP user."
+    : "A complete assigned task list is not available.";
+  const assignmentCount = Number.isSafeInteger(catalog.counts?.assignedTasks) && catalog.counts.assignedTasks >= tasks.length
+    ? tasks.length + ' visible of ' + catalog.counts.assignedTasks + ' assigned tasks'
+    : tasks.length + ' assigned task(s)';
+  const body = externalTime + notice + '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Assigned Task List</h2><p>' +
+    assignmentCount + (filtered.length !== tasks.length ? ' · ' + filtered.length + ' match filters' : '') +
+    '</p></div><div>' + create + '</div></div>' + controls +
     (filtered.length ? '<div class="sp-scroll"><table class="sp-table"><thead><tr><th scope="col">Task</th><th scope="col">Company</th>' +
       '<th scope="col">Project</th><th scope="col">Application</th><th scope="col">Source</th><th scope="col">Status</th>' +
       '<th scope="col">Priority</th><th scope="col">Due</th><th scope="col">Own time</th></tr></thead><tbody>' +
-      rows + "</tbody></table></div>" : '<p class="sp-empty">' + empty + "</p>") + "</section>";
+      rows + '</tbody></table></div>' : '<p class="sp-empty">' + empty + '</p>') + metadata + '</section>';
+  return renderSupportStaffPage({ ...heading, body });
 }

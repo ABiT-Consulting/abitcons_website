@@ -13,7 +13,7 @@ import { createWorkItemRegistry, normalizeErpSite, canClientAccessTask, assertCl
   canEmitClientIntakeAlert } from "./support-work-items.js";
 import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./support-enrollments.js";
 import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-applications.js";
-import { createSupportAssignmentCatalog } from "./support-assignment-catalog.js";
+import { createSupportAssignmentCatalog, supportAssignmentRowsActionable } from "./support-assignment-catalog.js";
 import { createInternalTaskWorkflow } from "./support-internal-create.js";
 import { createClientIntakeWorkflow } from "./support-client-intake.js";
 import { parseNativeDateTime, formatNativeDateTime } from "./support-native-time.js";
@@ -1499,7 +1499,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     readTimesheet: async (_scope, id) => readTimeDocumentForReports(id),
   } });
   const internalProjectRows = async (session, catalog) => {
-    if (!session.isSupportAdmin) return catalog.status === "complete" && !catalog.readOnly
+    if (!session.isSupportAdmin) return supportAssignmentRowsActionable(catalog)
       ? catalog.projects.filter(project => project.canCreate).map(project => ({
         id: project.id, name: project.name, company: project.company })) : [];
     const rows = await strictOptionRows("Project",
@@ -1563,7 +1563,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     if (!session.isSupportAdmin) {
       const catalog = await personalCatalog(session);
-      if (catalog.status !== "complete" || catalog.readOnly ||
+      if (!supportAssignmentRowsActionable(catalog) ||
           !catalog.projects.some(row => row.id === payload.projectId && row.canCreate)) {
         throw applicationError("This ERP Project is not currently assigned to your user.", 403);
       }
@@ -2139,6 +2139,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const available = typeof internalTaskTimer?.reportLedger?.readPending === "function";
     return { ...identityPayload(fresh), available, users, categories: APPLICATION_CATEGORIES,
       scopes: current.isSupportAdmin ? ["OWN", "TEAM"] : ["OWN"],
+      ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
       unavailableReason: available ? "" : "AUTHORITATIVE_PENDING_LEDGER_NOT_CONFIGURED" };
   };
   const queryTimeReport = async (request, body) => reportService.query(await timeContext(request), body);
@@ -2875,12 +2876,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const commandCatalog = async scope => {
     const current = await timeIdentity(scope), catalog = await personalCatalog(current);
-    if (catalog.status !== "complete" || catalog.readOnly) throw applicationError("The complete current command catalog is unavailable.", 503);
+    if (!supportAssignmentRowsActionable(catalog)) throw applicationError("The current command catalog could not be verified.", 503);
     const internal = await getInternalTaskOptions(scope.request);
     const timer = timerAvailable() ? await internalTaskTimer.status(scope) : { active: [], history: [] };
     const multi = internalTaskTimer?.multiTime ? await internalTaskTimer.multiTime.status(scope) : { active: [], history: [], manualAvailable: false };
     const assignment = current.isSupportAdmin ? await getAssignmentOptions(scope.request) : { tasks: [], assignees: [] };
-    const taskIds = [...new Set([...catalog.tasks.map(row => row.id), ...assignment.tasks.map(row => row.id)])];
+    const readableTasks = catalog.tasks.filter(row => row.available);
+    const taskIds = [...new Set([...readableTasks.map(row => row.id), ...assignment.tasks.map(row => row.id)])];
     if (taskIds.length > 200) throw applicationError("The voice command catalog is too large; use the manual filtered task controls.", 503);
     const assignmentVersions = {};
     if (current.isSupportAdmin) for (const id of taskIds) assignmentVersions[id] = (await getAssignmentState(scope.request, id)).version;
@@ -2888,13 +2890,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (fresh.isSupportAdmin !== current.isSupportAdmin) throw applicationError("Command permissions changed.", 403);
     return { complete: true, erpSite, erpUser: current.erpUser, taskIds,
       startableTaskIds: catalog.tasks.filter(row => row.canStart).map(row => row.id),
-      manualTaskIds: multi.manualAvailable ? catalog.tasks.map(row => row.id) : [],
+      manualTaskIds: multi.manualAvailable ? readableTasks.map(row => row.id) : [],
       projectIds: internal.creationAvailable ? internal.projects.map(row => row.id) : [],
       applicationIds: internal.creationAvailable ? internal.applications.map(row => row.id) : [],
       timerIds: [...new Set([...timer.active, ...timer.history, ...multi.active, ...multi.history].map(row => row.id))],
       assigneeIds: assignment.assignees.map(row => row.erpUser),
       reportUserIds: current.isSupportAdmin ? (await applicationOwners(scope.request)).map(row => row.erpUser) : [current.erpUser],
-      tasks: catalog.tasks.map(row => ({ id: row.id, title: row.title, projectId: row.projectId, application: row.application })),
+      tasks: readableTasks.map(row => ({ id: row.id, title: row.title, projectId: row.projectId, application: row.application })),
       assignees: assignment.assignees, assignmentVersions };
   };
   const commandManual = async (scope, command, reconcileOnly = false) => {
@@ -2962,6 +2964,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   } }) : null;
   const getCommandOptions = async request => ({ ...identityPayload(await authorizeTime(request)),
     available: Boolean(commandWorkflow), manualFallback: true, languages: ["en-US", "ur-PK"],
+    ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
     unavailableReason: commandWorkflow ? "" : "REVIEWED_EXISTING_SUPPORT_RELAY_NOT_CONFIGURED" });
   const requireCommandWorkflow = () => {
     if (!commandWorkflow) throw applicationError("The reviewed existing Support relay is not configured. Use manual controls.", 503);

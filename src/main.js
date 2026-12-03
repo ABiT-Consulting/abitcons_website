@@ -1,3 +1,4 @@
+import "./support-staff-ui.css";
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
@@ -6,7 +7,7 @@ import { createSupportCommandController, createSupportSpeechCapture, renderSuppo
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
@@ -994,7 +995,7 @@ if (supportPortal) {
     supportViews[0]?.parentElement?.append(view); supportViews.push(view); operationViews[tab] = view;
     const nav = document.createElement("button");
     nav.className = "support-app-nav__item"; nav.type = "button"; nav.dataset.supportTab = tab;
-    nav.textContent = label; nav.hidden = true; internalNav.after(nav);
+    nav.innerHTML = '<span aria-hidden="true">' + icon(tab === "time" ? "clock" : "tasks") + "</span>" + label; nav.hidden = true; internalNav.after(nav);
     supportTabButtons.push(nav); operationNavs[tab] = nav;
   }
   const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
@@ -1058,7 +1059,7 @@ if (supportPortal) {
   supportViews[0]?.parentElement?.append(reportsView); supportViews.push(reportsView);
   const reportsNav = document.createElement("button");
   reportsNav.type = "button"; reportsNav.className = "support-app-nav__item";
-  reportsNav.dataset.supportTab = "reports"; reportsNav.textContent = "Time Reports"; reportsNav.hidden = true;
+  reportsNav.dataset.supportTab = "reports"; reportsNav.innerHTML = '<span aria-hidden="true">' + icon("clock") + "</span>Time Reports"; reportsNav.hidden = true;
   operationNavs.time.after(reportsNav); supportTabButtons.push(reportsNav);
   const reportsController = createSupportReportsController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
@@ -1109,7 +1110,7 @@ if (supportPortal) {
   supportViews[0]?.parentElement?.append(commandView); supportViews.push(commandView);
   const commandNav = document.createElement("button");
   commandNav.type = "button"; commandNav.className = "support-app-nav__item";
-  commandNav.dataset.supportTab = "assistant"; commandNav.textContent = "Assistant"; commandNav.hidden = true;
+  commandNav.dataset.supportTab = "assistant"; commandNav.innerHTML = '<span aria-hidden="true">' + icon("chat") + "</span>Assistant"; commandNav.hidden = true;
   reportsNav.after(commandNav); supportTabButtons.push(commandNav);
   const commandController = createSupportCommandController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
@@ -1164,7 +1165,7 @@ if (supportPortal) {
     const allowed = commandController.setIdentity(freshOperations() ? verifiedSupportUser : null,
       freshOperations() ? verifiedSessionToken : "");
     const key = allowed ? JSON.stringify([verifiedSupportUser.erpSite, verifiedSupportUser.erpUser,
-      verifiedSessionToken, verifiedSupportUser.roles, verifiedSupportUser.capabilities]) : "";
+      verifiedSessionToken, verifiedSupportUser.roles, verifiedSupportUser.capabilities, verifiedSupportUser.externalTimeTracking]) : "";
     if (key !== speechIdentityKey) { commandSpeech.abort(); speechIdentityGeneration++; speechIdentityKey = key; }
     offlineSpeech.setIdentity(allowed ? verifiedSupportUser : null, allowed ? String(speechIdentityGeneration) : "");
     return allowed;
@@ -1194,7 +1195,7 @@ if (supportPortal) {
   supportViews[0]?.parentElement?.append(platformView); supportViews.push(platformView);
   const platformNav = document.createElement("button");
   platformNav.type = "button"; platformNav.className = "support-app-nav__item";
-  platformNav.dataset.supportTab = "install"; platformNav.textContent = "Install App"; platformNav.hidden = true;
+  platformNav.dataset.supportTab = "install"; platformNav.innerHTML = '<span aria-hidden="true">' + icon("plus") + "</span>Install App"; platformNav.hidden = true;
   commandNav.after(platformNav); supportTabButtons.push(platformNav);
   let platformController = null, platformState = null, platformSession = "", platformGeneration = 0, platformBusy = false;
   const clearPlatform = () => {
@@ -1256,7 +1257,7 @@ if (supportPortal) {
   supportViews[0]?.parentElement?.append(messagingView); supportViews.push(messagingView);
   const messagingNav = document.createElement("button");
   messagingNav.type = "button"; messagingNav.className = "support-app-nav__item";
-  messagingNav.dataset.supportTab = "messaging"; messagingNav.textContent = "Messaging"; messagingNav.hidden = true;
+  messagingNav.dataset.supportTab = "messaging"; messagingNav.innerHTML = '<span aria-hidden="true">' + icon("bell") + "</span>Messaging"; messagingNav.hidden = true;
   applicationsNav.after(messagingNav); supportTabButtons.push(messagingNav);
   const hasFreshMessagingAccess = () => Boolean(verifiedSupportAccess.isAdmin && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
@@ -1281,6 +1282,14 @@ if (supportPortal) {
     messagingNav.hidden = !allowed;
     return messagingController.setIdentity(allowed ? verifiedSupportUser : null, allowed ? verifiedSessionToken : "");
   };
+  supportPortal.addEventListener("click", event => {
+    const button = event.target.closest("[data-staff-go]");
+    const tab = button?.dataset.staffGo;
+    if (!button || button.disabled || !freshOperations() || !verifiedSupportAccess.isStaff ||
+        !verifiedSupportAccess.tabs.includes(tab)) return;
+    event.preventDefault();
+    activateSupportTab(tab);
+  });
   const messagingFormValues = form => Object.fromEntries(
     ["whatsappEnabled", "emailEnabled", "workerEnabled"].map(name => [name, form.elements.namedItem(name)?.checked === true]));
   messagingView.addEventListener("click", event => {
@@ -1929,7 +1938,7 @@ if (supportPortal) {
     if (task) {
       const catalog = supportMyTaskCatalog(personalTaskOverview);
       const row = catalog.tasks.find(item => (item.erpTaskId || item.id) === task.dataset.staffOpenTask);
-      if (!task.disabled && catalog.status === "complete" && catalog.freshness === "fresh" && !catalog.readOnly && row && row.available !== false) {
+      if (!task.disabled && supportTaskCatalogActionable(catalog) && row && row.available !== false) {
         openSupportTask(task.dataset.staffOpenTask, personalTasks);
       }
       return;
@@ -2041,6 +2050,7 @@ if (supportPortal) {
       verifiedSupportUser = { ...user, erpUser: overview.erpUser, erpSite: overview.erpSite, customer: overview.customer,
         login: overview.login || user.login,
         accountKind: overview.accountKind, roles: overview.roles, capabilities: overview.capabilities,
+        externalTimeTracking: overview.externalTimeTracking || null,
         isSupportAdmin: access.isAdmin, clientCode: overview.clientCode || user.clientCode,
         company: { ...user.company, name: overview.companyName || user.company?.name,
           code: overview.clientCode || user.company?.code } };
@@ -2093,7 +2103,9 @@ if (supportPortal) {
       renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
       activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName);
       const updated = formatSyncTime(overview.summary?.lastUpdated);
-      setAlert(assignmentNotice || ("Workspace synced" + (updated ? " " + updated : "") + "."), Boolean(assignmentNotice));
+      // Personal assignment notices stay in My Tasks and its dashboard card.
+      // Other Staff views must not inherit a fatal banner from that partial list.
+      setAlert("Workspace synced" + (updated ? " " + updated : "") + ".");
     } catch (error) {
       if (getStoredAuthToken() !== requestedToken) return;
       const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";

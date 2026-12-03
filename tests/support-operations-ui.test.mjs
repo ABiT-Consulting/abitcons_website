@@ -27,7 +27,7 @@ const assignment = () => ({
 const time = (identity = admin) => ({
   ...identityFor(identity), available: true, active: [], history: [],
   activities: [{ name: "Development" }],
-  catalog: { ...identityFor(identity), status: "complete", freshness: "fresh", readOnly: false, tasks: [
+  catalog: { ...identityFor(identity), status: "complete", complete: true, freshness: "fresh", readOnly: false, tasks: [
     { id: TASK, title: "Approved assigned task", canStart: true, application: { id: "APP-1" } },
     { id: "TASK-PENDING", title: "Pending approval task", canStart: false, application: { id: "APP-1" } },
   ] },

@@ -1,4 +1,4 @@
-import { supportWorkspaceAccess, supportExternalTimeUrl } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage, renderSupportStaffError, renderSupportStaffUnavailable } from "./support-staff-ui.js";
 const esc = value => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const fail = message => { throw new Error(message); };
@@ -19,7 +19,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   onVerified = () => {}, randomId = () => globalThis.crypto.randomUUID() }) {
   let identity = null, token = "", generation = 0;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null };
+    taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
   const emit = () => onChange(copy(state));
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
@@ -50,8 +50,18 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!same) {
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
+      state.externalTimeTracking = valid && supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       emit();
+    } else {
+      const external = supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
+      if (supportExternalTimeUrl(state.externalTimeTracking) !== supportExternalTimeUrl(external)) {
+        generation++; state.busy = false; identity = { ...value }; state.externalTimeTracking = external;
+        // Keep same-account receipts visible while fresh availability is checked.
+        if (state.time) state.time = { ...state.time, available: false, externalTimeTracking: external,
+          ...(state.time.multi ? { multi: { ...state.time.multi, available: false } } : {}) };
+        emit();
+      }
     }
     return Boolean(valid);
   };
@@ -194,6 +204,16 @@ export function createSupportOperationsController({ request, onChange = () => {}
         !Array.isArray(result.multi.active) || !Array.isArray(result.multi.history))) {
       fail("The shared time workspace identity could not be verified.");
     }
+    if (result.available !== true && state.time) {
+      // An unavailable response is not proof that a previously retained request disappeared.
+      const retain = (fresh, prior) => [...(fresh || []), ...(prior || [])]
+        .filter((row, index, all) => all.findIndex(other => other.id === row.id) === index);
+      result.active = retain(result.active, state.time.active);
+      result.history = retain(result.history, state.time.history);
+      if (state.time.multi) result.multi = { ...state.time.multi, ...(result.multi || {}), available: false,
+        active: retain(result.multi?.active, state.time.multi.active),
+        history: retain(result.multi?.history, state.time.multi.history) };
+    }
     state.time = result; emit(); return result;
   });
   const startTime = values => operation(false, async stamp => {
@@ -219,6 +239,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   });
   const timerAction = (id, action) => operation(false, async stamp => {
     if (!["pause","resume","stop","reconcile"].includes(action)) fail("Invalid timer action.");
+    if (action !== "reconcile" && state.time?.available !== true) fail("Only retained-request verification is available while time tracking is unavailable.");
     const known = [...(state.time?.active || []), ...(state.time?.history || [])].find(row => row.id === id);
     if (!known) fail("Timer is unavailable.");
     if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
@@ -408,6 +429,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
   const multiAction = (kind, id, action) => operation(false, async stamp => {
     if (!["SHARED","MANUAL"].includes(kind) || !["pause","resume","stop","reconcile"].includes(action) ||
         kind === "MANUAL" && action !== "reconcile") fail("Invalid multi-task time action.");
+    if (action !== "reconcile" && (state.time?.available !== true || state.time?.multi?.available !== true)) {
+      fail("Only retained-request verification is available while time tracking is unavailable.");
+    }
     const rows = [...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])];
     const known = rows.find(row => row.mode === kind && (kind === "MANUAL" ? row.requestId === id : row.id === id));
     if (!known) fail("The time record is not available to this account.");
@@ -455,13 +479,13 @@ const renderAssignmentRecovery = (pending, busy) => {
     (recovery?.canResume === false ? '' : ' <button type="button" class="sp-plain-btn" data-assignment-resume'+busy+'>Resume same command</button>')+'</div>';
 };
 
-export function renderSupportAssignments(state) {
+function renderSupportAssignmentsContent(state) {
   if (!state?.authorized || !state.admin) return "";
   const busy = state.busy ? " disabled" : "";
   const options = state.options;
   const locked = !options?.writesAvailable || !state.assignment || state.assignmentCommand?.state === "PENDING" || Boolean(state.assignment?.pendingRequestId);
-  return '<section class="sp-panel"><div class="sp-panel-head"><h2>Approve and Assign</h2><button type="button" class="sp-plain-btn" data-assignment-refresh'+busy+'>Refresh</button></div>' +
-    (state.error ? '<p role="alert">'+esc(state.error)+'</p>' : '') +
+  return '<section class="sp-panel"><div class="sp-panel-head"><h2>Choose a task</h2><button type="button" class="sp-plain-btn" data-assignment-refresh'+busy+'>Refresh</button></div>' +
+    renderSupportStaffError(state.error) +
     (state.notice ? '<p role="status">'+esc(state.notice)+'</p>' : '') +
     (options && !options.writesAvailable ? '<p role="status">Native assignment is not enabled for this environment.</p>' : '') +
     (options?.reassignmentUnavailableReason ? '<p role="status">'+esc(options.reassignmentUnavailableReason)+'</p>' : '') +
@@ -478,20 +502,14 @@ export function renderSupportAssignments(state) {
     renderAssignmentRecovery(state.assignmentCommand, busy)+'</section>';
 }
 
-export function renderSupportTime(state) {
+function renderSupportTimeContent(state) {
   if (!state?.authorized) return "";
   const time = state.time, busy = state.busy ? " disabled" : "";
-  const externalUrl = time?.available === false ? supportExternalTimeUrl(time.externalTimeTracking) : "";
-  if (externalUrl) return '<section class="sp-panel"><div class="sp-panel-head"><h2>My Time</h2></div>' +
-    (state.error ? '<p role="alert">'+esc(state.error)+'</p>' : '') +
-    '<p>Your existing DevPulse session and timers continue there. Select the same ERP task to record time.</p>' +
-    '<p>In-portal timers are not enabled for this release.</p>' +
-    '<a class="sp-plain-btn" href="'+externalUrl+'" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></section>';
   const tasks = time?.catalog?.tasks || [];
   const duration = value => Math.floor((value || 0)/3600)+'h '+Math.floor((value || 0)%3600/60)+'m '+Math.floor((value || 0)%60)+'s';
   const rows = [...(time?.active || []),...(time?.history || [])].filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
-  return '<section class="sp-panel"><div class="sp-panel-head"><h2>My Time</h2><button class="sp-plain-btn" type="button" data-time-refresh'+busy+'>Refresh server time</button></div>'+
-    (state.error?'<p role="alert">'+esc(state.error)+'</p>':'')+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
+  return '<section class="sp-panel"><div class="sp-panel-head"><h2>Task timer</h2><button class="sp-plain-btn" type="button" data-time-refresh'+busy+'>Refresh server time</button></div>'+
+    renderSupportStaffError(state.error)+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
     (time?.available===false?'<p role="status">Authoritative DevPulse time tracking is not available for this environment.</p>':'')+
     '<form data-time-start><label>Assigned task<select name="taskId" required'+(time?.available ? busy:' disabled')+'><option value="">Choose task</option>'+
     tasks.filter(row=>row.canStart).map(row=>'<option value="'+esc(row.id)+'">'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
@@ -582,4 +600,62 @@ export function renderSupportMultiTime(state) {
           row.allocation.map(item=>'<tr><td>'+esc(item.task)+'</td><td>'+fmt(item.seconds)+'</td></tr>').join("")+'</tbody></table>' : "")+
         buttons(row)+'</article>';
     }).join("")+'</section>';
+}
+
+export function renderSupportAssignments(state) {
+  if (!state?.authorized || !state.admin) return "";
+  return renderSupportStaffPage({ id: "assignments", title: "Approve & Assign", eyebrow: "Administration", iconName: "tasks",
+    description: "Review a ticket and assign the work to an eligible team member.", body: renderSupportAssignmentsContent(state) });
+}
+
+function renderRetainedTimeRecovery(state) {
+  const singles = [...(state.time?.active || []), ...(state.time?.history || [])];
+  const multis = [...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])];
+  const commands = [["Timer Start", state.startCommand], ["Time request", state.multiCommand], ["Manual request", state.manualCommand]]
+    .filter(([, command]) => command);
+  if (!commands.length && !singles.length && !multis.length) return "";
+  const locked = state.busy ? " disabled" : "";
+  const requests = commands.map(([label, command]) => '<p>' + label + ' retained: <strong>' + esc(command.requestId) +
+    '</strong>. Its original selection stays fixed while the outcome is checked.</p>').join("");
+  const rows = [...singles.map(row => ({ row, multi: false })), ...multis.map(row => ({ row, multi: true }))];
+  const records = rows.filter(({ row, multi }, index, all) => all.findIndex(other => other.multi === multi && other.row.id === row.id) === index)
+    .map(({ row, multi }) => {
+      const canReconcile = ["syncing", "needs_review"].includes(row.status) && Boolean(row.id) &&
+        (!multi || ["SHARED", "MANUAL"].includes(row.mode) && (row.mode !== "MANUAL" || row.requestId));
+      const attrs = multi ? 'data-multi-kind="' + esc(row.mode) + '" data-multi-id="' +
+        esc(row.mode === "MANUAL" ? row.requestId : row.id) + '" data-multi-action="reconcile"'
+        : 'data-time-id="' + esc(row.id) + '" data-time-action="reconcile"';
+      return '<article class="sp-panel"><h3>' + esc(row.taskId || row.mode || "Time record") +
+        '</h3><p>Retained reference: ' + esc(row.requestId || row.id) + '</p><p>Last recorded state: ' +
+        esc(row.status) + ' · ' + esc(row.saveState || "Confirmation pending") + '</p>' +
+        (row.timesheet && row.verified === true && row.saveState === "VERIFIED" ? '<p>Verified ERP Timesheet: ' + esc(row.timesheet) + '</p>' : '') +
+        (canReconcile ? '<button type="button" class="sp-plain-btn" ' + attrs + locked + '>Verify retained result</button>' : '') + '</article>';
+    }).join("");
+  return '<section class="sp-panel" data-time-retained-recovery><div class="sp-panel-head"><h2>Retained time requests</h2>' +
+    '<button type="button" class="sp-plain-btn" data-time-refresh' + locked + '>Check retained requests</button></div>' +
+    '<p>These references are preserved from this account. Check their outcome before creating replacement time entries. New timers and resubmissions are unavailable here.</p>' +
+    requests + records + '</section>';
+}
+
+export function renderSupportTime(state) {
+  if (!state?.authorized) return "";
+  const external = state.time?.externalTimeTracking || state.externalTimeTracking;
+  const externalUrl = supportExternalTimeUrl(external);
+  const heading = { id: "time", title: "My Time", eyebrow: "My work", iconName: "clock",
+    description: "Keep work time connected to the right task and application." };
+  const retained = renderRetainedTimeRecovery(state);
+  if (externalUrl) return renderSupportStaffPage({ ...heading,
+    body: renderSupportStaffError(state.error, "Time tracking status couldn't be refreshed.") +
+      renderSupportStaffUnavailable({ title: "Continue your time tracking in DevPulse",
+        description: "Your existing DevPulse session and timers continue there. Select the same ERP task to record time. In-portal timers are not enabled for this release.",
+        externalTimeTracking: external, actionLabel: "Open DevPulse time tracking",
+        notes: ["Keep your active timers running in DevPulse.", "Record work against the same ERP task.", "Create internal tasks here, then continue time tracking there."] }) + retained });
+  if (state.time?.available !== true) return renderSupportStaffPage({ ...heading,
+    actions: '<button type="button" class="sp-plain-btn" data-time-refresh' + (state.busy ? ' disabled' : '') + '>Refresh time tools</button>',
+    body: renderSupportStaffError(state.error, "Time tracking couldn't be refreshed.") +
+      (state.busy && !state.time ? '<section class="sp-panel"><p class="sp-empty" role="status">Loading time tools…</p></section>'
+        : renderSupportStaffUnavailable({ title: "Time tracking isn't available here yet",
+          description: "Continue managing your assigned tasks in Support. Your administrator can confirm the time-tracking tools available to you.",
+          notes: ["Existing work records are preserved.", "New in-portal timers are not started while time tracking is unavailable."] })) + retained });
+  return renderSupportStaffPage({ ...heading, body: renderSupportTimeContent(state) });
 }

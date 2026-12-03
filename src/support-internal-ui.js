@@ -332,7 +332,7 @@ const selectOptions = (rows, selected, valueKey, labelKey, placeholder) =>
     escape(item[labelKey] || item[valueKey]) + "</option>").join("");
 const stageLabel = value => text(value).toLowerCase().replace(/_/g, " ");
 
-export function renderSupportInternalTask(state) {
+function renderSupportInternalTaskBody(state) {
   if (!state?.authorized) return "";
   const options = state.options;
   const externalUrl = supportWorkspaceAccess(state.identity).canRecordTime
@@ -404,4 +404,9 @@ export function renderSupportInternalTask(state) {
     (externalUrl ? '<p><a class="sp-plain-btn" href="' + externalUrl +
       '" target="_blank" rel="noopener noreferrer">Open DevPulse time tracking</a></p>' : "") +
     result + form;
+}
+
+export function renderSupportInternalTask(state) {
+  if (!state?.authorized) return "";
+  return '<div class="support-staff-screen" data-support-staff-screen="internal-task">' + renderSupportInternalTaskBody(state) + '</div>';
 }

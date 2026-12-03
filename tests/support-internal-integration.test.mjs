@@ -358,6 +358,92 @@ test("internal options expose exact Staff project/application scope and eligible
   });
 });
 
+test("fresh partial assignments preserve own-project creation and recheck exact authorization before writes", async () => {
+  await withFixture(async f => {
+    f.todos.push({ name: "TODO-STAFF-UNAVAILABLE", reference_type: "Task",
+      reference_name: "TASK-UNAVAILABLE", allocated_to: STAFF, status: "Open" },
+    { name: "TODO-STAFF-UNAVAILABLE-PROJECT", reference_type: "Project",
+      reference_name: "PROJECT-UNAVAILABLE", allocated_to: STAFF, status: "Open" });
+    const staff = await f.login(STAFF);
+    const options = await f.route("/api/support/internal-task-options", staff.request);
+    assert.equal(options.status, 200, options.text);
+    assert.equal(options.value.catalog.status, "partial");
+    assert.equal(options.value.catalog.complete, false);
+    assert.equal(options.value.catalog.readOnly, false);
+    assert.deepEqual(options.value.catalog.errors, []);
+    assert.deepEqual(options.value.projects.map(row => row.id), [PROJECT]);
+    assert.equal(options.value.creationAvailable, true);
+    assert.equal(options.value.catalog.tasks.find(row => row.id === OWN_TASK).available, true);
+
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, f.payload({
+      requestId: "partial-foreign-project-001", projectId: OTHER_PROJECT, applicationId: f.otherApp.id,
+    })), [403]);
+    const created = await create(f, staff.request, f.payload({ requestId: "partial-own-project-0001" }));
+    assert.equal(created.status, 201, created.text);
+    assert.equal(outcome(created).creation.status, "CREATED");
+    assert.equal(outcome(created).assignment.status, "CONFIRMED");
+    assert.equal(f.taskWrites().length, 1);
+
+    // A former valid row does not survive a fresh native assignment revocation.
+    for (const row of f.todos) {
+      if (row.allocated_to === STAFF &&
+          (row.reference_name === PROJECT || f.tasks.some(task =>
+            task.name === row.reference_name && task.project === PROJECT))) row.status = "Closed";
+    }
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, f.payload({
+      requestId: "partial-revoked-project-001",
+    })), [403]);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.timerEvents.length, 0);
+  });
+});
+
+test("full assignment-source denial cannot become a usable partial catalog", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF);
+    f.todos.push({ name: "TODO-STAFF-UNAVAILABLE", reference_type: "Task",
+      reference_name: "TASK-UNAVAILABLE", allocated_to: STAFF, status: "Open" });
+    f.controls.onGet = url => {
+      if (url.pathname === "/api/resource/ToDo")
+        throw Object.assign(new Error("Synthetic assignment read forbidden"), { status: 403 });
+    };
+    assert.equal((await f.route("/api/support/internal-task-options", staff.request)).status, 403);
+    await deniedBeforeNativeWrite(f, () => create(f, staff.request, f.payload({
+      requestId: "partial-entire-read-denied-001",
+    })), [403]);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+  });
+});
+
+test("unavailable report and command options disclose only the authorized existing DevPulse handoff", async () => {
+  const external = Object.freeze({ mode: "EXTERNAL_DEVPULSE_EXISTING",
+    origin: "https://devpulse.abit.ai", url: "https://devpulse.abit.ai/timelog",
+    available: false, ownedTimeWriters: 0, migrationAccepted: false });
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), client = await f.login(CLIENT);
+    for (const path of ["/api/support/time-reports", "/api/support/commands"]) {
+      const options = await f.route(path, staff.request);
+      assert.equal(options.status, 200, options.text);
+      assert.equal(options.value.available, false);
+      assert.deepEqual(options.value.externalTimeTracking, external);
+      const denied = await f.route(path, client.request);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.value.externalTimeTracking, undefined);
+    }
+    const report = await f.route("/api/support/time-reports/query", staff.request, {
+      method: "POST", body: { scope: "OWN", from: "2026-12-01", to: "2026-12-01" },
+    });
+    assert.equal(report.status, 503, report.text);
+    assert.equal(report.value.complete, false);
+    assert.equal(report.value.totals, undefined, "Unavailable reports cannot manufacture zero totals");
+    assert.equal(f.timerEvents.length, 0);
+    assert.equal(f.taskWrites().length, 0);
+    assert.equal(f.assignmentWrites().length, 0);
+  }, { timer: async () => { throw new Error("An external handoff must never start a native timer"); },
+    timerFlags: { available: false, supportsIdempotency: false, externalTimeTracking: () => external } });
+});
+
 test("internal native writes remain disabled by default with an explicit unavailable result", async () => {
   await withFixture(async f => {
     const { request } = await f.login(STAFF);

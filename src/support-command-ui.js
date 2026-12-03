@@ -1,8 +1,8 @@
-import { supportWorkspaceAccess } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage, renderSupportStaffError, renderSupportStaffUnavailable } from "./support-staff-ui.js";
 const esc = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const blank = () => ({ authorized: false, busy: false, options: null, text: "", channel: "text",
-  recording: false, language: "en-US", pending: null, receipt: null, error: "", notice: "" });
+  recording: false, language: "en-US", pending: null, receipt: null, error: "", notice: "", externalTimeTracking: null });
 export function createSupportCommandController({ request, randomId = () => crypto.randomUUID(),
   onChange = () => {}, onAccessLost = () => {}, onResult = () => {} } = {}) {
   let identity = null, session = "", generation = 0, state = blank();
@@ -12,10 +12,13 @@ export function createSupportCommandController({ request, randomId = () => crypt
   const setIdentity = (value, token) => {
     const access = supportWorkspaceAccess(value);
     if (!access.canRecordTime || !value?.erpUser || !value.erpSite || !token) { clear(); return false; }
+    const external = supportExternalTimeUrl(value.externalTimeTracking) ? structuredClone(value.externalTimeTracking) : null;
     if (identity?.erpUser !== value.erpUser || identity?.erpSite !== value.erpSite ||
         identity?.admin !== access.isAdmin || session !== token) {
       clear(); identity = { erpUser: value.erpUser, erpSite: value.erpSite, admin: access.isAdmin }; session = token;
-      state.authorized = true; emit();
+      state.authorized = true; state.externalTimeTracking = external; emit();
+    } else if (supportExternalTimeUrl(state.externalTimeTracking) !== supportExternalTimeUrl(external)) {
+      generation++; state.busy = false; state.externalTimeTracking = external; state.options = null; state.recording = false; emit();
     }
     return true;
   };
@@ -59,7 +62,9 @@ export function createSupportCommandController({ request, randomId = () => crypt
     if (value.erpSite !== identity.erpSite || value.erpUser !== identity.erpUser || value.manualFallback !== true) {
       throw new Error("Assistant permissions could not be verified.");
     }
-    state.options = value; emit(); return value;
+    state.options = value;
+    if (Object.hasOwn(value, "externalTimeTracking")) state.externalTimeTracking = supportExternalTimeUrl(value.externalTimeTracking) ? structuredClone(value.externalTimeTracking) : null;
+    emit(); return value;
   });
   const setText = (text, channel = "text") => {
     if (!identity || state.busy || state.pending) return false;
@@ -169,25 +174,40 @@ const renderResult = result => details([["Status", result.status || result.state
 export function renderSupportCommands(state) {
   if (!state?.authorized) return "";
   const busy = state.busy ? " disabled" : "", locked = state.pending ? " readonly" : "";
-  const available = state.options?.available === true;
-  const receipt = state.receipt;
-  return '<div class="support-card"><h3>Support Assistant</h3><p>Use English, Urdu or Roman Urdu. Review the exact action before making a change.</p>' +
-    '<button type="button" data-command-refresh' + busy + '>Refresh availability</button>' +
-    (state.error ? '<p role="alert">' + esc(state.error) + '</p>' : "") +
-    (!available && state.options ? '<p role="status">Assistant configuration is pending. Assigned Tasks, My Time and Time Reports remain available through their manual controls.</p>' : "") +
-    '<form data-support-command-form><label>Your request<textarea name="text" maxlength="6000" required' + busy + locked + '>' +
-    esc(state.text) + '</textarea></label><label>Speech language<select name="language"' + busy + '><option value="en-US">English</option>' +
-    '<option value="ur-PK"' + (state.language === 'ur-PK' ? ' selected' : '') + '>Urdu</option></select></label><button type="button" data-command-mic aria-pressed="' + Boolean(state.recording) + '"' +
-    (!available || state.pending ? " disabled" : busy) + '>' + (state.recording ? "Stop recording" : "Record voice") + '</button>' +
-    '<button type="submit"' + (!available || state.pending ? " disabled" : busy) + '>Interpret request</button></form>' +
-    (state.recording ? '<p role="status">Recording. Tap Stop recording when finished.</p>' : "") +
-    (state.pending ? '<p>Request: ' + esc(state.pending.requestId) + '</p><button type="button" data-command-status' + busy + '>Check receipt</button>' : "") +
-    (receipt ? '<section><h4>' + esc(receipt.state) + '</h4>' +
+  const available = state.options?.available === true, receipt = state.receipt;
+  const external = state.options?.externalTimeTracking || state.externalTimeTracking;
+  const refresh = '<button type="button" class="sp-plain-btn" data-command-refresh' + busy + '>Refresh availability</button>';
+  const error = renderSupportStaffError(state.error, "Your request couldn't be verified.");
+  const composer = available ? '<section class="sp-panel"><div><h2>What would you like to do?</h2>' +
+    '<p>Write or record a request in English, Urdu or Roman Urdu. Review the proposed action before it runs.</p></div>' +
+    '<form data-support-command-form><label class="support-staff-full-width">Your request<textarea name="text" maxlength="6000" rows="5" required' + busy + locked +
+    ' placeholder="For example: show my time for this week">' + esc(state.text) + '</textarea></label>' +
+    '<label>Speech language<select name="language"' + busy + '><option value="en-US">English</option>' +
+    '<option value="ur-PK"' + (state.language === "ur-PK" ? " selected" : "") + '>Urdu</option></select></label>' +
+    '<div class="support-staff-actions"><button class="sp-plain-btn" type="button" data-command-mic aria-pressed="' + Boolean(state.recording) + '"' +
+    (state.pending ? " disabled" : busy) + '>' + (state.recording ? "Stop recording" : "Record voice") + '</button>' +
+    '<button class="sp-plain-btn support-staff-primary" type="submit"' + (state.pending ? " disabled" : busy) +
+    '>Interpret request</button></div></form>' +
+    (state.recording ? '<div class="support-staff-notice" role="status">Recording. Tap Stop recording when finished.</div>' : '') + '</section>'
+    : renderSupportStaffUnavailable({
+      title: "Use your task and time tools directly",
+      description: "The Support Assistant is not enabled in this workspace yet. Use My Tasks for task work and DevPulse for your existing time tracking.",
+      externalTimeTracking: external, actionLabel: "Open DevPulse",
+      notes: ["Assigned Tasks, My Time and Time Reports use your current permissions.", "No command runs without your review.", "Your existing tasks and time entries are preserved."],
+    });
+  const recovery = state.pending || receipt ? '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Request status</h2>' +
+    '<p>Keep this request until its outcome is confirmed.</p></div>' +
+    (state.pending ? '<button type="button" class="sp-plain-btn" data-command-status' + busy + '>Check receipt</button>' : '') + '</div>' +
+    (state.pending ? '<p class="support-staff-details">Request: ' + esc(state.pending.requestId) + '</p>' : '') +
+    (receipt ? '<div><h3>' + esc(receipt.state) + '</h3>' +
       (receipt.plan?.action === "CLARIFY" ? '<p>' + esc(receipt.plan.question) + '</p>' :
         receipt.plan ? renderPlan(receipt.plan) : '<p>The planner has not returned a verified decision.</p>') +
-      (receipt.state === "PLANNED" ? '<button type="button" data-command-execute' + busy + '>' +
-        (receipt.confirmationRequired ? "Confirm and run this action" : "Show report") + '</button>' : "") +
-      (receipt.state === "COMPLETED" ? '<p>Verified result</p>' + renderResult(receipt.result) : "") + '</section>' : "") +
-    '<button type="button" data-command-new' + (state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(receipt?.state) ? " disabled" : "") +
-    '>New request</button><p>Manual controls use the same permissions and ERP verification.</p></div>';
+      (receipt.state === "PLANNED" && available ? '<div class="support-staff-actions"><button type="button" class="sp-plain-btn support-staff-primary" data-command-execute' + busy + '>' +
+        (receipt.confirmationRequired ? "Confirm and run this action" : "Show report") + '</button></div>' : '') +
+      (receipt.state === "COMPLETED" ? '<p>Verified result</p>' + renderResult(receipt.result) : '') + '</div>' : '') +
+    '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-command-new' +
+    (state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(receipt?.state) ? " disabled" : "") +
+    '>New request</button></div></section>' : '';
+  return renderSupportStaffPage({ id: "assistant", title: "Support Assistant", eyebrow: "Work tools", iconName: "chat",
+    description: "Review and confirm the actions you ask Support to take.", actions: refresh, body: error + composer + recovery });
 }
