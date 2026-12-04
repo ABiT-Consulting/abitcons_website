@@ -96,16 +96,15 @@ screens. Those claims require the relevant integration and W01/W15 evidence.
 ## 4 December 2026 — Assignee checkbox candidate
 
 The requested ERP User checkbox is implemented in this source candidate behind
-an explicit reviewed rollout policy. **No live ERP Custom Field, permission,
-User flag or production configuration was changed by this work.** A normal
-ERP Desk read currently reaches the sign-in page, so the installed User schema,
-field name collision check and effective administrative permissions remain
-unverified. The proposed canonical name is not a claim that this field exists
-in production.
+an explicit reviewed rollout policy. **The native Custom Field was installed on
+4 December 2026 at 23:11:12 Asia/Dubai following the owner's explicit live-ERP
+request. Checkbox-based Support authorization remains inactive.** The existing
+authorized fixed-site ERP API verified the effective User schema and permission
+rows; an authenticated ERP Desk visual check has not been performed.
 
-### Requested ERP field descriptor
+### Installed ERP field — functional activation pending
 
-| Property | Proposed value |
+| Property | Verified live value |
 | --- | --- |
 | DocType | User |
 | Field name | `custom_support_assignee` |
@@ -114,16 +113,17 @@ in production.
 | Insert after | `custom_support_admin` |
 | Default | `0` |
 | Required | No |
-| Help text | Grants access to this user's assigned tasks and DevPulse. Support Admins already have this access. |
-| Write permission level | **Unresolved until the effective live User permissions are inspected. Do not assume level0 or level1.** |
+| Help text | Support Assignee mode is pending activation. This checkbox does not change Support access yet. Support Admins already have Assignee access. |
+| Write permission level | **1**, using the existing effective System Manager read/write permission; no permission rows were changed. |
 
-This descriptor is a review plan, not an importable or approved live migration.
-The field must be writable only through the intended administrative User
-management authority. A self-service User owner must not be able to enable
-their own Staff access through the form or API. The existing Support bridge
-must also be able to read the canonical field, including its false value, on
-every freshly verified User document. Placement below Support Admin alone
-does not establish these permissions.
+Native Custom Field `User-custom_support_assignee` and effective User metadata
+both confirm this descriptor. It appears immediately after Support Admin and
+before Support Customer. Existing Custom DocPerm already grants only System
+Manager level-1 read/write access; effective permissions, Custom DocPerms and
+Property Setters were unchanged. A real non-Admin self-service/API denial test
+remains unperformed. The existing Support bridge must separately prove it can
+read the canonical field, including its false value, before active policy is
+accepted. Schema installation does not supply that production bridge proof.
 
 ### Reviewed activation policy
 
@@ -257,6 +257,66 @@ Bundled workspace 19/19, login 10/10, assignment 5/5 and installed Azure preview
 
 The candidate artifact does not support the bounded HTTP range retrieval used for independent manifest inspection. Its complete payload/manifest bytes were not downloaded; that limitation is retained, with no full-archive fallback or production deployment.
 
-These results validate the source candidate. Native User-field installation, effective live field permissions, approved existing-Staff backfill, ordinary live Assignee acceptance, an enforcing recovery target and production policy activation remain unexecuted. Any subsequent documentation-only commit is evidence bookkeeping, not a different tested application source.
+These results validate the source candidate. The subsequent native field installation and effective permission metadata verification are recorded below. Approved existing-Staff preservation/backfill, ordinary live Assignee acceptance, an enforcing recovery target and production policy activation remain incomplete. Any subsequent documentation-only commit is evidence bookkeeping, not a different tested application source.
 
 All 16 source migration tests passed, including the additive enrollment/policy preservation case. The consolidated exact-build review is `azure-hotfix-10958-selected-review-20261204T170427Z.json`, SHA-256 `7541c2ffb2a1fe6406b753e2410c1b051a2356dc42f51dccb116ff1d2464e0e1`; the migration result receipt is `azure-hotfix-10958-migration-test-review-20261204T170354Z.json`, SHA-256 `b44ef705a6469611f7324234f234ec25798e29dd898618ae60f5da3434cec809`. Both remain in the existing `support-portal-dev/logs` directory. These migration results do not represent a native ERP schema change.
+
+
+## Native field installed — 4 December 2026, 23:11 Asia/Dubai
+
+The authorized fixed-site ERP principal `mimran@abitcons.com` was verified as an
+enabled System User with System Manager before the mutation. The installer
+rechecked field absence, exact effective metadata, existing level-1 permissions,
+Property Setters and the five existing Admin records. It wrote a durable attempt
+marker, then made exactly one `POST /api/resource/Custom%20Field`. HTTP 200 and
+independent exact Custom Field/effective User metadata reads verified creation.
+No automatic mutation retry was used.
+
+Verified schema: `custom_support_assignee`, Check, label Assignee, default `0`,
+permission level `1`, visible and editable under the existing System Manager
+permission. Effective index 12 follows `custom_support_admin` and precedes
+`custom_support_customer`. Temporary help explicitly says activation is pending
+because installed Support build 10933 does not consume this field.
+
+All pre-existing field definitions, effective permissions, Custom DocPerms and
+Property Setters matched their before hashes. The five Admin users retain their
+previous flags and modified timestamps; the new field reads zero for each.
+There were 12 native GETs and one schema POST, zero User/role/permission writes,
+zero messages and no production Support release or policy activation.
+
+Evidence in the existing operational log directory:
+
+- `support-assignee-user-schema-preflight-20261204T190518Z.json`, SHA256
+  `115d2b74a5991f18b7f0b6e7748cd9fc03103c39f3f9c46dc773b8f77ec91661`.
+- `support-assignee-field-install-20261204-attempt.json`, SHA256
+  `34e4b77c6432b0f1bc3db8938c3524a71ed6cc00b7427d115db7ba715b333d5f`.
+- `support-assignee-field-install-20261204-result.json`, SHA256
+  `2db4034e1492d369234585346ecaceef2459f326e4f03395a3b7eaf907ba8f0c`.
+
+A normal authenticated Support Applications read at 23:09:06 Dubai returned the
+same five current eligible Staff owners, all existing Support Admins, from
+`/api/support/applications`; no ordinary non-Admin Staff was in that current
+eligible response. This is an effective eligible-directory observation, not an
+inventory of every persisted enrollment/denial. Evidence:
+`support-assignee-staff-inventory-live-read-2026-12-04T19-09-09-798Z.json`.
+The native field installation did not invent a backfill allowlist or alter a
+User merely to manufacture a non-Admin test session.
+
+Installed 10933 continues to use legacy enrollment. Source 3059a04e (Azure 10968,
+1,350/1,350 passing) includes the checkbox-capable application, but authoritative
+activation also needs its reviewed enrollment manifest and enforcing recovery
+path. The current source controller does not admit an `enrollmentsFile`
+reference addition/replacement; its WhatsApp/Assistant amendments cannot be
+repurposed. Stage 1 can deploy capable code in unchanged legacy mode through
+the existing release process. Stage 2 needs a separately reviewed Assignee
+configuration amendment plus actual schema/preservation evidence and a capable
+recovery target. The current MCP cannot seal root-owned production inputs, and
+Azure 196 only executes already-sealed inputs.
+
+The owner has been asked which exact User should be used for Assignee-only
+screen testing. No Admin has been demoted and no new identity has been created.
+A currently enrolled legacy Staff user may use the existing ordinary-Assignee
+flow only with its genuine existing Staff entitlement, Support Portal Enabled
+and Admin off; that would test existing screens, not prove the new checkbox
+controls access. Never temporarily grant Admin or inject browser roles to make
+that path available.
