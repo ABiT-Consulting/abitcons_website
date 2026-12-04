@@ -36,11 +36,12 @@ function multiResult(kind, payload, patch = {}) {
     timesheet: kind === "SHARED" ? null : "TS-MANUAL-1", allocation: null, ...patch,
   };
 }
-async function fixture({ handle, identity = staff, manualAvailable = true } = {}) {
+async function fixture({ handle, identity = staff, manualAvailable = true, controllerOptions = {} } = {}) {
   const calls = [], verified = [], data = baseTime();
   data.multi.manualAvailable = manualAvailable;
   let sequence = 0;
   const controller = createSupportOperationsController({
+    ...controllerOptions,
     randomId: () => "multi-ui-request-" + (++sequence),
     onVerified: result => verified.push(result),
     request: async (path, args = {}) => {
@@ -195,8 +196,108 @@ test("W11 manual boundaries reject missing description, invalid duration and fut
   ]) {
     const f = await fixture(), before = f.calls.length;
     assert.equal(await f.controller.saveManual(manualValues(patch)), null);
-    assert.equal(f.calls.length, before);
+    const dateOnly = ["2026-12-03T10:00", "2026-10-01T10:00"].includes(patch.endedAt);
+    assert.equal(f.calls.length, before + (dateOnly ? 1 : 0));
+    assert.equal(f.calls.slice(before).some(call => call.method === "POST"), false);
+    assert.equal(f.controller.getState().manualCommand, null);
   }
+});
+
+test("manual time refreshes an idle snapshot before accepting newly finished work", async () => {
+  const f = await fixture();
+  f.data.serverNow = f.data.multi.serverNow = "2026-12-02T08:10:00.000Z";
+  const before = f.calls.length;
+  const result = await f.controller.saveManual(manualValues({ minutes: 5, endedAt: "2026-12-02T12:05" }));
+  assert.equal(result.status, "completed", f.controller.getState().error);
+  assert.deepEqual(f.calls.slice(before).map(call => [call.path, call.method || "GET"]), [
+    ["/api/support/time", "GET"], ["/api/support/time/manual", "POST"],
+  ]);
+  assert.equal(f.calls.at(-1).payload.endedAt, "2026-12-02T08:05:00.000Z");
+  assert.equal(f.calls.at(-1).payload.requestId, "multi-ui-request-1");
+  assert.equal(f.controller.getState().manualDraft, null);
+});
+
+test("manual clock-read failure retains entered selections, weights and escaped draft without a new command", async () => {
+  let reads = 0;
+  const f = await fixture({ handle: path => {
+    if (path === "/api/support/time" && ++reads === 2)
+      throw Object.assign(new Error("Clock read interrupted"), { status: 503 });
+  } });
+  const input = manualValues({ tasks: [{ taskId: "TASK-2", weight: 3 }, { taskId: "TASK-1", weight: 1 }],
+    description: 'Retained <draft> & actual work' });
+  assert.equal(await f.controller.saveManual(input), null);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.deepEqual(f.controller.getState().manualDraft, input);
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
+  const html = renderSupportMultiTime(f.controller.getState()).match(/<form data-time-manual-save>(.*?)<\/form>/s)[1];
+  assert.match(html, /value="TASK-2" selected/);
+  assert.match(html, /name="weight:TASK-2"[^>]*value="3"/);
+  assert.match(html, /name="minutes" value="60"/);
+  assert.match(html, /name="endedAt" value="2026-12-02T10:00"/);
+  assert.match(html, /value="Retained &lt;draft&gt; &amp; actual work"/);
+  const retried = await f.controller.saveManual(input);
+  assert.equal(retried.status, "completed");
+  assert.equal(f.calls.at(-1).payload.requestId, "multi-ui-request-1");
+  assert.equal(f.controller.getState().manualDraft, null);
+});
+
+test("manual future and expired intervals use the fresh clock and preserve their editable draft", async () => {
+  for (const endedAt of ["2026-12-02T12:20", "2026-11-01T12:09"]) {
+    const f = await fixture();
+    f.data.serverNow = f.data.multi.serverNow = "2026-12-02T08:10:00.000Z";
+    const input = manualValues({ endedAt, minutes: 1 });
+    assert.equal(await f.controller.saveManual(input), null);
+    assert.match(f.controller.getState().error, /prior 31 days/);
+    assert.deepEqual(f.controller.getState().manualDraft, input);
+    assert.equal(f.controller.getState().manualCommand, null);
+    assert.equal(f.calls.some(call => call.method === "POST"), false);
+  }
+});
+
+test("manual preflight rejects missing clocks, changed scope and withdrawn availability before POST", async () => {
+  for (const change of [
+    data => { data.serverNow = ""; data.multi.serverNow = ""; },
+    data => { data.erpUser = "other@example.test"; },
+    data => { data.multi.manualAvailable = false; },
+    data => { data.catalog.tasks[0].available = false; },
+  ]) {
+    const f = await fixture(); change(f.data);
+    assert.equal(await f.controller.saveManual(manualValues()), null);
+    assert.ok(f.controller.getState().error);
+    assert.equal(f.controller.getState().manualCommand, null);
+    assert.equal(f.calls.some(call => call.method === "POST"), false);
+  }
+});
+
+test("manual clock timeout cannot dispatch a request or apply a late read", async () => {
+  const pending = deferred(); let reads = 0, expire;
+  const f = await fixture({ controllerOptions: {
+    scheduleReadTimeout: callback => { expire = callback; return 1; }, cancelReadTimeout: () => {},
+  }, handle: path => path === "/api/support/time" && ++reads === 2 ? pending.promise : undefined });
+  const input = manualValues(), work = f.controller.saveManual(input);
+  expire();
+  assert.equal(await work, null);
+  assert.match(f.controller.getState().error, /Current server time could not be verified/);
+  assert.deepEqual(f.controller.getState().manualDraft, input);
+  assert.equal(f.controller.getState().manualCommand, null);
+  const frozen = f.controller.getState();
+  pending.resolve({ ...structuredClone(f.data), serverNow: "2026-12-02T09:00:00.000Z" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.controller.getState(), frozen);
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
+});
+
+test("account changes during manual preflight discard that account's draft and cannot send its time", async () => {
+  const pending = deferred(); let reads = 0;
+  const f = await fixture({ handle: path => path === "/api/support/time" && ++reads === 2 ? pending.promise : undefined });
+  const work = f.controller.saveManual(manualValues());
+  f.controller.setIdentity({ ...staff, erpUser: "other@example.test" }, "different-session");
+  pending.resolve(structuredClone(f.data));
+  assert.equal(await work, null);
+  assert.equal(f.controller.getState().manualDraft, null);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
 });
 
 test("W11 durable blocked manual request is shown as unverified without blocking independent development", async () => {
@@ -226,11 +327,16 @@ test("W11 uncertain manual retry retains the original request and exact payload"
   } });
   await f.controller.saveManual(manualValues());
   assert.ok(f.controller.getState().manualCommand);
+  const originalDraft = f.controller.getState().manualDraft;
   const before = f.calls.length;
+  const clockReads = f.calls.filter(call => call.path === "/api/support/time").length;
   await f.controller.saveManual(manualValues({ minutes: 30 }));
   assert.equal(f.calls.length, before);
+  assert.deepEqual(f.controller.getState().manualDraft, originalDraft);
   assert.match(f.controller.getState().error, /Reconcile the existing time request/);
   assert.equal((await f.controller.retryMulti("MANUAL")).verified, true);
+  assert.equal(f.calls.filter(call => call.path === "/api/support/time").length, clockReads);
+  assert.equal(f.controller.getState().manualDraft, null);
   const posts = f.calls.filter(row => row.path.endsWith("/manual"));
   assert.deepEqual(posts[0].payload, posts[1].payload);
   assert.equal(f.verified.length, 1);

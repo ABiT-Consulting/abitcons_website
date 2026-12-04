@@ -34,7 +34,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   cancelReadTimeout = handle => clearTimeout(handle) }) {
   let identity = null, token = "", generation = 0, operationRevision = 0, timeRefresh = null;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
+    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
   const emit = (meta = {}) => onChange(copy(state), meta);
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
@@ -67,7 +67,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       timeRefresh?.controller.abort(); timeRefresh = null; operationRevision++;
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
       state.externalTimeTracking = valid && supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       emit();
     } else {
@@ -307,6 +307,24 @@ export function createSupportOperationsController({ request, onChange = () => {}
   };
 
   const loadTime = () => timeRefresh?.promise || operation(false, readTime);
+  // A manual entry may be submitted long after the idle form first loaded.
+  // Verify the clock/catalog again before creating any request identity. This
+  // read never replays a pending command and a late result cannot admit a POST.
+  const readManualTime = async stamp => {
+    const controller = new AbortController();
+    let timeout;
+    const deadline = new Promise((resolve, reject) => {
+      timeout = scheduleReadTimeout(() => {
+        const error = Object.assign(new Error("Current server time could not be verified. Your manual entry is retained; retry."),
+          { code: "SUPPORT_MANUAL_TIME_READ_TIMEOUT" });
+        reject(error); controller.abort(error);
+      }, 15000);
+    });
+    try {
+      return await Promise.race([readTime(stamp, { background: true, signal: controller.signal,
+        isCurrent: () => current(stamp) && !controller.signal.aborted }), deadline]);
+    } finally { cancelReadTimeout(timeout); }
+  };
   const selectTimeTask = requestedId => {
     if (timeRefresh) {
       const stamp = generation;
@@ -440,7 +458,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
         !Array.isArray(time.catalog?.tasks)) fail("Refresh the timer and assigned-task list before recording time.");
     return time.catalog.tasks;
   };
-  const multiPayload = (kind, values) => {
+  const multiPayload = (kind, values, { checkManualInterval = true } = {}) => {
     const catalog = multiCatalog();
     const description = String(values.description || "").trim(), activity = String(values.activity || "");
     if (!state.time.activities.some(item => item.name === activity)) fail("Choose a configured activity.");
@@ -483,9 +501,11 @@ export function createSupportOperationsController({ request, onChange = () => {}
         fail("Enter a valid work end time in Dubai time.");
       }
       const toMs = Math.floor(Date.parse(endedAt) / 1000) * 1000;
-      const serverNow = Date.parse(state.time.serverNow || state.time.multi.serverNow || "");
-      if (Number.isFinite(serverNow) && (toMs > serverNow || toMs - minutes * 60000 < serverNow - 31 * 86400000)) {
-        fail("The whole manual interval must fall within the prior 31 days.");
+      if (checkManualInterval) {
+        const serverNow = Date.parse(state.time.serverNow || state.time.multi.serverNow || "");
+        if (!Number.isFinite(serverNow)) fail("Current server time could not be verified. Your manual entry is retained; retry.");
+        if (toMs > serverNow || toMs - minutes * 60000 < serverNow - 31 * 86400000)
+          fail("The whole manual interval must fall within the prior 31 days.");
       }
       Object.assign(payload, { minutes, endedAt: new Date(toMs).toISOString() });
     }
@@ -530,8 +550,14 @@ export function createSupportOperationsController({ request, onChange = () => {}
     emit(); return result;
   };
   const submitMulti = (kind, values) => operation(false, async stamp => {
-    const input = multiPayload(kind, values);
+    const submitted = copy(values);
+    let input = multiPayload(kind, submitted, { checkManualInterval: kind !== "MANUAL" });
     const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
+    if (kind === "MANUAL" && !state.manualCommand) {
+      await readManualTime(stamp);
+      if (!current(stamp)) return;
+      input = multiPayload(kind, submitted);
+    }
     if (state[commandKey] && (state[commandKey].kind !== kind ||
         JSON.stringify(state[commandKey].input) !== JSON.stringify(input))) {
       fail("Reconcile the existing time request before changing its selection or details.");
@@ -553,8 +579,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
         state[commandKey] = null; emit(); return result;
       }
       const accepted = acceptMulti(result, pending);
-      if (["running","paused","completed","discarded"].includes(result.status)) state[commandKey] = null;
-      else state[commandKey].receipt = result;
+      if (["running","paused","completed","discarded"].includes(result.status)) {
+        state[commandKey] = null;
+        if (kind === "MANUAL") state.manualDraft = null;
+      } else state[commandKey].receipt = result;
       emit(); return accepted;
     } catch (error) {
       if (!current(stamp)) return;
@@ -577,7 +605,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
   });
   const startShared = values => submitMulti("SHARED", values);
   const startIndependent = values => submitMulti("INDEPENDENT", values);
-  const saveManual = values => submitMulti("MANUAL", values);
+  const saveManual = values => {
+    if (state.authorized && !state.busy && !state.manualCommand) state.manualDraft = copy(values);
+    return submitMulti("MANUAL", values);
+  };
   const multiAction = (kind, id, action) => operation(false, async stamp => {
     if (!["SHARED","MANUAL"].includes(kind) || !["pause","resume","stop","reconcile"].includes(action) ||
         kind === "MANUAL" && action !== "reconcile") fail("Invalid multi-task time action.");
@@ -595,7 +626,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
       const expected = { kind, requestId: known.requestId, ...(kind === "SHARED" ? { id: known.id } : {}) };
       const accepted = acceptMulti(result, expected);
       const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
-      if (state[commandKey]?.requestId === result.requestId && ["completed","discarded"].includes(result.status)) state[commandKey] = null;
+      if (state[commandKey]?.requestId === result.requestId && ["completed","discarded"].includes(result.status)) {
+        state[commandKey] = null;
+        if (kind === "MANUAL") state.manualDraft = null;
+      }
       emit(); return accepted;
     } catch (error) {
       if (!current(stamp)) return;
@@ -729,14 +763,19 @@ export function renderSupportMultiTime(state) {
   const allTasks = time.catalog?.tasks || [];
   const live = allTasks.filter(task => task.canStart && task.available !== false && task.application?.id && task.projectId);
   const historical = allTasks.filter(task => task.available !== false && task.application?.id && task.projectId);
-  const activity = locked => '<label>Activity<select name="activity" required'+locked+'>'+
-    (time.activities || []).map(row=>'<option value="'+esc(row.name)+'">'+esc(row.name)+'</option>').join("")+'</select></label>';
-  const picker = (tasks, locked) => '<label>Tasks<select name="taskIds" multiple size="6" required'+locked+'>'+
-    tasks.map(task=>'<option value="'+esc(task.id)+'">'+esc(task.title+' · '+task.id+' · '+task.company)+'</option>').join("")+
-    '</select></label><p>Select tasks in one ERP Company. Every task has an equal share unless you set effort weights.</p>'+
-    '<details><summary>Effort weights</summary>'+
-    tasks.map(task=>'<label>'+esc(task.id)+'<input type="number" name="'+esc("weight:"+task.id)+'" min="1" max="100" step="1" value="1"'+locked+'></label>').join("")+'</details>';
-  const description = (locked, maximum) => '<label>Work description<input name="description" required maxlength="'+maximum+'"'+locked+'></label>';
+  const draft = state.manualDraft || {};
+  const activity = (locked, selected = "") => '<label>Activity<select name="activity" required'+locked+'>'+
+    (time.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name===selected?' selected':'')+'>'+esc(row.name)+'</option>').join("")+'</select></label>';
+  const picker = (tasks, locked, selections = []) => {
+    const selected = new Map((Array.isArray(selections) ? selections : []).map(row =>
+      typeof row === "string" ? [row, 1] : [row?.taskId, row?.weight ?? 1]));
+    return '<label>Tasks<select name="taskIds" multiple size="6" required'+locked+'>'+
+      tasks.map(task=>'<option value="'+esc(task.id)+'"'+(selected.has(task.id)?' selected':'')+'>'+esc(task.title+' · '+task.id+' · '+task.company)+'</option>').join("")+
+      '</select></label><p>Select tasks in one ERP Company. Every task has an equal share unless you set effort weights.</p>'+
+      '<details><summary>Effort weights</summary>'+
+      tasks.map(task=>'<label>'+esc(task.id)+'<input type="number" name="'+esc("weight:"+task.id)+'" min="1" max="100" step="1" value="'+esc(selected.get(task.id) ?? 1)+'"'+locked+'></label>').join("")+'</details>';
+  };
+  const description = (locked, maximum, value = "") => '<label>Work description<input name="description" value="'+esc(value)+'" required maxlength="'+maximum+'"'+locked+'></label>';
   const fmt = raw => {
     const seconds = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
     return Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m '+seconds%60+'s';
@@ -772,10 +811,10 @@ export function renderSupportMultiTime(state) {
       '<button class="sp-plain-btn" type="button" data-time-multi-retry="MANUAL"'+
       (state.busy || !available || multi.manualAvailable !== true ? " disabled" : "")+'>Retry original manual request</button>' : "")+
     (multi.manualAvailable !== true ? '<p role="status">Manual time is awaiting verified assignment history and existing ERP time checks.</p>' : "")+
-    '<form data-time-manual-save>'+picker(historical,manualDisabled)+activity(manualDisabled)+
-    '<label>Total minutes<input type="number" name="minutes" min="1" max="720" step="1" required'+manualDisabled+'></label>'+
-    '<label>Work ended (Dubai time)<input type="datetime-local" name="endedAt" required'+manualDisabled+'></label>'+
-    description(manualDisabled,500)+'<button class="sp-plain-btn" type="submit"'+manualDisabled+'>Record manual time</button></form>'+
+    '<form data-time-manual-save>'+picker(historical,manualDisabled,draft.tasks || [])+activity(manualDisabled,draft.activity)+
+    '<label>Total minutes<input type="number" name="minutes" value="'+esc(draft.minutes ?? '')+'" min="1" max="720" step="1" required'+manualDisabled+'></label>'+
+    '<label>Work ended (Dubai time)<input type="datetime-local" name="endedAt" value="'+esc(draft.endedAt || '')+'" required'+manualDisabled+'></label>'+
+    description(manualDisabled,500,draft.description)+'<button class="sp-plain-btn" type="submit"'+manualDisabled+'>Record manual time</button></form>'+
     '<div data-time-multi-records>'+rows.map(row=>{
       const nativeVerified = row.status==="completed" && row.verified===true && row.saveState==="VERIFIED" && row.timesheet;
       const heading = row.mode==="MANUAL" ? "Manual time" : "Shared timer";

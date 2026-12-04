@@ -207,3 +207,165 @@ test("W12 speech ignores interim recognition and exposes empty recording as manu
   rec.onresult({resultIndex:0,results:[{0:{transcript:"unconfirmed interim"},isFinal:false}]});
   f.capture.toggle("en-US");assert.deepEqual(f.texts,[]);assert.match(f.errors[0],/No words captured/);
 });
+
+test("saved command lookup retrieves its existing help receipt with one GET and no new request",async()=>{
+  const f=fixture();await f.ready();const id="saved-help-request-123";
+  f.state.handler=async path=>path.endsWith("/requests/"+id)?{
+    requestId:id,state:"CLARIFY",planHash:HASH,plan:{action:"CLARIFY",question:"Open My Tasks or Time Reports."},
+    confirmationRequired:false,manualFallback:true}:undefined;
+  const offset=f.calls.length,receipt=await f.controller.recoverRequest("  "+id+"  ");
+  assert.equal(receipt.state,"CLARIFY");assert.equal(f.calls.length,offset+1);
+  assert.deepEqual(f.calls.at(-1),{path:"/api/support/commands/requests/"+id,options:undefined});
+  assert.equal(f.state.count,0);assert.equal(f.results.length,0);
+  assert.deepEqual(f.controller.getState().pending,{requestId:id,recoveryOnly:true});
+  assert.equal(f.controller.getState().recoveryRequestId,id);
+  const html=renderSupportCommands(f.controller.getState());
+  assert.match(html,/Open My Tasks or Time Reports\./);assert.match(html,/data-command-status/);
+  assert.doesNotMatch(html,/data-support-command-form|data-command-execute|data-support-command-recovery-form/);
+  await f.controller.interpret("Do the same request again");
+  assert.equal(f.calls.length,offset+1);assert.equal(f.state.count,0);
+  assert.match(f.controller.getState().error,/saved request is open for status checks/);
+  await f.controller.checkStatus();assert.equal(f.calls.at(-1).path,"/api/support/commands/requests/"+id);
+});
+
+test("recovered command plans require their existing explicit review and confirmation before execution",async()=>{
+  const f=fixture();await f.ready();const id="saved-planned-request-123";
+  f.state.handler=async path=>path.endsWith("/requests/"+id)?f.planned(id):undefined;
+  await f.controller.recoverRequest(id);
+  assert.equal(f.controller.getState().receipt.state,"PLANNED");assert.equal(f.results.length,0);
+  assert.equal(f.calls.filter(row=>row.path.endsWith("/interpret")||row.path.endsWith("/execute")).length,0);
+  assert.match(renderSupportCommands(f.controller.getState()),/Confirm and run this action/);
+  await f.controller.execute();
+  assert.equal(f.calls.filter(row=>row.path.endsWith("/execute")).length,1);
+  assert.deepEqual(f.calls.at(-1).options.payload,{requestId:id,planHash:HASH,confirmed:true});
+  assert.equal(f.controller.getState().receipt.state,"COMPLETED");assert.equal(f.results.length,1);
+  assert.equal(f.state.count,0);
+});
+
+test("saved command lookup validates the request reference and never replaces another retained command",async()=>{
+  for(const id of[null,123,"short","../private-request-123","a".repeat(91),"request id with spaces"]){
+    const f=fixture();await f.ready();const offset=f.calls.length;
+    await f.controller.recoverRequest(id);
+    assert.equal(f.calls.length,offset);assert.equal(f.controller.getState().pending,null);
+    assert.match(f.controller.getState().error,/valid Request ID/);
+  }
+  const f=fixture();await f.ready();const original=await f.controller.interpret("Start current work"),offset=f.calls.length;
+  await f.controller.recoverRequest("different-saved-request-123");
+  assert.equal(f.calls.length,offset);assert.equal(f.controller.getState().pending.requestId,original.requestId);
+  assert.equal(f.controller.getState().receipt.requestId,original.requestId);
+  assert.match(f.controller.getState().error,/current request/);
+});
+
+test("missing or forbidden saved command receipts remain honest errors with the typed ID retained",async()=>{
+  for(const status of[404,403]){
+    const f=fixture();await f.ready();const id="saved-request-not-readable";
+    f.state.handler=async path=>{if(path.includes("/requests/"))throw Object.assign(new Error(status===404?"Command request not found.":"Current receipt access denied."),{status});};
+    const value=await f.controller.recoverRequest(id),state=f.controller.getState();
+    assert.equal(value,null);assert.equal(state.pending,null);assert.equal(state.receipt,null);
+    assert.equal(state.recoveryRequestId,id);assert.equal(f.results.length,0);assert.equal(f.state.count,0);
+    assert.match(state.error,status===404?/not found/:/access denied/);
+    assert.equal(f.accessLost.length,status===403?1:0);
+    const html=renderSupportCommands(state);
+    assert.match(html,/data-support-command-recovery-form/);assert.match(html,new RegExp('value="'+id+'"'));
+    assert.doesNotMatch(html,/Verified result|data-command-execute/);
+  }
+});
+
+test("saved command lookup rejects mismatched receipts and never adopts unverified native success",async()=>{
+  const id="saved-request-result-123";
+  for(const patch of[{requestId:"another-saved-request"},{planHash:"invalid"},
+    {result:{verified:true,erpSite:SITE,erpUser:OTHER}},
+    {result:{verified:true,erpSite:"https://foreign.fixture",erpUser:USER}},
+    {result:{verified:false,erpSite:SITE,erpUser:USER}}]){
+    const f=fixture();await f.ready();
+    f.state.handler=async path=>path.includes("/requests/")?f.completed(id,patch):undefined;
+    await f.controller.recoverRequest(id);
+    assert.equal(f.controller.getState().pending,null);assert.equal(f.controller.getState().receipt,null);
+    assert.equal(f.results.length,0);assert.ok(f.controller.getState().error);assert.equal(f.state.count,0);
+    assert.equal(f.calls.filter(row=>row.options?.method==="POST").length,0);
+  }
+  const f=fixture();await f.ready();await f.controller.recoverRequest(id);
+  assert.equal(f.results.length,1);assert.equal(f.results[0].requestId,id);
+  assert.equal(f.controller.getState().receipt.state,"COMPLETED");
+  assert.equal(f.controller.getState().receipt.result.erpUser,USER);
+  assert.match(renderSupportCommands(f.controller.getState()),/Verified result/);
+  assert.equal(f.calls.filter(row=>row.options?.method==="POST").length,0);
+});
+
+test("saved command recovery uses current Staff identity and discards responses after account changes",async()=>{
+  const id="saved-request-account-bound";
+  for(const replacement of[()=>identity(false,OTHER),()=>client,()=>identity()]){
+    const f=fixture();await f.ready();const delayed=deferred();
+    f.state.handler=async path=>path.includes("/requests/")?delayed.promise:undefined;
+    const pending=f.controller.recoverRequest(id);
+    f.controller.setIdentity(replacement(),"replacement-session");
+    delayed.resolve(f.completed(id));await pending;
+    assert.equal(f.controller.getState().pending,null);assert.equal(f.controller.getState().receipt,null);
+    assert.equal(f.controller.getState().recoveryRequestId,"");assert.equal(f.results.length,0);
+  }
+  const f=fixture();f.controller.setIdentity(client,"client-session");
+  await f.controller.recoverRequest(id);assert.equal(f.calls.length,0);
+  assert.equal(renderSupportCommands(f.controller.getState()),"");
+});
+
+test("saved command lookup preserves pending server state without automatic execution or resubmission",async()=>{
+  for(const state of["PLANNING","UNCERTAIN","EXECUTING","PENDING"]){
+    const f=fixture();await f.ready();const id="saved-pending-request-"+state;
+    f.state.handler=async path=>path.includes("/requests/")?{
+      requestId:id,state,plan:null,planHash:null,result:null,manualFallback:true,confirmationRequired:false}:undefined;
+    await f.controller.recoverRequest(id);
+    assert.equal(f.controller.getState().receipt.state,state);assert.equal(f.results.length,0);
+    await f.controller.execute();await f.controller.interpret("Try again");
+    assert.equal(f.calls.filter(row=>row.options?.method==="POST").length,0);assert.equal(f.state.count,0);
+    if(state!=="UNCERTAIN")assert.equal(f.controller.newRequest(),false);
+    assert.doesNotMatch(renderSupportCommands(f.controller.getState()),/Verified result|data-command-execute/);
+  }
+});
+
+test("saved command lookup stores no browser transcript or credential and renders an escaped reference",async t=>{
+  const saved=new Map();
+  for(const name of["localStorage","sessionStorage"]){
+    saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));
+    Object.defineProperty(globalThis,name,{configurable:true,get(){throw new Error("Recovery must not access browser storage");}});
+  }
+  t.after(()=>{for(const[name,descriptor]of saved){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name];}});
+  const f=fixture();await f.ready();await f.controller.recoverRequest("saved-no-storage-request");
+  assert.equal(f.controller.getState().pending.recoveryOnly,true);assert.equal(f.controller.getState().text,"");
+  assert.equal(f.controller.getState().pending.text,undefined);assert.equal(f.controller.getState().pending.channel,undefined);
+  f.controller.newRequest();assert.equal(f.controller.getState().recoveryRequestId,"");
+  const html=renderSupportCommands({...f.controller.getState(),recoveryRequestId:'"><img src=x onerror=bad>'});
+  assert.match(html,/data-support-command-recovery-form/);assert.match(html,/minlength="12" maxlength="90"/);
+  assert.match(html,/&quot;&gt;&lt;img/);assert.doesNotMatch(html,/<img src=x/);
+});
+
+test("saved request input pattern compiles with browser v semantics and rejects invalid references",async()=>{
+  const f=fixture();await f.ready();const html=renderSupportCommands(f.controller.getState());
+  const pattern=html.match(/name="requestId"[^>]*pattern="([^"]+)"/)?.[1];
+  assert.ok(pattern,"The rendered lookup input must include its native constraint");
+  // HTML pattern uses Unicode sets and matches the complete field value.
+  const constraint=new RegExp("^(?:"+pattern+")$","v");
+  for(const value of["c45985eb-3199-457d-87d4-51641eb02d89","saved_request-123","a".repeat(90)])assert.equal(constraint.test(value),true);
+  for(const value of["short","saved/request-123","saved!request-123","saved[request]123","saved request 123","a".repeat(91)])assert.equal(constraint.test(value),false);
+});
+
+test("recovered clarification requires a bounded question and stored plan hash before display",async()=>{
+  const id="saved-malformed-help-123",base={requestId:id,state:"CLARIFY",planHash:HASH,
+    plan:{action:"CLARIFY",question:"Open My Tasks."},manualFallback:true,confirmationRequired:false};
+  for(const patch of[{plan:null},{plan:{action:"START",question:"Open My Tasks."}},
+    {plan:{action:"CLARIFY",question:"   "}},{plan:{action:"CLARIFY",question:123}},
+    {plan:{action:"CLARIFY",question:"a".repeat(501)}},{planHash:null},{planHash:"invalid"}]){
+    const f=fixture();await f.ready();
+    f.state.handler=async path=>path.includes("/requests/")?{...base,...patch}:undefined;
+    await f.controller.recoverRequest(id);
+    assert.equal(f.controller.getState().pending,null);assert.equal(f.controller.getState().receipt,null);
+    assert.match(f.controller.getState().error,/saved clarification is incomplete/);
+    assert.equal(f.results.length,0);assert.equal(f.calls.filter(row=>row.options?.method==="POST").length,0);
+  }
+  const f=fixture();await f.ready();
+  f.state.handler=async path=>path.includes("/requests/")?{...base,state:"PLANNING",plan:null,planHash:null}:undefined;
+  await f.controller.recoverRequest(id);
+  f.state.handler=async path=>path.includes("/requests/")?{...base,plan:{action:"CLARIFY",question:""}}:undefined;
+  await f.controller.checkStatus();
+  assert.equal(f.controller.getState().receipt.state,"PLANNING");
+  assert.match(f.controller.getState().error,/saved clarification is incomplete/);
+});

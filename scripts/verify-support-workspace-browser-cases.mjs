@@ -23,6 +23,15 @@ const fixtureTasks = [
   source:"INTERNAL",origin:"INTERNAL",available:true,canStart:task.stage!=="Completed",
   description:"Synthetic width regression " + "long-unbroken-description".repeat(16),
   application:{id:"fixture-app",name:"Fixture application"},ownTimeSeconds:0,ownTimeStatus:"verified"}));
+const workspaceRecoveryPlan = Object.freeze({ action: "CLARIFY",
+  question: "Saved help for admin@login-fixture.example.test: open My Tasks to review assigned work." });
+export const workspaceRegressionRecovery = Object.freeze({
+  requestId: "61c83d5d-d37c-4ac0-8588-0a983746f9e2",
+  erpSite: "https://login-fixture.example.test", erpUser: "admin@login-fixture.example.test",
+  state: "CLARIFY", plan: workspaceRecoveryPlan,
+  planHash: createHash("sha256").update(JSON.stringify(workspaceRecoveryPlan)).digest("hex"),
+  confirmationRequired: false, manualFallback: true,
+});
 export const workspaceRegressionCatalog = user => ({
   schemaVersion:"support-personal-catalog-v1",erpSite:user.erpSite,erpUser:user.erpUser,
   status:"complete",complete:true,freshness:"fresh",readOnly:false,verifiedAt:new Date().toISOString(),
@@ -65,6 +74,9 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
       personalTimes:[...my?.querySelectorAll("[data-staff-own-time]")||[]].map(e=>e.textContent),
       timerPause:[...view("time")?.querySelectorAll('[data-time-action="pause"]:not(:disabled)')||[]].map(e=>e.dataset.timeId),
       timerVerify:[...view("time")?.querySelectorAll('[data-time-action="reconcile"]:not(:disabled)')||[]].map(e=>e.dataset.timeId),
+      assistantText:view("assistant")?.textContent||"",
+      commandRecoveryReady:!!view("assistant")?.querySelector('[data-support-command-recovery-form] button[type="submit"]:not(:disabled)'),
+      commandComposerReady:!!view("assistant")?.querySelector('[data-support-command-form] button[type="submit"]:not(:disabled)'),
       header:document.querySelector("[data-premium-search]")?.value,
       localQuery:filter?.elements.query?.value,
       personal:[...my?.querySelectorAll("[data-staff-open-task]")||[]].filter(visible).map(e=>e.dataset.staffOpenTask),
@@ -207,6 +219,87 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
         setTimeRows([]);
         await evaluate('window.dispatchEvent(new Event("focus"));true');
       }
+    });
+    await test("Silent workspace refresh preserves reading position and focused drafts while selected tabs still scroll",async()=>{
+      await go("time");
+      await wait(value=>!value.personalLoading&&!value.personalTimeBusy,"Workspace settled before scroll regression");
+      for(let n=0;n<100;n++){
+        if(await evaluate('!!document.querySelector("[data-time-start] [name=description]:not(:disabled)")'))break;
+        await delay(30);
+      }
+      try{
+        const beforeRefresh=await evaluate(String.raw`(()=>{
+          const input=document.querySelector("[data-time-start] [name=description]");
+          input.value="Keep this draft and reading position";
+          const original=window.scrollTo;
+          original.call(window,{top:Math.min(400,document.documentElement.scrollHeight-innerHeight),behavior:"instant"});
+          input.focus({preventScroll:true});
+          window.__supportScrollCheck={input,original,calls:[],top:scrollY};
+          window.scrollTo=function(...args){window.__supportScrollCheck.calls.push(args);return original.apply(this,args)};
+          return {top:scrollY};
+        })()`);
+        assert.ok(beforeRefresh.top>0,"The Time page must have a nonzero reading position for this regression");
+        await evaluate(String.raw`new Promise((resolve,reject)=>{
+          const target=document.querySelector('[data-support-view="my-tasks"]');
+          const observer=new MutationObserver(()=>{
+            if(!target.querySelector("[data-support-personal-loading]")){
+              clearTimeout(deadline);observer.disconnect();resolve(true);
+            }
+          });
+          const deadline=setTimeout(()=>{observer.disconnect();reject(Error("Silent workspace refresh did not finish"))},10000);
+          observer.observe(target,{childList:true,subtree:true});
+          window.dispatchEvent(new Event("online"));
+        })`);
+        const afterRefresh=await evaluate(String.raw`(()=>{
+          const saved=window.__supportScrollCheck;
+          return {top:scrollY,scrollCalls:saved.calls.length,
+            sameInput:document.querySelector("[data-time-start] [name=description]")===saved.input,
+            focused:document.activeElement===saved.input,value:saved.input.value};
+        })()`);
+        assert.equal(afterRefresh.scrollCalls,0);
+        assert.ok(Math.abs(afterRefresh.top-beforeRefresh.top)<=1,JSON.stringify({beforeRefresh,afterRefresh}));
+        assert.equal(afterRefresh.sameInput,true);assert.equal(afterRefresh.focused,true);
+        assert.equal(afterRefresh.value,"Keep this draft and reading position");
+        await go("projects");
+        const navigation=await evaluate('window.__supportScrollCheck.calls.map(args=>args[0])');
+        assert.equal(navigation.length,1);assert.equal(navigation[0].top,0);
+        return{silentRefreshScrolled:false,readingPositionAndDraftPreserved:true,explicitNavigationScrolled:true,businessMutations:0};
+      }finally{
+        await evaluate('(()=>{const state=window.__supportScrollCheck;if(state)window.scrollTo=state.original;delete window.__supportScrollCheck;return true})()');
+      }
+    });
+    await test("Saved request form validates a UUID and recovers only the current user's receipt without dispatching a command",async()=>{
+      const fixture=workspaceRegressionRecovery,lookup="/api/support/commands/requests/"+fixture.requestId;
+      const beforeRequests=requests().length;
+      await go("assistant");
+      await wait(value=>value.commandRecoveryReady&&value.commandComposerReady,"Assistant recovery form ready");
+      const invalid=await evaluate(String.raw`(()=>{
+        const form=document.querySelector("[data-support-command-recovery-form]"),input=form.elements.requestId;
+        input.value="invalid/request-123";
+        const result={valid:input.checkValidity(),patternMismatch:input.validity.patternMismatch};
+        form.requestSubmit();return result;
+      })()`);
+      assert.equal(invalid.valid,false);assert.equal(invalid.patternMismatch,true,"Native pattern must reject disallowed characters");
+      assert.equal(requests().slice(beforeRequests).filter(value=>value.path.startsWith("/api/support/commands/requests/")).length,0);
+      const valid=await evaluate('(()=>{const form=document.querySelector("[data-support-command-recovery-form]"),input=form.elements.requestId;input.value='+
+        JSON.stringify(fixture.requestId)+';const valid=input.checkValidity();if(valid)form.requestSubmit();return valid})()');
+      assert.equal(valid,true,"UUID-shaped saved request IDs must pass native form validation");
+      const recovered=await wait(value=>value.assistantText.includes(fixture.plan.question)&&value.assistantText.includes("CLARIFY"),"Saved help rendered");
+      assert.ok(recovered.assistantText.includes("Request: "+fixture.requestId));
+      assert.equal(recovered.commandRecoveryReady,false);
+      assert.equal(recovered.commandComposerReady,false,"Recovered request must not be sent to Interpret");
+      const commandCalls=requests().slice(beforeRequests).filter(value=>value.path.startsWith("/api/support/commands"));
+      const lookupCalls=commandCalls.filter(value=>value.path===lookup);
+      assert.equal(lookupCalls.length,1);assert.equal(lookupCalls[0].method,"GET");
+      const optionsCall=commandCalls.find(value=>value.path==="/api/support/commands");
+      const overviewCall=requests().filter(value=>value.path==="/api/support/overview").at(-1);
+      assert.ok(optionsCall);assert.ok(overviewCall);
+      assert.equal(lookupCalls[0].token,optionsCall.token);
+      assert.equal(lookupCalls[0].token,overviewCall.token,"Receipt must use the currently verified workspace session");
+      assert.equal(commandCalls.filter(value=>value.method!=="GET"||/\/(?:interpret|execute)$/.test(value.path)).length,0);
+      assert.equal(await evaluate('!!document.querySelector("[data-command-execute]")'),false);
+      return{requestId:fixture.requestId,erpSite:fixture.erpSite,erpUser:fixture.erpUser,
+        nativePatternValidation:true,ownerScopedReceiptReads:1,interpretRequests:0,executeRequests:0,businessMutations:0};
     });
     await test("Admin company, status and header query filter by intersection",async()=>{
       await go("dashboard");

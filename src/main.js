@@ -1306,6 +1306,11 @@ if (supportPortal) {
     return allowed;
   };
   commandView.addEventListener("submit", event => {
+    if (event.target.matches("[data-support-command-recovery-form]")) {
+      event.preventDefault(); if (!syncCommandIdentity()) return;
+      commandController.recoverRequest(String(new FormData(event.target).get("requestId") || ""));
+      return;
+    }
     if (!event.target.matches("[data-support-command-form]")) return;
     event.preventDefault(); if (!syncCommandIdentity()) return;
     const text = String(new FormData(event.target).get("text") || "");
@@ -1679,7 +1684,7 @@ if (supportPortal) {
     }
   };
 
-  const activateSupportTab = (tabName = "dashboard", { preserveMenuExpansion = false, historyMode = "push" } = {}) => {
+  const activateSupportTab = (tabName = "dashboard", { preserveMenuExpansion = false, historyMode = "push", scrollToTop = true } = {}) => {
     const applicationAccess = syncApplicationIdentity();
     syncInternalIdentity();
     syncOperationsIdentity();
@@ -1720,7 +1725,7 @@ if (supportPortal) {
     if (validTab === "messaging" && !messagingController.getState().settings) messagingController.load();
     if (validTab === "applications" && !applicationsController.getState().catalog) applicationsController.load();
     if (validTab === "internal-task" && !internalController.getState().options) internalController.load();
-    if (isDedicatedSupportHost) {
+    if (isDedicatedSupportHost && scrollToTop) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
@@ -2398,7 +2403,7 @@ if (supportPortal) {
     const landingView = access.isStaff && requestedView.code.toLowerCase() === String(currentUser.clientCode || "").toLowerCase()
       ? requestedView.tab || access.defaultTab : access.defaultTab;
     activateSupportTab(needsLanding ? landingView : activeSupportTabName,
-      { preserveMenuExpansion: !needsLanding, historyMode: "replace" });
+      { preserveMenuExpansion: !needsLanding, historyMode: "replace", scrollToTop: needsLanding });
     const updated = formatSyncTime(overview.summary?.lastUpdated);
     // Personal assignment notices stay in My Tasks and its dashboard card.
     // Other Staff views must not inherit a fatal banner from that partial list.

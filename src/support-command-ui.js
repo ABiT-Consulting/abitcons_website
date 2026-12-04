@@ -2,7 +2,7 @@ import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage,
 const esc = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const blank = () => ({ authorized: false, busy: false, options: null, text: "", channel: "text",
-  recording: false, language: "en-US", pending: null, receipt: null, error: "", notice: "", externalTimeTracking: null });
+  recording: false, language: "en-US", pending: null, receipt: null, recoveryRequestId: "", error: "", notice: "", externalTimeTracking: null });
 export function createSupportCommandController({ request, randomId = () => crypto.randomUUID(),
   onChange = () => {}, onAccessLost = () => {}, onResult = () => {} } = {}) {
   let identity = null, session = "", generation = 0, state = blank();
@@ -34,13 +34,18 @@ export function createSupportCommandController({ request, randomId = () => crypt
       return null;
     } finally { if (current(stamp)) { state.busy = false; emit(); } }
   };
-  const accept = value => {
-    if (!value || value.requestId !== state.pending?.requestId ||
+  const accept = (value, { expectedRequestId = state.pending?.requestId, recovered = false } = {}) => {
+    if (!value || value.requestId !== expectedRequestId ||
         !["PLANNING", "PLANNED", "CLARIFY", "UNCERTAIN", "EXECUTING", "PENDING", "COMPLETED"].includes(value.state)) {
       throw new Error("The exact command receipt could not be verified.");
     }
     if (["PLANNED", "COMPLETED"].includes(value.state) && (!value.plan || !/^[a-f0-9]{64}$/.test(value.planHash || ""))) {
       throw new Error("The proposed command is incomplete.");
+    }
+    if ((recovered || state.pending?.recoveryOnly) && value.state === "CLARIFY" &&
+        (value.plan?.action !== "CLARIFY" || typeof value.plan.question !== "string" ||
+          !value.plan.question.trim() || value.plan.question.length > 500 || !/^[a-f0-9]{64}$/.test(value.planHash || ""))) {
+      throw new Error("The saved clarification is incomplete.");
     }
     if (state.receipt?.planHash && (value.planHash !== state.receipt.planHash ||
         JSON.stringify(value.plan) !== JSON.stringify(state.receipt.plan))) {
@@ -52,8 +57,11 @@ export function createSupportCommandController({ request, randomId = () => crypt
           (value.plan.action === "REPORT" ? result.complete !== true : result.verified !== true)) {
         throw new Error("Native command success could not be verified.");
       }
-      onResult(value);
     }
+    // A lookup adopts only a verified existing receipt. It never reconstructs the
+    // original prompt or admits another Interpret submission under this ID.
+    if (recovered) state.pending = { requestId: expectedRequestId, recoveryOnly: true };
+    if (value.state === "COMPLETED") onResult(value);
     state.receipt = value; emit(); return value;
   };
   const load = () => operation(async stamp => {
@@ -71,6 +79,7 @@ export function createSupportCommandController({ request, randomId = () => crypt
     state.text = String(text || "").slice(0, 6000); state.channel = channel === "voice" ? "voice" : "text"; emit(); return true;
   };
   const interpret = (text = state.text, channel = state.channel) => operation(async stamp => {
+    if (state.pending?.recoveryOnly) throw new Error("This saved request is open for status checks. Use New request for a different command.");
     if (state.options?.available !== true) throw new Error("The existing Support relay is not configured. Manual controls remain available.");
     if (!String(text || "").trim() || String(text).length > 6000) throw new Error("Enter or record a clear command.");
     if (state.pending && (state.pending.text !== text || state.pending.channel !== channel)) {
@@ -101,11 +110,22 @@ export function createSupportCommandController({ request, randomId = () => crypt
     const result = await request("/api/support/commands/requests/" + encodeURIComponent(state.pending.requestId));
     if (!current(stamp)) return; return accept(result);
   });
+  const recoverRequest = requestId => operation(async stamp => {
+    const id = typeof requestId === "string" ? requestId.trim() : "";
+    if (!/^[A-Za-z0-9_-]{12,90}$/.test(id)) throw new Error("Enter a valid Request ID of 12–90 letters, numbers, hyphens or underscores.");
+    if (state.pending && state.pending.requestId !== id) {
+      throw new Error("Check the current request before opening a different saved request.");
+    }
+    state.recoveryRequestId = id; emit();
+    const result = await request("/api/support/commands/requests/" + encodeURIComponent(id));
+    if (!current(stamp)) return;
+    return accept(result, { expectedRequestId: id, recovered: !state.pending });
+  });
   const newRequest = () => {
     if (!identity || state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(state.receipt?.state)) return false;
-    state.pending = null; state.receipt = null; state.text = ""; state.error = ""; state.notice = ""; emit(); return true;
+    state.pending = null; state.receipt = null; state.recoveryRequestId = ""; state.text = ""; state.error = ""; state.notice = ""; emit(); return true;
   };
-  return Object.freeze({ setIdentity, clear, load, setText, interpret, execute, checkStatus, newRequest,
+  return Object.freeze({ setIdentity, clear, load, setText, interpret, execute, checkStatus, recoverRequest, newRequest,
     language: value => { if (!state.recording && ["en-US", "ur-PK"].includes(value)) { state.language = value; emit(); } },
     recording: value => { state.recording = Boolean(value); emit(); },
     speechError: text => { state.recording = false; state.error = String(text); emit(); },
@@ -178,7 +198,7 @@ export function renderSupportCommands(state) {
   const external = state.options?.externalTimeTracking || state.externalTimeTracking;
   const refresh = '<button type="button" class="sp-plain-btn" data-command-refresh' + busy + '>Refresh availability</button>';
   const error = renderSupportStaffError(state.error, "Your request couldn't be verified.");
-  const composer = available ? '<section class="sp-panel"><div><h2>What would you like to do?</h2>' +
+  const composer = available && !state.pending?.recoveryOnly ? '<section class="sp-panel"><div><h2>What would you like to do?</h2>' +
     '<p>Write or record a request in English, Urdu or Roman Urdu. Review the proposed action before it runs.</p></div>' +
     '<form data-support-command-form><label class="support-staff-full-width">Your request<textarea name="text" maxlength="6000" rows="5" required' + busy + locked +
     ' placeholder="For example: show my time for this week">' + esc(state.text) + '</textarea></label>' +
@@ -189,7 +209,7 @@ export function renderSupportCommands(state) {
     '<button class="sp-plain-btn support-staff-primary" type="submit"' + (state.pending ? " disabled" : busy) +
     '>Interpret request</button></div></form>' +
     (state.recording ? '<div class="support-staff-notice" role="status">Recording. Tap Stop recording when finished.</div>' : '') + '</section>'
-    : renderSupportStaffUnavailable({
+    : available ? "" : renderSupportStaffUnavailable({
       title: "Use your task and time tools directly",
       description: supportExternalTimeUrl(external)
         ? "The Support Assistant is not enabled in this workspace yet. Use My Tasks for task work and DevPulse for your existing time tracking."
@@ -210,6 +230,12 @@ export function renderSupportCommands(state) {
     '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-command-new' +
     (state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(receipt?.state) ? " disabled" : "") +
     '>New request</button></div></section>' : '';
+  const lookup = !state.pending ? '<section class="sp-panel"><div><h2>Find a saved request</h2>' +
+    '<p>Enter its Request ID to check the saved result.</p></div>' +
+    '<form data-support-command-recovery-form><label class="support-staff-full-width">Request ID' +
+    '<input name="requestId" type="text" required minlength="12" maxlength="90" pattern="(?:[A-Za-z0-9_]|-){12,90}" autocomplete="off" spellcheck="false" value="' +
+    esc(state.recoveryRequestId || "") + '"' + busy + '></label><div class="support-staff-actions">' +
+    '<button type="submit" class="sp-plain-btn"' + busy + '>Find request</button></div></form></section>' : "";
   return renderSupportStaffPage({ id: "assistant", title: "Support Assistant", eyebrow: "Work tools", iconName: "chat",
-    description: "Review and confirm the actions you ask Support to take.", actions: refresh, body: error + composer + recovery });
+    description: "Review and confirm the actions you ask Support to take.", actions: refresh, body: error + composer + recovery + lookup });
 }

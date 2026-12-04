@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
 import { validateCandidateCi } from "./package-support-candidate.mjs";
-import { workspaceRegressionCatalog, workspaceRegressionOverview, verifySupportWorkspaceBrowser } from "./verify-support-workspace-browser-cases.mjs";
+import { workspaceRegressionCatalog, workspaceRegressionOverview, workspaceRegressionRecovery, verifySupportWorkspaceBrowser } from "./verify-support-workspace-browser-cases.mjs";
 
 const ci = validateCandidateCi(process.env);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -102,6 +102,16 @@ const server = createServer(async (req, res) => {
         if (!includeOwnTime && state.personalGate) await state.personalGate.promise;
         if (includeOwnTime && state.totalsGate) await state.totalsGate.promise;
         return send(res, 200, { ...overview(user, includeOwnTime), ...personal(user, includeOwnTime) });
+      }
+      if (state.workspaceRegression && req.method === "GET" && path === "/api/support/commands")
+        return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true,
+          manualFallback: true, externalTimeTracking: null });
+      if (state.workspaceRegression && req.method === "GET" && path.startsWith("/api/support/commands/requests/")) {
+        const saved = workspaceRegressionRecovery;
+        if (path !== "/api/support/commands/requests/" + saved.requestId ||
+            user.erpSite !== saved.erpSite || user.erpUser !== saved.erpUser)
+          return send(res, 404, { error: "No saved synthetic request belongs to this account." });
+        return send(res, 200, saved);
       }
       if (path === "/api/support/time")
         return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true, externalTimeTracking: null,
