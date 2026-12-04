@@ -259,3 +259,48 @@ opens My Tasks after verifying Dashboard landing. No application behavior is
 weakened to satisfy the old expectation. Build 10974 is retained as failed; no
 candidate package or deployment success is claimed. The corrected exact source
 requires another Azure run.
+
+### Verified Dashboard candidate — 5 December 2026, 00:05 Asia/Dubai
+
+[Azure 194 build 10976](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10976)
+succeeded at 00:05:21 Asia/Dubai for exact source
+[5ccb5ece927480a80cb292e9864f605b5bd7554e](https://github.com/ABiT-Consulting/abitcons_website/commit/5ccb5ece927480a80cb292e9864f605b5bd7554e).
+Application UI source is unchanged from da1e94a5; 5ccb5ece corrects the old
+assignment harness expectation and records the first failed attempt.
+
+- TestRun 1002707: **1,359/1,359 passed**, zero failures/errors/skips.
+- Actual bundled browser: workspace **24/24**, login **10/10**, immediate-login
+  **5/5**, assignment **5/5**. Installed Azure preview **10/10**.
+- Component captures **44/44** passed automated checks. All **16 selected PNGs**
+  were visually reviewed: four populated component views, eight empty/error/
+  loading/no-match views, and four actual bundled desktop/320px/390px views.
+- Personal scope labels, mobile reflow, long-title wrapping, retry and filter
+  controls were readable without a blocking visual defect. Mobile report tables
+  and primary navigation use internal horizontal scrolling. Static screenshots
+  do not establish physical-device or gesture acceptance.
+- All **24 selected evidence files** matched their recorded byte counts and
+  SHA-256 hashes. npm audit reported zero vulnerabilities.
+- Artifacts: candidate **6196**, evidence **6197**, PDF **6194**, PWA **6195**.
+  Candidate range retrieval remained unsupported. Full candidate/manifest bytes
+  were not independently downloaded; the authenticated Azure seal recorded
+  3,493 files, manifest SHA-256
+  144eb3d10d0552e50ff054d5819b4ab983bc6c5f33ffb2bee966f5aeb2fa69b0.
+- The bounded Azure observer completed with exit 0 and no observation errors.
+
+Completed review: azure-assignee-10976-completed-review-20261204.json,
+SHA-256 36f92992e839dcaf3589a68800b2d8ccf2bfc22d45880ceb8d0bd684532206f0,
+in the existing operational logs directory.
+
+**Production remains unchanged.** At 00:03:26 Asia/Dubai, the existing normal
+Support browser returned HTTP 200 for health and build metadata, identifying
+healthy 10933/source7acd033e. Its original tab/session was preserved. Direct
+non-browser public probes returned HTTP 403; those observations are retained,
+and the successful normal-browser read is the runtime identity evidence.
+
+The current MCP cannot seal root-owned production release inputs. Azure 196
+executes an existing sealed plan; it does not prepare the new candidate plan.
+Build 10976 therefore remains a tested candidate awaiting the existing
+privileged release preparation and deployment process. No deployment, native
+User/permission change, timer action or message send occurred in this feature
+work. The general Assignee-checkbox and WhatsApp activation dependencies remain
+separate. Later documentation-only commits do not change tested source 5ccb5ece.
