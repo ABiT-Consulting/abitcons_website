@@ -111,6 +111,7 @@ export function createSupportCommandController({ request, randomId = () => crypt
     if (!current(stamp)) return; return accept(result);
   });
   const recoverRequest = requestId => operation(async stamp => {
+    if (state.options?.available !== true) throw new Error("Saved request lookup is not available in this workspace. Refresh availability or use the manual controls.");
     const id = typeof requestId === "string" ? requestId.trim() : "";
     if (!/^[A-Za-z0-9_-]{12,90}$/.test(id)) throw new Error("Enter a valid Request ID of 12–90 letters, numbers, hyphens or underscores.");
     if (state.pending && state.pending.requestId !== id) {
@@ -230,7 +231,7 @@ export function renderSupportCommands(state) {
     '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-command-new' +
     (state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(receipt?.state) ? " disabled" : "") +
     '>New request</button></div></section>' : '';
-  const lookup = !state.pending ? '<section class="sp-panel"><div><h2>Find a saved request</h2>' +
+  const lookup = available && !state.pending ? '<section class="sp-panel"><div><h2>Find a saved request</h2>' +
     '<p>Enter its Request ID to check the saved result.</p></div>' +
     '<form data-support-command-recovery-form><label class="support-staff-full-width">Request ID' +
     '<input name="requestId" type="text" required minlength="12" maxlength="90" pattern="(?:[A-Za-z0-9_]|-){12,90}" autocomplete="off" spellcheck="false" value="' +

@@ -369,3 +369,14 @@ test("recovered clarification requires a bounded question and stored plan hash b
   assert.equal(f.controller.getState().receipt.state,"PLANNING");
   assert.match(f.controller.getState().error,/saved clarification is incomplete/);
 });
+
+test("unavailable command workflow offers no new saved-request lookup because its status route is unavailable",async()=>{
+  const f=fixture();f.state.available=false;await f.ready();
+  const before=f.calls.length;
+  await f.controller.recoverRequest("saved-unavailable-request");
+  assert.equal(f.calls.length,before);assert.equal(f.controller.getState().pending,null);
+  assert.match(f.controller.getState().error,/lookup is not available/);
+  const html=renderSupportCommands(f.controller.getState());
+  assert.doesNotMatch(html,/data-support-command-recovery-form|data-support-command-form/);
+  assert.match(html,/Refresh availability/);
+});
