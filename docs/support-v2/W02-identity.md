@@ -320,3 +320,59 @@ flow only with its genuine existing Staff entitlement, Support Portal Enabled
 and Admin off; that would test existing screens, not prove the new checkbox
 controls access. Never temporarily grant Admin or inject browser roles to make
 that path available.
+
+
+## Selected Kamran login repair — 4 December 2026, 23:23 Asia/Dubai
+
+The owner selected Muhammad Kamran (`jamkamran@abitcons.com`) for Assignee-only
+testing and supplied screenshots with Support Admin off and Assignee on. A fresh
+native read confirmed those values were saved by Administrator, while Support
+Portal Enabled remained zero. The User was enabled, had no Support Customer
+mapping, and the optional account-kind field was absent.
+
+Installed 10933 requires Support Portal Enabled for ordinary Staff. Its existing
+verified-Admin enrollment mechanism had already preserved Kamran's legitimate
+Staff membership; the normal live Applications response at 23:09 Dubai included
+him before the owner's Admin removal. No temporary Admin grant, private database
+edit, new identity or browser role injection was used.
+
+Under the owner's login-repair instruction, exactly one native User PUT changed
+`custom_support_portal_enabled` from 0 to 1. The request used a freshly read User
+version, followed a durable intent record and returned HTTP 200. Independent
+readback at 23:23:22 Dubai verified Admin=0, Assignee=1, enabled=1, customer=null,
+and unchanged role rows and compared unrelated nonsecret persistent fields.
+There was no retry, password/reset operation, message or new policy activation.
+
+At 23:23:42 Dubai, the actual signed-in Support Admin Applications page made its
+normal authenticated request to the installed backend. HTTP 200 again returned
+Kamran among eligible Staff owners while his native Admin flag was zero. Health
+still identified healthy build 10933/source7acd033e. This confirms current live
+Staff eligibility through the real backend, without claiming a completed
+password login or an observed non-Admin browser session.
+
+The screenshot also showed the separate message that ERPNext sign-in did not
+respond. Installed code emits that only when its single password POST throws
+before credentials/roles can be checked. Current MCP-process Python and native
+Node reads reached ERP /login and /api/method/ping successfully; they do not
+prove a credential POST from the exact backend process. The underlying failed
+POST detail is unavailable through permitted logs. No restart, timeout change,
+automatic password retry or wrong-password test was justified. The owner was
+asked to perform one fresh normal Kamran login and report its result.
+
+Evidence in the existing operational log directory:
+
+- `support-kamran-assignee-state-read-20261204T192104Z.json`, SHA256
+  `73eed7d95fffa6c403d018617ff92440a41360b6c8915dc750fbb16131173199`.
+- `support-kamran-assignee-enable-20261204-attempt.json`, SHA256
+  `ba9ff03fdf92e6f191c918f6cad8dbbc39753d0d6dacdab2c167094acf15be9e`.
+- `support-kamran-assignee-enable-20261204-result.json`, SHA256
+  `24044b342d3691b89579d8c1f49e947406d83030f9259faaccb5ebcfdeaa1ce2`.
+- `support-assignee-staff-inventory-live-read-2026-12-04T19-23-45-834Z.json`.
+- `support-login-transport-diagnosis-20261204T1921Z.json`, SHA256
+  `16038f86216580d856a7914240a3cc6bc5cdbc144ea5d2715c67c749fc17ed81`.
+
+This repairs one existing User's supported legacy Staff access. The new
+Assignee-checkbox policy is still inactive globally: toggling that checkbox
+alone is not yet the live access-revocation mechanism. The active Staff path
+still relies on its genuine enrollment and Support Portal Enabled, with
+Admin capabilities controlled by the separate current Support Admin flag.
