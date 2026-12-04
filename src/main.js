@@ -732,6 +732,7 @@ if (supportPortal) {
   const signedInShell = supportPortal.querySelector("[data-support-signed-in]");
   const loginForm = supportPortal.querySelector("[data-support-login-form]");
   const authPending = supportPortal.querySelector("[data-support-auth-pending]");
+  const authPendingShell = supportPortal.querySelector("[data-support-auth-shell]");
   const authPendingTitle = supportPortal.querySelector("[data-support-auth-title]");
   const authPendingMessage = supportPortal.querySelector("[data-support-auth-message]");
   const authRetryButton = supportPortal.querySelector("[data-support-auth-retry]");
@@ -1561,9 +1562,12 @@ if (supportPortal) {
     else if (authProgressStartedAt === null) authProgressStartedAt = performance.now();
     if (authPending) {
       authPending.hidden = !pending;
-      authPending.setAttribute("aria-busy", loading ? "true" : "false");
+      // Keep the live status outside a busy region so delayed-service messages
+      // are announced while loading, rather than queued until it disappears.
+      authPending.removeAttribute("aria-busy");
       delete authPending.dataset.supportAuthSlow;
     }
+    authPendingShell?.setAttribute("aria-busy", loading ? "true" : "false");
     if (pending) {
       // A neutral dashboard skeleton is painted immediately, before credentials
       // return. Real data, roles and actions remain hidden until server verification.

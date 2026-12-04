@@ -149,6 +149,7 @@ try {
         slow:portal?.dataset.supportAuthSlow==="true"||!!portal?.querySelector('[data-support-auth-slow="true"]'),
         message:message?.textContent?.trim()||"",
         statusAnnounced:!!message?.closest('[role="status"],[aria-live="polite"],[aria-live="assertive"]'),
+        statusDeferred:!!message?.closest('[aria-busy="true"]'),
         sinceSubmitMs:typeof window.__loginSubmitStarted==="number"?performance.now()-window.__loginSubmitStarted:null,
         shellFrameMs:window.__loginShellFrameMs??null,
         dashboardVisibleTextLength:visible(dashboard)?dashboard.innerText.trim().length:0
@@ -169,6 +170,7 @@ try {
       assert.equal(value.shellText, "", "The neutral skeleton must not contain User, company or task data");
       assert.equal(value.shellControls, 0, "The neutral skeleton must not expose enabled actions or links");
       assert.equal(value.statusAnnounced, true, "Pending status must be announced accessibly");
+      assert.equal(value.statusDeferred, false, "Loading must not defer live status announcements until authentication finishes");
       assert.ok(value.message.length > 0); assert.equal(value.stored, stored);
     };
     const watchGuest = () => evaluate('(()=>{window.__loginGuestFlashes=0;const check=()=>{const e=document.querySelector("[data-support-signed-out]");if(localStorage.getItem("abit-auth-user")&&e&&!e.hidden&&e.getBoundingClientRect().height>0)window.__loginGuestFlashes++};new MutationObserver(check).observe(document.querySelector("[data-support-portal]"),{subtree:true,attributes:true,childList:true});return true})()');
