@@ -206,3 +206,41 @@ Frozen audit: `ABiT_Support_Portal_E2E_QA_Audit_2026-12-04.md`, version 0, secti
 | HTTP_HEAD_EXACT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-live-http-head-redirect-10933-20261204T154857Z.json` | `331b19c555d0bab0323ff5302b231c6b1b378cc5d613163f02aa9880b169f0d8` |
 
 Full structured provenance, exact source issue IDs, original test references and scope limits are in `/srv/abit-dev-linux/support-portal-dev/logs/support-original40-closure-map-final-20261204.json`.
+
+## Assignee personal Dashboard and Reports — source checkpoint
+
+The owner supplied a successful Muhammad Kamran STAFF login screenshot and
+requested his own dashboard and reports. This supersedes the earlier
+unconfirmed-login checkpoint, without claiming an independently executed
+non-Admin live session.
+
+The candidate adds Dashboard as the ordinary Assignee default, a primary
+Reports menu, and view-specific header titles. Dashboard shows open work,
+overdue/due-today tasks, completed Tasks within current assignments, own Task
+projects, status distribution, priority/due work and verified recorded time.
+Reports applies intersecting search/status/project/priority filters to Task
+rows, counts and project totals. Existing My Tasks and DevPulse remain.
+
+Both screens use the existing current canonical ERP User/site personal catalog.
+No extra backend endpoint, global project metric, team query, native write or
+permission grant is introduced. Missing or partial assignments/time are labelled;
+zero time is only shown when verified. Current-assignment time covers all recorded
+dates. Date-filtered own historical work and CSV/PDF export remain in the existing
+OWN Time Reports flow, including legitimate past assignments.
+
+Delayed time hydration patches only time cells/status; it does not replace report
+filters/focus. Account/role changes clear the new views and filters. A failed
+workspace refresh suppresses personal summaries until they can be reverified.
+Task opening rechecks current catalog identity, ownership and freshness.
+Client/Admin navigation and existing business flows remain scoped as before.
+
+Validation is pending exact Azure 194 execution. Declared coverage adds pure-model
+scope/filter/time/date regressions, six desktop/mobile visual scenarios and five
+bundled-browser Assignee scenarios, alongside the existing regression suite.
+Static checks do not constitute a successful build or a deployment.
+
+Production was last verified at 10933/source7acd033e; this feature is not yet
+installed. The existing root-owned release sealing boundary remains. Azure 196
+executes sealed plans and cannot prepare a new candidate plan through this MCP
+identity. No release gate, runtime configuration, timer or message setting is
+changed by this source checkpoint.

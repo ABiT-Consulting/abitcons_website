@@ -12,16 +12,21 @@ test("Client navigation stays on existing views and rejects staff routes", () =>
   assert.equal(access.defaultTab, "dashboard");
   for (const tab of ["dashboard", "tasks", "new-task", "projects", "account"]) assert.equal(supportTabFor(access, tab), tab);
   assert.equal(supportTabFor(access, "my-tasks"), "dashboard");
-  for (const tab of ["install", "reports", "assistant", "time", "internal-task", "assignments"])
+  for (const tab of ["install", "reports", "task-reports", "assistant", "time", "internal-task", "assignments"])
     assert.equal(supportTabFor(access, tab), "dashboard");
   assert.equal(access.canCreateClientTask, true);
 });
 
-test("Assignee lands on My Tasks without Admin or Client create access", () => {
+test("Assignee lands on personal Dashboard and can open own Reports without Admin or Client create access", () => {
   const access = supportWorkspaceAccess(staff);
-  assert.equal(access.defaultTab, "my-tasks");
-  assert.equal(supportTabFor(access, "dashboard"), "my-tasks");
-  assert.equal(supportTabFor(access, "new-task"), "my-tasks");
+  assert.equal(access.defaultTab, "dashboard");
+  assert.equal(supportTabFor(access, "dashboard"), "dashboard");
+  assert.equal(supportTabFor(access, "task-reports"), "task-reports");
+  assert.equal(supportTabFor(access, "my-tasks"), "my-tasks");
+  for (const tab of ["applications", "messaging", "assignments", "reports", "time"])
+    assert.equal(supportTabFor(access, tab), "dashboard");
+  assert.equal(supportWorkspaceAccess(admin).tabs.includes("task-reports"), false);
+  assert.equal(supportTabFor(access, "new-task"), "dashboard");
   assert.equal(access.isAdmin, false);
   assert.equal(access.canCreateClientTask, false);
   assert.equal(supportWorkspaceAccess(admin).isStaff, true);

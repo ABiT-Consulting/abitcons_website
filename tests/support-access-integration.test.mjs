@@ -554,7 +554,8 @@ test("checked Assignee login opens DevPulse and returns only exact native assign
     assert.deepEqual(identity.roles, ["Assignee"]);
     assert.equal(identity.clientCode, "STAFF");
     const access = supportWorkspaceAccess(identity);
-    assert.equal(access.defaultTab, "my-tasks");
+    assert.equal(access.defaultTab, "dashboard");
+    assert.equal(access.tabs.includes("task-reports"), true);
     assert.equal(access.canRecordTime, true);
     const navigation = renderSupportDevPulseNavigation({ access, expanded: true });
     assert.match(navigation, /data-support-devpulse-nav open/);

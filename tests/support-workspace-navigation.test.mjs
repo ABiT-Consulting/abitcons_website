@@ -6,6 +6,9 @@ test("workspace view round trips without folding a query into the ERP workspace 
   assert.deepEqual(parseSupportWorkspaceRoute(hash),{code:"ADMIN",tab:"my-tasks"});
   assert.equal(supportWorkspaceHash("CHT PAKISTAN (PVT.) LIMITED"),"#support-portal/CHT%20PAKISTAN%20(PVT.)%20LIMITED");
   assert.deepEqual(parseSupportWorkspaceRoute("#support-portal/STAFF?view=time"),{code:"STAFF",tab:"time"});
+  for (const tab of ["dashboard", "task-reports"]) {
+    assert.deepEqual(parseSupportWorkspaceRoute(supportWorkspaceHash("STAFF", tab)), { code: "STAFF", tab });
+  }
 });
 test("malformed or repeated view inputs cannot crash navigation or select an untrusted value", () => {
   for(const hash of ["#other","#support-portal/%E0%A4%A","#support-portal/%00ADMIN","#support-portal-invalid"]) {

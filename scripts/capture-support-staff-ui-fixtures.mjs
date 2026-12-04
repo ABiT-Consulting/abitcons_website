@@ -11,6 +11,7 @@ import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mj
 import { validateCandidateCi } from "./package-support-candidate.mjs";
 import { renderSupportMyTasks, supportWorkspaceAccess, renderSupportDevPulseNavigation } from "../src/support-staff-ui.js";
 import { renderSupportInternalTask } from "../src/support-internal-ui.js";
+import { renderSupportAssigneeDashboard, renderSupportAssigneeReports } from "../src/support-assignee-ui.js";
 import { renderSupportReports } from "../src/support-reports-ui.js";
 import { renderSupportAssignments, renderSupportTime } from "../src/support-operations-ui.js";
 import { renderSupportMessaging } from "../src/support-messaging-ui.js";
@@ -59,7 +60,59 @@ const publishedPackages = {
         signerSha256: id === "android" ? "cd".repeat(32) : null, notarized: false,
         url: "/api/support/platforms/downloads/" + id })) },
 };
+const assigneeIdentity = { ...internalIdentity, roles: ["Assignee"],
+  capabilities: internalIdentity.capabilities.filter(value => value !== "admin:manage") };
+const assigneeNow = new Date("2026-12-04T12:00:00Z");
+const assigneeTasks = [
+  { ...task, id: "FIXTURE-ASSIGNEE-1", erpTaskId: "FIXTURE-ASSIGNEE-1",
+    title: "Resolve an overdue support request", priority: "High", dueDate: "2026-12-02",
+    ownTimeSeconds: 3600 },
+  { ...task, id: "FIXTURE-ASSIGNEE-2", erpTaskId: "FIXTURE-ASSIGNEE-2",
+    title: "Review " + "LONG_UNBROKEN_".repeat(12), status: "Working", dueDate: "2026-12-10",
+    ownTimeSeconds: 60 },
+  { ...task, id: "FIXTURE-ASSIGNEE-3", erpTaskId: "FIXTURE-ASSIGNEE-3",
+    title: "Completed assigned request", projectId: "FIXTURE-PROJECT-2", projectName: "Second project",
+    status: "Completed", dueDate: "2026-12-01", ownTimeSeconds: 1800 },
+].map(row => ({ ...row, assignedTo: assigneeIdentity.erpUser, assignedUsers: [assigneeIdentity.erpUser],
+  ownTimeStatus: "verified" }));
+const assigneeCatalog = { schemaVersion: "support-personal-catalog-v1",
+  erpSite: assigneeIdentity.erpSite, erpUser: assigneeIdentity.erpUser,
+  status: "complete", complete: true, freshness: "fresh", readOnly: false,
+  revision: "fixture-assignee-revision", verifiedAt: "2026-12-04T12:00:00Z",
+  counts: { assignedTasks: 3, readableTasks: 3, availableTasks: 3 },
+  missingTaskIds: [], missingProjectIds: [], errors: [], notices: [], ownTimeStatus: "verified",
+  tasks: assigneeTasks };
+const assigneePersonal = { ...assigneeIdentity, catalog: assigneeCatalog, tasks: assigneeTasks,
+  projects: [{ id: "UNRELATED-PROJECT", name: "Project without my assigned tasks", progress: 99, openTasks: 99 }] };
+const emptyAssignee = { ...assigneePersonal, tasks: [], projects: [],
+  catalog: { ...assigneeCatalog, tasks: [], counts: { assignedTasks: 0, readableTasks: 0, availableTasks: 0 } } };
+const assigneeOptions = { identity: assigneeIdentity, now: assigneeNow };
 const fixtures = [
+  { id: "assignee-dashboard", screen: "dashboard", assignee: true, noExternalLinks: true,
+    expectedMetrics: { outstanding: "2", overdue: "1", completed: "1", projects: "2" }, expectedTime: "1h 31m 0s",
+    requiredControls: ['[data-assignee-go="task-reports"]', '[data-staff-open-task="FIXTURE-ASSIGNEE-1"]'],
+    html: renderSupportAssigneeDashboard(assigneePersonal, assigneeIdentity, assigneeOptions) },
+  { id: "assignee-dashboard-empty", screen: "dashboard", assignee: true, noExternalLinks: true,
+    requiredSelectors: ["[data-assignee-empty]"],
+    expectedMetrics: { outstanding: "0", overdue: "0", completed: "0", projects: "0" }, expectedTime: "—",
+    html: renderSupportAssigneeDashboard(emptyAssignee, assigneeIdentity, assigneeOptions) },
+  { id: "assignee-dashboard-error", screen: "dashboard", assignee: true, noExternalLinks: true,
+    requiredSelectors: ['[role="alert"]'],
+    html: renderSupportAssigneeDashboard(null, assigneeIdentity,
+      { ...assigneeOptions, error: "Synthetic assignment service is temporarily unavailable." }) },
+  { id: "assignee-dashboard-loading", screen: "dashboard", assignee: true, noExternalLinks: true,
+    requiredSelectors: ['[data-assignee-loading][role="status"][aria-busy="true"]'],
+    html: renderSupportAssigneeDashboard(null, assigneeIdentity, { ...assigneeOptions, loading: true }) },
+  { id: "assignee-task-reports", screen: "task-reports", assignee: true, noExternalLinks: true,
+    requiredForm: "[data-assignee-task-filters]",
+    requiredControls: ['[name="query"]', '[name="status"]', '[name="project"]', '[name="priority"]'],
+    expectedTaskIds: ["FIXTURE-ASSIGNEE-1", "FIXTURE-ASSIGNEE-2", "FIXTURE-ASSIGNEE-3"],
+    html: renderSupportAssigneeReports(assigneePersonal, assigneeIdentity, assigneeOptions) },
+  { id: "assignee-task-reports-empty", screen: "task-reports", assignee: true, noExternalLinks: true,
+    requiredForm: "[data-assignee-task-filters]", requiredControls: ["[data-assignee-filter-reset]"],
+    requiredSelectors: ["[data-assignee-empty]"], expectedTaskIds: [],
+    html: renderSupportAssigneeReports(assigneePersonal, assigneeIdentity,
+      { ...assigneeOptions, filters: { query: "no-matching-assigned-task" } }) },
   { id: "install-published", screen: "install", noExternalLinks: true, expandDetails: true,
     requiredControls: ["windows-x64", "android", "mac-arm64", "mac-x64"].map(id => '[data-platform-download="' + id + '"]'),
     html: renderSupportPlatformControls({ identity: internalIdentity, state: publishedPackages }) },
@@ -285,8 +338,17 @@ try {
           failures.push("Mobile form/filter grid must stack to one readable column");
         if (fixture.noForms && metrics.forms !== 0) failures.push("Unavailable feature exposed a form");
         if (fixture.requiredForm && !await evaluate("!!document.querySelector(" + JSON.stringify(fixture.requiredForm) + ")")) failures.push("Configured form missing");
-        for (const selector of fixture.requiredControls || []) {
-          if (!await evaluate("!!document.querySelector(" + JSON.stringify(selector) + ")")) failures.push("Configured time control missing: " + selector);
+        for (const selector of [...fixture.requiredControls || [], ...fixture.requiredSelectors || []]) {
+          if (!await evaluate("!!document.querySelector(" + JSON.stringify(selector) + ")")) failures.push("Required screen element missing: " + selector);
+        }
+        if (fixture.assignee) {
+          const scope = await evaluate("(()=>{const root=document.querySelector('[data-support-staff-screen]');return{adminControls:root.querySelectorAll('[data-admin-panel],[data-admin-company],[data-admin-status],[data-support-assign-task],[name=scope] option[value=TEAM]').length,metrics:Object.fromEntries([...root.querySelectorAll('[data-assignee-metric]')].map(e=>[e.dataset.assigneeMetric,e.textContent.trim()])),tasks:[...root.querySelectorAll('[data-assignee-task-row]')].map(e=>e.dataset.assigneeTaskRow),time:root.querySelector('[data-assignee-time-value]')?.textContent,unrelatedProject:root.textContent.includes('Project without my assigned tasks')}})()");
+          if (scope.adminControls || scope.unrelatedProject) failures.push("Assignee screen exposed team controls or an unassigned project");
+          for (const [metric, expected] of Object.entries(fixture.expectedMetrics || {}))
+            if (scope.metrics[metric] !== expected) failures.push("Assigned-task metric mismatch: " + metric);
+          if (fixture.expectedTime !== undefined && scope.time !== fixture.expectedTime) failures.push("Own recorded-time summary mismatch");
+          if (fixture.expectedTaskIds && JSON.stringify([...scope.tasks].sort()) !== JSON.stringify([...fixture.expectedTaskIds].sort()))
+            failures.push("Personal report task rows do not match the scoped result");
         }
         if (fixture.noExternalLinks && await evaluate("[...document.querySelectorAll('[data-support-staff-screen] a[href]')].some(a=>a.href.startsWith('https://devpulse.abit.ai/'))"))
           failures.push("Integrated Support workspace exposed a DevPulse action");

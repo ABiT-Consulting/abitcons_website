@@ -376,3 +376,17 @@ Assignee-checkbox policy is still inactive globally: toggling that checkbox
 alone is not yet the live access-revocation mechanism. The active Staff path
 still relies on its genuine enrollment and Support Portal Enabled, with
 Admin capabilities controlled by the separate current Support Admin flag.
+
+## Owner-observed Kamran login and personal reporting request
+
+The owner's subsequent screenshot on 4 December shows Muhammad Kamran signed
+in normally at https://support.abit.ai/#support-portal/STAFF?view=projects,
+with the personal DevPulse menu. This establishes owner-observed login success
+after the narrow repair above. It supersedes the earlier request to retry login;
+it is not an independently executed non-Admin permission/API acceptance test.
+
+The owner then requested a dedicated Assignee dashboard and reports. The
+candidate adds personal Dashboard and current-assignment Task/Project Reports
+while retaining the independently authorized OWN historical Time Reports.
+This UI work uses the existing personal APIs and does not activate the general
+Assignee-checkbox policy or alter native User fields.

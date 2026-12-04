@@ -14,12 +14,12 @@ const fixtureProjects = [
 ].map(project => ({...project,erpProjectId:project.id,name:project.title,stage:"Open",progress:20,openTasks:1}));
 const fixtureTasks = [
   { id:"FIXTURE-NAV-A", title:"Alpha release readiness " + "LONG_UNBROKEN_".repeat(12), company:"Alpha Company",
-    projectId:"FIXTURE-PROJECT-ALPHA", projectName:"Alpha Web App", stage:"Open" },
+    projectId:"FIXTURE-PROJECT-ALPHA", projectName:"Alpha Web App", stage:"Open", dueDate:"2000-01-01" },
   { id:"FIXTURE-NAV-B", title:"Alpha working review", company:"Alpha Company",
     projectId:"FIXTURE-PROJECT-ALPHA", projectName:"Alpha Web App", stage:"Working" },
   { id:"FIXTURE-NAV-C", title:"Beta completed audit", company:"Beta Company",
     projectId:"FIXTURE-PROJECT-BETA", projectName:"Beta Desk", stage:"Completed" },
-].map(task => ({...task,erpTaskId:task.id,status:task.stage,project:task.projectName,priority:"Medium",
+].map(task => ({...task,erpTaskId:task.id,status:task.stage,project:task.projectName,priority:task.id==="FIXTURE-NAV-A"?"High":"Medium",
   source:"INTERNAL",origin:"INTERNAL",available:true,canStart:task.stage!=="Completed",
   description:"Synthetic width regression " + "long-unbroken-description".repeat(16),
   application:{id:"fixture-app",name:"Fixture application"},ownTimeSeconds:0,ownTimeStatus:"verified"}));
@@ -32,13 +32,22 @@ export const workspaceRegressionRecovery = Object.freeze({
   planHash: createHash("sha256").update(JSON.stringify(workspaceRecoveryPlan)).digest("hex"),
   confirmationRequired: false, manualFallback: true,
 });
-export const workspaceRegressionCatalog = user => ({
-  schemaVersion:"support-personal-catalog-v1",erpSite:user.erpSite,erpUser:user.erpUser,
-  status:"complete",complete:true,freshness:"fresh",readOnly:false,verifiedAt:new Date().toISOString(),
-  revision:"synthetic-navigation-revision",counts:{assignedTasks:3,readableTasks:3,availableTasks:3},
-  errors:[],notices:[],missingTaskIds:[],missingProjectIds:[],projects:fixtureProjects,
-  tasks:fixtureTasks.map(task=>({...task,assignedTo:user.erpUser,assignedUsers:[user.erpUser]})),
-});
+export const workspaceRegressionCatalog = user => {
+  const assignee = user.roles?.length === 1 && user.roles[0] === "Assignee";
+  // The later Assignee sign-in has a smaller current assignment set than the
+  // preceding Admin session, so stale cross-account rows are observable.
+  const tasks = fixtureTasks.filter(task => !assignee || task.id !== "FIXTURE-NAV-B")
+    .map(task=>({...task,assignedTo:user.erpUser,assignedUsers:[user.erpUser]}));
+  return {
+    schemaVersion:"support-personal-catalog-v1",erpSite:user.erpSite,erpUser:user.erpUser,
+    status:"complete",complete:true,freshness:"fresh",readOnly:false,verifiedAt:new Date().toISOString(),
+    revision:"synthetic-navigation-revision-"+user.erpUser,
+    counts:{assignedTasks:tasks.length,readableTasks:tasks.length,availableTasks:tasks.length},
+    errors:[],notices:[],missingTaskIds:[],missingProjectIds:[],
+    projects:assignee ? fixtureProjects.filter(project=>tasks.some(task=>task.projectId===project.id)) : fixtureProjects,
+    tasks,
+  };
+};
 export const workspaceRegressionOverview = user => ({
   ...user,projects:fixtureProjects,tasks:workspaceRegressionCatalog(user).tasks,tickets:[],
   companies:[
@@ -48,7 +57,7 @@ export const workspaceRegressionOverview = user => ({
   summary:{lastUpdated:new Date().toISOString(),openTickets:0,activeProjects:3,openTasks:1,blockedItems:0},
 });
 
-export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture,holdTotals,setTimeRows}) {
+export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture,holdTotals,setTimeRows,signInAssignee}) {
   validateCandidateCi(process.env);
   const record={schemaVersion:"support-workspace-browser-v1",sourceCommit:process.env.BUILD_SOURCEVERSION,
     buildId:process.env.BUILD_BUILDID,synthetic:true,actualBundledApplication:true,
@@ -63,6 +72,8 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
     const view=name=>document.querySelector('[data-support-view="'+name+'"]');
     const admin=view("dashboard"),my=view("my-tasks"),projects=view("projects");
     const filter=my?.querySelector("[data-staff-task-filters]");
+    const own=admin?.querySelector('[data-support-staff-screen="dashboard"]');
+    const taskReport=view("task-reports"), reportFilter=taskReport?.querySelector("[data-assignee-task-filters]");
     const nav=document.querySelector(".support-app-nav");
     return{
       ready:document.readyState,reloadMarker:window.__supportWorkspaceReloadMarker===true,hash:location.hash,auth:document.querySelector("[data-support-portal]")?.dataset.supportAuthState,
@@ -80,6 +91,18 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
       header:document.querySelector("[data-premium-search]")?.value,
       localQuery:filter?.elements.query?.value,
       personal:[...my?.querySelectorAll("[data-staff-open-task]")||[]].filter(visible).map(e=>e.dataset.staffOpenTask),
+      assigneeDashboard:visible(own),
+      assigneeMetrics:Object.fromEntries([...own?.querySelectorAll("[data-assignee-metric]")||[]]
+        .map(e=>[e.dataset.assigneeMetric,e.textContent.trim()])),
+      assigneeDashboardTasks:[...own?.querySelectorAll("[data-staff-open-task]")||[]].map(e=>e.dataset.staffOpenTask),
+      taskReportRows:[...taskReport?.querySelectorAll("[data-assignee-task-row]")||[]].filter(visible).map(e=>e.dataset.assigneeTaskRow),
+      taskReportEmpty:visible(taskReport?.querySelector("[data-assignee-empty]")),
+      taskReportFilters:reportFilter ? Object.fromEntries(["query","status","project","priority"].map(key=>[key,reportFilter.elements[key]?.value])) : null,
+      taskReportQueryFocused:!!reportFilter && document.activeElement===reportFilter.elements.query,
+      visibleTabs:[...document.querySelectorAll("[data-support-tab]")].filter(visible).map(e=>e.dataset.supportTab),
+      visibleAdminControls:[...document.querySelectorAll("[data-admin-company],[data-admin-status],[data-support-assign-task]")].filter(visible).length,
+      timeReportScopes:[...view("reports")?.querySelectorAll('[name="scope"] option')||[]].map(e=>e.value),
+      timeReportUserFilter:!!view("reports")?.querySelector('[name="userIds"]'),
       company:admin?.querySelector("[data-admin-company]")?.value,
       status:admin?.querySelector("[data-admin-status]")?.value,
       adminTasks:[...admin?.querySelectorAll("[data-admin-task-company]")||[]].filter(visible)
@@ -361,8 +384,99 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
         await capture("tasks-"+width);return{width,documentWidth:value.documentWidth,navHeight:value.navHeight};
       });
     }
+    const adminRequests=requests().slice(before);
+    assert.equal(adminRequests.filter(value=>value.method!=="GET").length,0,
+      "Navigation must not mutate Tasks, timers or sessions");
+    let assigneeReadsStart;
+    await test("Assignee signs in to a personal Dashboard without previous Admin data or controls",async()=>{
+      await call("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+      const signIns=requests().filter(value=>value.path==="/api/signin").length;
+      await signInAssignee();
+      const value=await wait(value=>value.assigneeDashboard&&!value.personalLoading,"Personal Dashboard rendered");
+      assigneeReadsStart=requests().length;
+      assert.match(value.hash,/#support-portal\/STAFF\?view=dashboard$/);
+      assert.equal(requests().filter(value=>value.path==="/api/signin").length,signIns+1);
+      assert.deepEqual(value.assigneeMetrics,{outstanding:"1",overdue:"1",completed:"1",projects:"2"});
+      assert.equal(value.visibleAdminControls,0);
+      assert.ok(value.visibleTabs.includes("dashboard"));assert.ok(value.visibleTabs.includes("task-reports"));
+      assert.ok(!value.visibleTabs.some(tab=>["applications","messaging","tasks","new-task"].includes(tab)));
+      assert.ok(!value.assigneeDashboardTasks.includes("FIXTURE-NAV-B"));
+      assert.ok(value.assigneeDashboardTasks.includes("FIXTURE-NAV-A"));
+      await capture("assignee-dashboard");
+      return{role:"Assignee",currentAssignedTasks:2,previousAdminTaskAbsent:true,adminControls:0};
+    });
+    await test("Personal Reports support keyboard navigation, combined filters, empty results and Reset",async()=>{
+      await evaluate('(()=>{const e=document.querySelector(\'[data-support-tab="task-reports"]\');const d=e.closest("details");if(d)d.open=true;e.focus();return true})()');
+      await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r",unmodifiedText:"\r"});
+      await call("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+      let value=await wait(value=>value.active.includes("task-reports")&&value.taskReportFilters,"Keyboard Reports navigation");
+      assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-A","FIXTURE-NAV-C"]);
+      const selector='[data-support-view="task-reports"] [data-assignee-task-filters] ';
+      await evaluate('document.querySelector('+JSON.stringify(selector+'[name="query"]')+').focus();true');
+      await action(selector+'[name="query"]',"Alpha");
+      value=await inspect();assert.equal(value.taskReportQueryFocused,true,"Typing must retain report search focus");
+      await action(selector+'[name="status"]',"Open","change");
+      await action(selector+'[name="project"]',"FIXTURE-PROJECT-ALPHA","change");
+      await action(selector+'[name="priority"]',"High","change");
+      value=await inspect();assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-A"]);
+      await action(selector+'[name="priority"]',"Medium","change");
+      value=await inspect();assert.deepEqual(value.taskReportRows,[]);assert.equal(value.taskReportEmpty,true);
+      await click('[data-support-view="task-reports"] [data-assignee-filter-reset]');
+      value=await inspect();assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-A","FIXTURE-NAV-C"]);
+      assert.deepEqual(value.taskReportFilters,{query:"",status:"",project:"",priority:""});
+      assert.equal(value.visibleAdminControls,0);
+      return{keyboardNavigation:true,queryFocusRetained:true,combinedFilterFields:4,emptyAndReset:true};
+    });
+    await test("Assignee Reports retain filters across history navigation and restore their route on reload",async()=>{
+      await action('[data-support-view="task-reports"] [data-assignee-task-filters] [name="query"]',"Beta");
+      assert.deepEqual((await inspect()).taskReportRows,["FIXTURE-NAV-C"]);
+      await go("dashboard");await evaluate("history.back();true");
+      let value=await wait(value=>value.active.includes("task-reports"),"Assignee Reports history");
+      assert.equal(value.taskReportFilters.query,"Beta");assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-C"]);
+      const signIns=requests().filter(value=>value.path==="/api/signin").length;
+      await evaluate("window.__supportWorkspaceReloadMarker=true;true");
+      await call("Page.reload",{ignoreCache:true});
+      value=await wait(value=>!value.reloadMarker&&value.ready==="complete"&&value.auth==="authenticated"&&
+        value.active.includes("task-reports")&&!value.personalLoading,"Assignee Reports reload");
+      assert.match(value.hash,/#support-portal\/STAFF\?view=task-reports$/);
+      assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-A","FIXTURE-NAV-C"]);
+      assert.equal(value.visibleAdminControls,0);
+      assert.equal(requests().filter(value=>value.path==="/api/signin").length,signIns);
+      return{historyRetainsFilter:true,reloadRetainsRoute:true,reloadCredentialPosts:0};
+    });
+    await test("Assignee Dashboard opens historical Time Reports with only OWN scope",async()=>{
+      await go("dashboard");
+      await click('[data-support-view="dashboard"] [data-assignee-go="reports"]');
+      const value=await wait(value=>value.active.includes("reports")&&value.timeReportScopes.length,"Personal Time Reports");
+      assert.deepEqual(value.timeReportScopes,["OWN"]);assert.equal(value.timeReportUserFilter,false);
+      assert.equal(value.visibleAdminControls,0);
+      const reportRead=requests().filter(value=>value.path==="/api/support/time-reports").at(-1);
+      const currentOverview=requests().filter(value=>value.path==="/api/support/overview").at(-1);
+      assert.equal(reportRead.method,"GET");assert.equal(reportRead.token,currentOverview.token);
+      assert.equal(requests().slice(assigneeReadsStart).some(value=>value.path==="/api/support/time-reports/query"),false);
+      return{reportScopes:["OWN"],crossUserFilter:false,automaticQueries:0};
+    });
+    await test("Assignee Dashboard and Reports stay readable with long titles on narrow screens",async()=>{
+      const widths=[320,390];
+      for(const width of widths){
+        await call("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:true});
+        for(const tab of ["dashboard","task-reports"]){
+          await go(tab);
+          await evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))");
+          const value=await inspect();assert.ok(value.documentWidth<=width+1,JSON.stringify({tab,width,documentWidth:value.documentWidth}));
+          assert.equal(value.visibleAdminControls,0);
+          if(tab==="task-reports")assert.deepEqual(value.taskReportRows,["FIXTURE-NAV-A","FIXTURE-NAV-C"]);
+          await capture("assignee-"+tab+"-"+width);
+        }
+      }
+      return{widths,personalViews:["dashboard","task-reports"],horizontalOverflow:false};
+    });
+    const assigneeRequests=requests().slice(assigneeReadsStart);
+    assert.equal(assigneeRequests.filter(value=>value.method!=="GET").length,0,
+      "Personal Dashboard and Reports must not mutate business data or query other users");
+    assert.equal(assigneeRequests.some(value=>/\/admin\/|\/applications(?:\/|$)|\/messaging(?:\/|$)/.test(value.path)),false,
+      "Assignee navigation must not request Admin data");
     const newRequests=requests().slice(before);
-    assert.equal(newRequests.filter(value=>value.method!=="GET").length,0,"Navigation must not mutate Tasks, timers or sessions");
     record.requestCounts=Object.fromEntries([...new Set(newRequests.map(value=>value.path))]
       .map(path=>[path,newRequests.filter(value=>value.path===path).length]));
     record.passed=true;

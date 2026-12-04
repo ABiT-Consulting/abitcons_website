@@ -71,7 +71,7 @@ test("Internal task route requires verified Staff creation capability and never 
   assert.equal(supportTabFor(supportWorkspaceAccess(admin), "internal-task"), "internal-task");
   const readOnlyStaff = { ...staff, capabilities: ["staff:tasks:read"] };
   assert.equal(canCreateSupportInternalTask(readOnlyStaff), false);
-  assert.equal(supportTabFor(supportWorkspaceAccess(readOnlyStaff), "internal-task"), "my-tasks");
+  assert.equal(supportTabFor(supportWorkspaceAccess(readOnlyStaff), "internal-task"), "dashboard");
 });
 
 test("My Tasks filters consume only the shared catalog and render explicit revision and verified own time", () => {

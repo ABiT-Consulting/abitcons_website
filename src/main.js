@@ -1,6 +1,8 @@
 import { supportStaffActivityLabel } from "./support-activity-ui.js";
 import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
+import "./support-assignee-ui.css";
+import { renderSupportAssigneeDashboard, renderSupportAssigneeReports, patchSupportAssigneeTime } from "./support-assignee-ui.js";
 import { requestSupportApiResponse, withSupportPersonalReadDeadline, supportApiFallbackRouteKey, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
 import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./support-timer-display.js";
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
@@ -783,6 +785,13 @@ if (supportPortal) {
   const applyPremiumSearch = ({ fromInput = false } = {}) => {
     const input = topToolbar.querySelector("[data-premium-search]");
     const query = (input?.value || "").trim().toLowerCase();
+    if (activeSupportTabName === "dashboard" && verifiedSupportAccess.kind === "Assignee") return;
+    if (activeSupportTabName === "task-reports" && verifiedSupportAccess.kind === "Assignee") {
+      if (fromInput) personalReportFilters = { ...personalReportFilters, query: input?.value || "" };
+      else if (input) input.value = personalReportFilters.query || "";
+      renderAssigneeInsights();
+      return;
+    }
     if (activeSupportTabName === "my-tasks" && verifiedSupportAccess.isStaff) {
       if (fromInput) personalTaskFilters = { ...personalTaskFilters, query: input?.value || "" };
       else if (input) input.value = personalTaskFilters.query || "";
@@ -820,6 +829,14 @@ if (supportPortal) {
     const first = button.querySelector("span");
     if (first) first.innerHTML=icon(navIcons[button.dataset.supportTab]||"tasks");
   });
+  const assigneeReportsNav = document.createElement("button");
+  assigneeReportsNav.type = "button";
+  assigneeReportsNav.className = "support-app-nav__item";
+  assigneeReportsNav.dataset.supportTab = "task-reports";
+  assigneeReportsNav.hidden = true;
+  assigneeReportsNav.innerHTML = '<span aria-hidden="true">' + icon("tasks") + '</span><span>Reports</span>';
+  sidebarNav?.querySelector('[data-support-tab="account"]')?.before(assigneeReportsNav);
+  supportTabButtons.push(assigneeReportsNav);
   const sidebarLinks = document.createElement("div");
   sidebarLinks.className = "sp-sidebar-links";
   sidebarNav?.after(sidebarLinks);
@@ -866,6 +883,8 @@ if (supportPortal) {
   let personalTasks = [];
   let personalTaskOverview = null;
   let personalTaskFilters = {};
+  let personalReportFilters = {};
+  let personalInsightsRefreshError = "";
   let personalTaskError = "";
   let personalTaskLoading = false;
   let personalTimeState = {};
@@ -881,6 +900,12 @@ if (supportPortal) {
   supportViews[0]?.parentElement?.append(staffView);
   supportViews.push(staffView);
   const staffNav = devPulseNav.querySelector('[data-support-tab="my-tasks"]');
+  const assigneeReportsView = document.createElement("section");
+  assigneeReportsView.className = "support-view";
+  assigneeReportsView.dataset.supportView = "task-reports";
+  assigneeReportsView.hidden = true;
+  supportViews[0]?.parentElement?.append(assigneeReportsView);
+  supportViews.push(assigneeReportsView);
   const applicationsView = document.createElement("section");
   applicationsView.className = "support-view";
   applicationsView.dataset.supportView = "applications";
@@ -1698,6 +1723,14 @@ if (supportPortal) {
       ? permittedTab : verifiedSupportAccess.defaultTab;
     const previousTab = activeSupportTabName;
     activeSupportTabName = validTab;
+    const assigneeTitles = { dashboard: "My Dashboard", "task-reports": "My Reports", "my-tasks": "My Tasks",
+      tasks: "My Tasks", projects: "My Projects", account: "My Account", "internal-task": "New Internal Task",
+      time: "My Time", reports: "My Time Reports", assistant: "Assistant", install: "App Downloads" };
+    topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = verifiedSupportAccess.isAdmin
+      ? "Support Admin Center" : verifiedSupportAccess.kind === "Assignee"
+        ? assigneeTitles[validTab] || "My Work" : "Client Support Portal";
+    const toolbarSearch = topToolbar.querySelector(".support-premium-search");
+    if (toolbarSearch) toolbarSearch.hidden = verifiedSupportAccess.kind === "Assignee" && validTab === "dashboard";
     supportTabButtons.forEach((button) => {
       const active = button.dataset.supportTab === validTab;
       button.classList.toggle("is-active", active);
@@ -2100,6 +2133,88 @@ if (supportPortal) {
   adminPanel.hidden = true;
   const dashboardView = supportPortal.querySelector('[data-support-view="dashboard"]');
   dashboardView?.append(adminPanel);
+  const assigneeDashboardPanel = document.createElement("div");
+  assigneeDashboardPanel.className = "support-assignee-dashboard";
+  assigneeDashboardPanel.hidden = true;
+  dashboardView?.append(assigneeDashboardPanel);
+
+  const hasFreshAssigneeAccess = () => verifiedSupportAccess.kind === "Assignee" &&
+    Boolean(verifiedSupportUser && verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  const assigneeInsightOptions = () => ({
+    identity: verifiedSupportUser, loading: personalTaskLoading,
+    error: personalTaskError || personalInsightsRefreshError,
+    filters: personalReportFilters, timeState: personalTimeState,
+  });
+  const renderAssigneeInsights = () => {
+    const allowed = hasFreshAssigneeAccess();
+    const focused = assigneeReportsView.contains(document.activeElement) &&
+      document.activeElement.closest("[data-assignee-task-filters]") ? document.activeElement : null;
+    const name = focused?.name;
+    const submitted = focused?.matches('button[type="submit"]');
+    const cursor = name === "query" ? focused.selectionStart : null;
+    assigneeDashboardPanel.hidden = !allowed;
+    dashboardView?.classList.toggle("is-assignee-dashboard", allowed);
+    assigneeDashboardPanel.innerHTML = allowed
+      ? renderSupportAssigneeDashboard(personalTaskOverview, verifiedSupportUser, assigneeInsightOptions()) : "";
+    assigneeReportsView.innerHTML = allowed
+      ? renderSupportAssigneeReports(personalTaskOverview, verifiedSupportUser, assigneeInsightOptions()) : "";
+    if (!allowed) assigneeReportsView.hidden = true;
+    if (allowed && ["query", "status", "project", "priority"].includes(name)) {
+      const field = assigneeReportsView.querySelector('[data-assignee-task-filters] [name="' + name + '"]');
+      field?.focus({ preventScroll: true });
+      if (name === "query" && cursor !== null) field?.setSelectionRange(cursor, cursor);
+    } else if (allowed && submitted) {
+      assigneeReportsView.querySelector('[data-assignee-task-filters] button[type="submit"]')?.focus({ preventScroll: true });
+    }
+  };
+  const applyAssigneeReportFilters = event => {
+    if (!hasFreshAssigneeAccess()) return;
+    const form = event.target.closest("[data-assignee-task-filters]");
+    if (!form || event.type === "input" && event.target.name !== "query" ||
+        event.type === "change" && event.target.name === "query") return;
+    personalReportFilters = Object.fromEntries(new FormData(form));
+    const headerSearch = topToolbar.querySelector("[data-premium-search]");
+    if (headerSearch) headerSearch.value = personalReportFilters.query || "";
+    renderAssigneeInsights();
+  };
+  assigneeReportsView.addEventListener("input", applyAssigneeReportFilters);
+  assigneeReportsView.addEventListener("change", applyAssigneeReportFilters);
+  assigneeReportsView.addEventListener("submit", event => {
+    if (!event.target.closest("[data-assignee-task-filters]")) return;
+    event.preventDefault();
+    applyAssigneeReportFilters(event);
+  });
+  const handleAssigneeInsightClick = event => {
+    if (!hasFreshAssigneeAccess()) return;
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.hasAttribute("data-assignee-go")) {
+      activateSupportTab(button.dataset.assigneeGo); return;
+    }
+    if (button.hasAttribute("data-assignee-filter-reset")) {
+      personalReportFilters = {};
+      const headerSearch = topToolbar.querySelector("[data-premium-search]");
+      if (headerSearch) headerSearch.value = "";
+      renderAssigneeInsights();
+      assigneeReportsView.querySelector('[data-assignee-task-filters] [name="query"]')?.focus();
+      return;
+    }
+    if (button.hasAttribute("data-staff-refresh")) {
+      loadSupportOverview({ refreshTotals: true }); return;
+    }
+    if (button.hasAttribute("data-staff-open-task")) {
+      const catalog = supportMyTaskCatalog(personalTaskOverview);
+      const row = catalog.tasks.find(item => String(item.erpTaskId || item.id) === button.dataset.staffOpenTask);
+      if (!personalTaskLoading && !personalTaskError && !personalInsightsRefreshError &&
+          supportTaskCatalogActionable(catalog) && row && row.available !== false &&
+          row.assignedTo === verifiedSupportUser.erpUser &&
+          catalog.erpSite === verifiedSupportUser.erpSite && catalog.erpUser === verifiedSupportUser.erpUser) {
+        openSupportTask(button.dataset.staffOpenTask, personalTasks);
+      }
+    }
+  };
+  assigneeDashboardPanel.addEventListener("click", handleAssigneeInsightClick);
+  assigneeReportsView.addEventListener("click", handleAssigneeInsightClick);
 
   const markPersonalLoading = (root, loading) => {
     const card = root.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
@@ -2261,6 +2376,8 @@ if (supportPortal) {
     personalTasks = [];
     personalTaskOverview = null;
     personalTaskFilters = {};
+    personalReportFilters = {};
+    personalInsightsRefreshError = "";
     personalTaskError = "";
     personalTaskLoading = false;
     lastWorkspaceSyncAt = null;
@@ -2276,6 +2393,12 @@ if (supportPortal) {
     applicationsController.setIdentity(null, "");
     staffView.innerHTML = "";
     staffView.hidden = true;
+    assigneeDashboardPanel.innerHTML = "";
+    assigneeDashboardPanel.hidden = true;
+    assigneeReportsView.innerHTML = "";
+    assigneeReportsView.hidden = true;
+    assigneeReportsNav.hidden = true;
+    dashboardView?.classList.remove("is-assignee-dashboard");
     staffNav.hidden = true;
     devPulseNav.hidden = true;
     devPulseNav.open = false;
@@ -2356,8 +2479,6 @@ if (supportPortal) {
   syncCommandIdentity();
     syncSupportWorkspaceRoute(currentUser);
     setSupportAuthState("authenticated");
-    topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
-      ? "Support Admin Center" : access.isStaff ? "My Tasks" : "Client Support Portal";
     const profile = topToolbar.querySelector(".sp-top-name");
     const avatar = topToolbar.querySelector(".sp-top-avatar");
     if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
@@ -2385,8 +2506,10 @@ if (supportPortal) {
     personalTaskLoading = Boolean(myTasksLoading);
     personalTimeState = {};
     if (!access.isStaff) personalTotals.reset();
-    if (needsLanding) personalTaskFilters = {};
+    personalInsightsRefreshError = "";
+    if (needsLanding) { personalTaskFilters = {}; personalReportFilters = {}; }
     renderPersonalTasks();
+    renderAssigneeInsights();
     const assignmentNotice = myTasksLoading ? "Loading your assigned tasks…" :
       myTasksError || (access.isStaff ? supportMyTasksNotice(myTasks) : "");
     renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice, loading: personalTaskLoading,
@@ -2432,6 +2555,10 @@ if (supportPortal) {
       notice.textContent = text; notice.hidden = !text;
       notice.dataset.supportPersonalTimeLoading = state.loading ? "true" : "false";
     }
+    if (hasFreshAssigneeAccess()) {
+      patchSupportAssigneeTime(assigneeDashboardPanel, personalTaskOverview, verifiedSupportUser, assigneeInsightOptions());
+      patchSupportAssigneeTime(assigneeReportsView, personalTaskOverview, verifiedSupportUser, assigneeInsightOptions());
+    }
     // Patch only existing time cells/status: no table, tab, filter, dialog or
     // Time/internal/reply form is rerendered when this slow proof completes.
   };
@@ -2444,6 +2571,7 @@ if (supportPortal) {
     personalTaskLoading = false;
     roleRefreshRetries = 0;
     renderPersonalTasks();
+    renderAssigneeInsights();
     renderAdminPersonal(result.overview, { tasks: personalTasks,
       error: personalTaskError || supportMyTasksNotice(result.myTasks), loading: false,
       actionable: !personalTaskError && supportTaskCatalogActionable(supportMyTaskCatalog(result.myTasks)) });
@@ -2471,6 +2599,10 @@ if (supportPortal) {
       return { state: "retry" };
     }
     if (verifiedSessionToken === context.token && verifiedSupportUser) {
+      if (verifiedSupportAccess.kind === "Assignee") {
+        personalInsightsRefreshError = message;
+        renderAssigneeInsights();
+      }
       const feedback = verifiedSupportAccess.isStaff && lastWorkspaceSyncAt
         ? supportWorkspaceRefreshFeedback(error, formatSyncTime(lastWorkspaceSyncAt)) : null;
       if (feedback) {

@@ -35,14 +35,15 @@ const state = { signInGate: null, overviewGate: null, personalGate: null, totals
 let tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const staff = role !== "Client", admin = role === "Admin";
+  const clientCode = admin ? "ADMIN" : staff ? "STAFF" : role.toUpperCase();
   return { erpSite: site, erpUser: role.toLowerCase() + "@login-fixture.example.test",
     login: "fixture-" + role.toLowerCase(), name: "Fixture " + role, accountKind: staff ? "Staff" : "Client",
     roles: admin ? ["Admin", "Assignee"] : [role],
     capabilities: staff ? ["staff:tasks:read", "staff:task:create", "staff:time:record",
       ...(admin ? ["admin:manage"] : [])] : ["client:portal", "client:task:create"],
-    company: { name: "Synthetic Company", code: admin ? "ADMIN" : role.toUpperCase() },
+    company: { name: "Synthetic Company", code: clientCode },
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
-    clientCode: admin ? "ADMIN" : role.toUpperCase(), externalTimeTracking: null };
+    clientCode, externalTimeTracking: null };
 };
 const baseCatalog = user => state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
   erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
@@ -50,6 +51,7 @@ const baseCatalog = user => state.workspaceRegression ? workspaceRegressionCatal
   counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 }, errors: [], notices: [],
   missingTaskIds: [], missingProjectIds: [], tasks: [{ id: "FIXTURE-LOGIN-TASK", erpTaskId: "FIXTURE-LOGIN-TASK",
     title: "Synthetic login regression task", company: "Synthetic Company", projectId: "FIXTURE-PROJECT",
+    assignedTo: user.erpUser, assignedUsers: [user.erpUser],
     projectName: "Synthetic project", application: { id: "fixture-app", name: "Fixture application" },
     source: "INTERNAL", origin: "INTERNAL", status: "Open", stage: "Open", priority: "Medium",
     available: true, canStart: true, ownTimeSeconds: 0, ownTimeStatus: "verified" }] });
@@ -65,7 +67,8 @@ const personal = (user, includeOwnTime = true) => {
     ownTimeScopeRevision: digest(JSON.stringify([user.erpSite, user.erpUser, state.workspaceRegression,
       value.tasks.map(task => [task.id, task.status, task.projectId, task.application?.id])])) };
 };
-const overview = (user, includeOwnTime = true) => state.workspaceRegression ? workspaceRegressionOverview(user) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
+const overview = (user, includeOwnTime = true) => state.workspaceRegression ? ({ ...workspaceRegressionOverview(user),
+  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) }) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
   summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) });
 const send = (res, status, body) => {
@@ -113,6 +116,10 @@ const server = createServer(async (req, res) => {
           return send(res, 404, { error: "No saved synthetic request belongs to this account." });
         return send(res, 200, saved);
       }
+      if (state.workspaceRegression && req.method === "GET" && path === "/api/support/time-reports")
+        return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true,
+          externalTimeTracking: null, categories: ["WEB", "DESKTOP", "MOBILE"],
+          scopes: user.roles.includes("Admin") ? ["OWN", "TEAM"] : ["OWN"] });
       if (path === "/api/support/time")
         return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true, externalTimeTracking: null,
           serverNow: new Date().toISOString(), active: state.timeActive.map(row => ({
@@ -305,7 +312,7 @@ try {
 
     await freshLogin(); const assigneeRequestStart = calls.length; state.totalsGate = barrier();
     await submit("fixture-assignee");
-    await wait(value => value.workspace && value.active.includes("my-tasks") && !value.personalLoading, "Assignee dashboard before time totals");
+    await wait(value => value.workspace && value.active.includes("dashboard") && !value.personalLoading, "Assignee dashboard before time totals");
     for (let n = 0; n < 100 && !calls.slice(assigneeRequestStart).some(item =>
       item.path === "/api/support/my-tasks" && item.query === "?include_time=1"); n++) await delay(25);
     const assigneeReads = calls.slice(assigneeRequestStart).filter(item => item.path === "/api/support/my-tasks");
@@ -353,7 +360,7 @@ try {
     assert.equal(immediateLoginUx.screenshots.length, 2);
     immediateLoginUx.passed = true;
 
-    // Keep the sealed login checks unchanged; supplemental actual-bundle checks
+    // Preserve the ten login cases; supplemental actual-bundle checks
     // reuse this synthetic browser and publish their own independent register.
     assert.equal(record.checks.length, 10);
     await verifySupportWorkspaceBrowser({ call, evaluate, output, requests: () => calls,
@@ -361,7 +368,13 @@ try {
       holdTotals: seconds => {
         state.totalsGate = barrier(); state.totalsSeconds = seconds;
         return () => { state.totalsGate?.release(); state.totalsGate = null; };
-      }, setTimeRows: rows => { state.timeActive = structuredClone(rows); } });
+      }, setTimeRows: rows => { state.timeActive = structuredClone(rows); },
+      signInAssignee: async () => {
+        state.timeActive = []; state.totalsSeconds = 90;
+        await freshLogin(); await submit("fixture-assignee");
+        await wait(value => value.workspace && value.active.includes("dashboard") && !value.personalLoading,
+          "Assignee personal Dashboard");
+      } });
 
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;
