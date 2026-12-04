@@ -389,7 +389,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   // Keep the ERP session cookie in process memory, bound to a hashed support
   // token. It is never returned to the browser or written to SQLite.
   const privilegedErpSessions = new Map();
-  const fetchVerifiedUser = async (erpUser, verifiedCookie = "") => {
+  const fetchVerifiedUser = async (erpUser, verifiedCookie = "", assigneeCheckboxRequired = false) => {
     const resource = "/api/resource/User/" + encodeURIComponent(erpUser);
     try {
       return (await erpRequest("GET", resource)).data;
@@ -435,6 +435,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
             "name", "enabled", "username", "full_name", "email",
             "custom_support_admin", "custom_support_portal_enabled",
             "custom_support_customer",
+            ...(assigneeCheckboxRequired ? ["custom_support_assignee"] : []),
           ]),
         });
         try {
@@ -465,9 +466,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
   };
   const validateMappedUser = async (erpUser, verifiedCookie = "") => {
-    const doc = await fetchVerifiedUser(erpUser, verifiedCookie);
-    return resolveSupportIdentity(doc, { expectedErpUser: erpUser,
-      enrollment: enrollments.get(erpUser, doc) });
+    const policy = enrollments.policy();
+    const doc = await fetchVerifiedUser(erpUser, verifiedCookie, policy.mode === "ERP_ASSIGNEE_CHECKBOX");
+    // Enrollment and checkbox mode come from one current reviewed snapshot.
+    // A policy change while ERP was being read requires a fresh request.
+    const current = enrollments.context(erpUser, doc, { expectedPolicyRevision: policy.revision });
+    return resolveSupportIdentity(doc, { expectedErpUser: erpUser, enrollment: current.enrollment,
+      assigneeCheckboxRequired: current.policy.mode === "ERP_ASSIGNEE_CHECKBOX" });
   };
 
   // Frappe can accept the email ID while rejecting its short username.
@@ -1307,16 +1312,25 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const applicationOwners = async request => {
     const actor = request ? await requireSession(request) : null;
-    // Both explicit Admins and enabled Support users are candidates; every
-    // returned principal is then independently resolved using current enrollment.
-    const [supportUsers, adminUsers] = await Promise.all([
-      erpListAll("User", { fields: ["name", "enabled", "custom_support_portal_enabled"],
-        filters: [["enabled", "=", 1], ["custom_support_portal_enabled", "=", 1]] }),
-      erpListAll("User", { fields: ["name", "enabled", "custom_support_admin"],
-        filters: [["enabled", "=", 1], ["custom_support_admin", "=", 1]] }),
+    // Read only the supported candidate cohorts, then independently resolve
+    // each fresh identity. A reviewed rollout permits the optional third query;
+    // legacy ERP schemas never receive an unknown-field filter.
+    const policy = enrollments.policy();
+    const candidates = async field => {
+      const rows = await strictOptionRows("User", ["name", "enabled", field],
+        [["enabled", "=", 1], [field, "=", 1]]);
+      if (rows.some(user => ![1, true, "1"].includes(user.enabled) ||
+          ![1, true, "1"].includes(user[field]))) {
+        throw applicationError("The eligible Staff directory returned an unverified User projection.", 503);
+      }
+      return rows;
+    };
+    const [supportUsers, adminUsers, assigneeUsers] = await Promise.all([
+      candidates("custom_support_portal_enabled"),
+      candidates("custom_support_admin"),
+      policy.mode === "ERP_ASSIGNEE_CHECKBOX" ? candidates("custom_support_assignee") : Promise.resolve([]),
     ]);
-    const ids = [...new Set([...supportUsers, ...adminUsers].filter(user =>
-      user.enabled === 1 || user.enabled === true || user.enabled === "1").map(user => user.name))].sort();
+    const ids = [...new Set([...supportUsers, ...adminUsers, ...assigneeUsers].map(user => user.name))].sort();
     const owners = [];
     for (let offset = 0; offset < ids.length; offset += 5) {
       const batch = await Promise.all(ids.slice(offset, offset + 5).map(async id => {
@@ -1332,6 +1346,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         }
       }));
       owners.push(...batch.filter(Boolean));
+    }
+    if (enrollments.policy().revision !== policy.revision) {
+      throw applicationError("The eligible Staff policy changed. Refresh before continuing.", 503);
     }
     return owners;
   };

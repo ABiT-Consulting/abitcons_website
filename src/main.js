@@ -116,7 +116,7 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
     if (!response.ok) {
       const rawError = typeof data.error === "string" ? data.error : "";
       const message = /frappe\.exceptions\.PermissionError|frappe\.exceptions\.AuthenticationError/i.test(rawError)
-        ? "ERPNext refused the support account permission check. Please use your exact ERPNext username or ask your administrator to verify Support Admin access."
+        ? "ERPNext refused the support account permission check. Please use your exact ERPNext username or ask your administrator to verify your Support Portal access."
         : rawError ||
           (response.status === 429
             ? "Too many sign-in attempts. Please try again after the ERPNext rate limit expires."

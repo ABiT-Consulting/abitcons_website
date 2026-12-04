@@ -58,6 +58,7 @@ export function resolveSupportIdentity(doc, {
   expectedErpUser,
   enrollment,
   accountKindField = "custom_support_account_kind",
+  assigneeCheckboxRequired = false,
 } = {}) {
   const expected = trim(expectedErpUser);
   if (typeof expectedErpUser !== "string" || expectedErpUser !== expected ||
@@ -68,6 +69,14 @@ export function resolveSupportIdentity(doc, {
   }
   if (!/^custom_[a-zA-Z0-9_]+$/.test(accountKindField)) {
     throw denied("The support account kind field is not configured safely.");
+  }
+
+  if (typeof assigneeCheckboxRequired !== "boolean" ||
+      (assigneeCheckboxRequired && (!Object.hasOwn(doc, "custom_support_assignee") ||
+        ![null, false, true, 0, 1, "0", "1"].includes(doc.custom_support_assignee)))) {
+    throw Object.assign(new Error("The current ERP Assignee checkbox could not be verified."), {
+      status: 503, code: "SUPPORT_ASSIGNEE_FIELD_UNAVAILABLE",
+    });
   }
 
   const documentKind = accountKind(doc[accountKindField]);
@@ -86,6 +95,9 @@ export function resolveSupportIdentity(doc, {
 
   const isSupportAdmin = enabled(doc.custom_support_admin);
   const supportEnabled = enabled(doc.custom_support_portal_enabled);
+  // The optional field is authoritative only after a reviewed, site-bound
+  // schema/backfill rollout. Legacy deployments retain their existing model.
+  const isSupportAssignee = assigneeCheckboxRequired && enabled(doc.custom_support_assignee);
   const customer = trim(doc.custom_support_customer);
   let kind = enrollmentKind || documentKind;
 
@@ -97,7 +109,17 @@ export function resolveSupportIdentity(doc, {
       throw denied("The Support Admin account has a conflicting customer mapping.");
     }
     kind = "Staff";
+  } else if (isSupportAssignee) {
+    if (kind === "Client" || (customer && enrollmentKind !== "Staff")) {
+      throw denied("The Assignee account has a conflicting Client mapping.");
+    }
+    // A verified Assignee checkbox is explicit Staff enrollment. The existing
+    // Support Portal Enabled flag continues to govern the Client contract.
+    kind = "Staff";
   } else {
+    if (assigneeCheckboxRequired && kind === "Staff") {
+      throw denied("This ERP user is not enabled as a Support Assignee.");
+    }
     if (!supportEnabled) throw denied("This ERP user is not enabled for the support portal.");
     // Existing enrolled customer users keep their original Client contract.
     // A missing customer never turns an unprovisioned account into Staff.

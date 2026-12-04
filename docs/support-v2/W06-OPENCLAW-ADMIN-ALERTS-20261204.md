@@ -106,3 +106,17 @@ The recipient mobile number is only a contact address and does not create an ass
 Syntax and diff checks precede Azure execution. New focused tests cover contact identity/ambiguity and changes, strict native provider receipts, uncertain results, cutoff/backlog isolation, worker lane gating, and composition of the actual contact resolver with the transport. Only Azure Pipelines executes the suite and build.
 
 A successful synthetic suite proves the implemented code behavior under its fixtures. It does not prove the existing owner account is linked, messages are delivered, or a production activation occurred. Record the exact Azure result in the accompanying evidence checkpoint; W06 must not be marked Completed until required native acceptance is demonstrated.
+
+## Live status recheck — 4 December 2026, 20:40 Asia/Dubai
+
+The normal signed-in Admin Messaging page was read against installed production build10933, source `7acd033e46b966d0ec0c5ef657c2dd95754882d5`. Both normal read endpoints returned HTTP200 from `https://erp.abit.ai`-scoped Support identity:
+
+- `/api/support/admin/messaging/settings`: WhatsApp `configured=false`, `dispatchApproved=false`, `canEnable=false`, `enabled=false`, state `UNCONFIGURED`; worker `configured=false`, `canEnable=false`, `enabled=false`, state `UNAVAILABLE`.
+- `/api/support/admin/messaging`: `dispatchEnabled=false`, `nativeAcceptanceVerified=false`; the visible UI states that WhatsApp is **Not connected** and Support messaging is not active.
+- No settings PUT, new ticket, message send, credential/auth-storage read or native business change occurred. Both temporary inspection tabs were closed and the original Support tab/context were preserved.
+
+The existing recipient rule already matches the owner's clarification: every currently enabled ERP User with `custom_support_admin=1` is a candidate; `custom_support_portal_enabled` is not required for Admin eligibility. Native recipient verification and a usable, unambiguous ERP `User.mobile_no` still apply. This source behavior does not mean the inactive channel is sending messages.
+
+The requested separate **Assignee** checkbox is an identity/schema change tracked in `W02-identity.md`; it is independent of Admin notification eligibility. The current Linux browser has no authenticated ERP Desk session: the requested User form redirected to ERP login. No field installation, permission change or User entitlement was performed.
+
+Read-only evidence: `/srv/abit-dev-linux/support-portal-dev/logs/support-whatsapp-assignee-live-read-2026-12-04T16-40-55-389Z.json`.

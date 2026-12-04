@@ -158,3 +158,72 @@ test("issued identity and nested capabilities are immutable", () => {
   assert.throws(() => { result.capabilities.push(CAP.ADMIN); }, TypeError);
   assert.throws(() => { result.isSupportAdmin = true; }, TypeError);
 });
+
+test("reviewed checkbox rollout grants a checkbox-only Assignee without Client or Admin access", () => {
+  const identity = resolve(staffDoc({ custom_support_assignee: 1, custom_support_portal_enabled: 0 }), undefined,
+    { assigneeCheckboxRequired: true });
+  assert.deepEqual(identity.roles, ["Assignee"]);
+  assert.equal(identity.customer, "__SUPPORT_STAFF__");
+  for (const capability of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.OWN_TIME]) {
+    assert.equal(hasCapability(identity, capability), true);
+  }
+  for (const capability of [CAP.ADMIN, CAP.ADMIN_NOTIFY, CAP.CLIENT_PORTAL, CAP.CLIENT_CREATE]) {
+    assert.equal(hasCapability(identity, capability), false);
+  }
+});
+
+test("checkbox values cannot activate a legacy deployment before its reviewed rollout", () => {
+  deny(() => resolve(staffDoc({ custom_support_assignee: 1, custom_support_portal_enabled: 0 }), undefined));
+  const preserved = resolve(staffDoc({ custom_support_assignee: 0 }));
+  assert.deepEqual(preserved.roles, ["Assignee"], "pre-migration default0 must not silently revoke an approved legacy enrollment");
+});
+
+test("active unchecked Assignee revokes both reviewed Staff and old account-kind grants", () => {
+  const options = { assigneeCheckboxRequired: true };
+  for (const value of [0, "0", false, null]) {
+    deny(() => resolve(staffDoc({ custom_support_assignee: value }), staffEnrollment(), options));
+    deny(() => resolve(staffDoc({ custom_support_assignee: value, custom_support_account_kind: "Staff" }),
+      undefined, options));
+  }
+});
+
+test("active checkbox rollout retains Admin inheritance and unchanged Client capabilities", () => {
+  const options = { assigneeCheckboxRequired: true };
+  const admin = resolve(staffDoc({ custom_support_admin: 1, custom_support_assignee: 0,
+    custom_support_portal_enabled: 0 }), undefined, options);
+  assert.deepEqual(admin.roles, ["Admin", "Assignee"]);
+  const clientDoc = staffDoc({ custom_support_customer: "Fixture Customer", custom_support_assignee: 0 });
+  assert.deepEqual(resolve(clientDoc, undefined, options), resolve(clientDoc, undefined));
+});
+
+test("a checked Assignee cannot override a disabled principal or reviewed enrollment", () => {
+  const options = { assigneeCheckboxRequired: true };
+  deny(() => resolve(staffDoc({ enabled: 0, custom_support_assignee: 1 }), undefined, options));
+  deny(() => resolve(staffDoc({ custom_support_assignee: 1 }), staffEnrollment({ enabled: false }), options));
+});
+
+test("checked Assignee refuses conflicting Client mappings instead of broadening customer access", () => {
+  const options = { assigneeCheckboxRequired: true };
+  deny(() => resolve(staffDoc({ custom_support_assignee: 1, custom_support_customer: "Customer" }), undefined, options));
+  deny(() => resolve(staffDoc({ custom_support_assignee: 1, custom_support_account_kind: "Client",
+    custom_support_customer: "Customer" }), undefined, options));
+  deny(() => resolve(staffDoc({ custom_support_assignee: 1, custom_support_customer: "Customer" }),
+    staffEnrollment({ accountKind: "Client" }), options));
+});
+
+test("active checkbox omission or malformed projection is unavailable and never a legacy fallback", () => {
+  for (const document of [staffDoc(), staffDoc({ custom_support_assignee: undefined }),
+    staffDoc({ custom_support_assignee: "true" }), staffDoc({ custom_support_admin: 1 }),
+    staffDoc({ custom_support_customer: "Fixture Customer" })]) {
+    assert.throws(() => resolve(document, staffEnrollment(), { assigneeCheckboxRequired: true }),
+      { status: 503, code: "SUPPORT_ASSIGNEE_FIELD_UNAVAILABLE" });
+  }
+});
+
+test("backfilled approved Staff keeps exact identity and capabilities when checkbox mode activates", () => {
+  const before = resolve(staffDoc());
+  const after = resolve(staffDoc({ custom_support_assignee: 1 }), staffEnrollment(), { assigneeCheckboxRequired: true });
+  assert.deepEqual(after, before);
+  const revoked = staffDoc({ custom_support_assignee: 0 });
+  deny(() => resolve(revoked, staffEnrollment(), { assigneeCheckboxRequired: true }));
+});

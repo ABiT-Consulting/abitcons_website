@@ -186,3 +186,91 @@ test("Guest and invalid canonical principal IDs never create an Admin-bootstrap 
   }
   assert.equal(f.auditCount(), 0);
 });
+
+const checkboxPolicy = changes => ({ version: 1, state: "ACTIVE", fieldName: "custom_support_assignee",
+  schemaEvidenceSha256: "a".repeat(64), backfillEvidenceSha256: "b".repeat(64), ...changes });
+const checkboxConfiguration = changes => configuration({ assigneeCheckbox: checkboxPolicy(), ...changes });
+const checkboxResolve = (f, document) => {
+  const current = f.store.context(USER, document);
+  return resolveSupportIdentity(document, { expectedErpUser: USER, enrollment: current.enrollment,
+    assigneeCheckboxRequired: current.policy.mode === "ERP_ASSIGNEE_CHECKBOX" });
+};
+const policyReviews = f => f.db.prepare("SELECT * FROM support_assignee_policy_reviews ORDER BY review_id").all();
+
+test("reviewed checkbox policy is site-bound and does not create a cached grant for a checked user", t => {
+  const f = fixture(t, { initial: checkboxConfiguration({ principals: [] }) });
+  const checked = doc({ custom_support_assignee: 1, custom_support_portal_enabled: 0 });
+  assert.deepEqual(checkboxResolve(f, checked).roles, ["Assignee"]);
+  assert.equal(f.row(), undefined);
+  assert.equal(f.auditCount(), 0);
+  assert.equal(policyReviews(f).length, 1);
+  assert.equal(policyReviews(f)[0].erp_site, SITE);
+  checkboxResolve(f, checked);
+  assert.equal(policyReviews(f).length, 1, "the same reviewed policy is not duplicated");
+  assert.throws(() => checkboxResolve(f, { ...checked, custom_support_assignee: 0 }), { status: 403 });
+  const other = createSupportEnrollmentStore({ db: f.db, erpSite: "https://other-erp.test" });
+  assert.equal(other.policy().mode, "LEGACY");
+  assert.equal(other.get(USER, checked), undefined);
+});
+
+test("checkbox activation does not change existing principal rows and keeps a coherent policy snapshot", t => {
+  const f = fixture(t);
+  const before = f.store.get(USER, doc()), row = f.row();
+  f.write(checkboxConfiguration());
+  const policy = f.store.policy();
+  const context = f.store.context(USER, doc({ custom_support_assignee: 1 }),
+    { expectedPolicyRevision: policy.revision });
+  assert.deepEqual(context.enrollment, before);
+  assert.deepEqual(f.row(), row);
+  assert.equal(context.policy.mode, "ERP_ASSIGNEE_CHECKBOX");
+  assert.equal(f.auditCount(), 1);
+  f.write(checkboxConfiguration({ reviewId: "new-reviewed-rollout" }));
+  assert.throws(() => f.store.context(USER, doc({ custom_support_assignee: 1 }),
+    { expectedPolicyRevision: policy.revision }), { status: 503 });
+});
+
+test("an adopted checkbox policy cannot disappear or revert to legacy across a store restart", t => {
+  const f = fixture(t, { initial: checkboxConfiguration() });
+  f.store.policy();
+  f.write(configuration());
+  assert.throws(() => f.store.policy(), { status: 503 });
+  assert.throws(() => f.store.get(USER, doc()), { status: 503 });
+  const restarted = createSupportEnrollmentStore({ db: f.db, erpSite: SITE });
+  assert.throws(() => restarted.policy(), { status: 503 });
+  f.write(checkboxConfiguration());
+  assert.equal(f.store.policy().mode, "ERP_ASSIGNEE_CHECKBOX");
+  unlinkSync(f.path);
+  assert.throws(() => f.store.context(USER, doc({ custom_support_assignee: 1 })), { status: 503 });
+});
+
+test("malformed checkbox policy never enables lookup or records an adoption", t => {
+  const f = fixture(t);
+  for (const policy of [null, [], checkboxPolicy({ state: "LEGACY" }), checkboxPolicy({ fieldName: "roles" }),
+    checkboxPolicy({ schemaEvidenceSha256: "" }), checkboxPolicy({ backfillEvidenceSha256: "unverified" }),
+    checkboxPolicy({ arbitrary: true }), checkboxPolicy({ version: 2 })]) {
+    f.write(configuration({ assigneeCheckbox: policy }));
+    assert.throws(() => f.store.policy(), { status: 503 });
+  }
+  assert.equal(policyReviews(f).length, 0);
+  assert.equal(f.auditCount(), 0);
+});
+
+test("a policy review identifier cannot be reused for different schema or backfill evidence", t => {
+  const f = fixture(t, { initial: checkboxConfiguration() });
+  f.store.policy();
+  f.write(configuration({ assigneeCheckbox: checkboxPolicy({ backfillEvidenceSha256: "c".repeat(64) }) }));
+  assert.throws(() => f.store.policy(), { status: 503 });
+  assert.equal(policyReviews(f).length, 1);
+});
+
+test("removed or disabled reviewed principals stay denied even with an active checked Assignee", t => {
+  const f = fixture(t, { initial: checkboxConfiguration() });
+  const document = doc({ custom_support_assignee: 1 });
+  assert.deepEqual(checkboxResolve(f, document).roles, ["Assignee"]);
+  f.write(checkboxConfiguration({ reviewId: "principal-removed", principals: [] }));
+  assert.throws(() => checkboxResolve(f, document), { status: 403 });
+  assert.equal(f.row().enabled, 0);
+  f.write(checkboxConfiguration({ reviewId: "principal-disabled", principals: [entry({ enabled: false })] }));
+  assert.throws(() => checkboxResolve(f, document), { status: 403 });
+  assert.equal(policyReviews(f).length, 3);
+});

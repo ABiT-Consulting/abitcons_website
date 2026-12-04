@@ -48,9 +48,23 @@ The durable application request ID is `c45985eb-3199-457d-87d4-51641eb02d89`. It
 - Before a new manual time request, obtain a fresh authoritative time/catalog read with a 15-second bound. Preserve the entered draft on validation/read failure. Retain existing uncertain request IDs/payloads and server-side interval/ownership validation.
 - Add explicit saved-request recovery using the existing owner-scoped GET endpoint. Recovering a receipt must not automatically Interpret or Execute a command or persist credentials/prompts. Show and accept a new lookup only when the command workflow is configured; preserve the existing pending-request recovery path.
 
-These source changes require exact Azure 194 validation and a separately authorized production release. They are not part of live build 10933 merely because they exist in the development folder.
+These source changes passed the exact Azure 194 validation recorded below and still require a separately authorized production release. Live build 10933 does not include them.
 
-## Exact validation checkpoint
+## Validation outcome for candidate 10952
+
+The earlier queued run completed successfully at **20:04:40 Asia/Dubai** on 4 December 2026; the fresh Azure read at 20:36:47 bound definition 194/build 10952 to exact source `3ee2026e8d207e738726abe2d7d37b232427b25b`.
+
+- TestRun 1002661: **1,314/1,314 passed**, with zero failures, errors or skips.
+- Workspace browser 19/19; login 10/10 plus immediate-login 5/5; assignment 5/5; installed Azure preview 10/10.
+- Component captures 32/32 passed automated checks. All 8 selected desktop/mobile Assistant/My Time screenshots were visually reviewed without an observed layout regression.
+- npm audit: zero vulnerabilities.
+- Artifacts: candidate 6173, evidence 6174, PDF 6171 and PWA 6172. No production deployment occurred.
+
+Evidence artifact 6174 yielded 16 selected files with verified sizes and hashes. The candidate archive did not support HTTP range retrieval, so its manifest/payload bytes were not independently downloaded or verified; the helper retained `CANDIDATE_RANGE_UNSUPPORTED` without a full-archive fallback. The authenticated Azure seal log records 3,493 files, manifest SHA-256 `9f22575ebe4e98149d4baece7d2ab518c9d507861186d376aa985c0e5808a5b9` and content digest `c777ac771fa9073bb40b17e10f8f8f9557ab02c602c8090a24c886235a5892b5`.
+
+Review receipts: `azure-hotfix-10952-selected-artifact-review-20261204T164336Z.json` and `azure-hotfix-10952-selected-visual-review-20261204T164607Z.json` in the existing logs directory. This validation belongs only to source 3ee2026e; subsequent Assignee-checkbox changes require their own exact Azure run.
+
+## Historical queue checkpoint — before build 10952 execution
 
 Candidate source is [3ee2026e8d207e738726abe2d7d37b232427b25b](https://github.com/ABiT-Consulting/abitcons_website/commit/3ee2026e8d207e738726abe2d7d37b232427b25b), including the earlier manual-draft/background-refresh/receipt changes in `acfb166a`. [Azure 194 build 10952](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10952) was queued at **19:34:12 Asia/Dubai** on 4 December 2026.
 

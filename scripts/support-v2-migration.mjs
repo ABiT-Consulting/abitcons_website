@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkItemRegistry, normalizeErpSite } from '../server/support-work-items.js';
 import { createApplicationRegistry } from '../server/support-applications.js';
+import { createSupportEnrollmentStore } from '../server/support-enrollments.js';
 import { createInternalTaskWorkflow } from '../server/support-internal-create.js';
 import { createClientIntakeWorkflow } from '../server/support-client-intake.js';
 import { createTicketNotificationOutbox } from '../server/support-ticket-outbox.js';
@@ -206,6 +207,8 @@ export function compareCandidatePreservation(before, after) {
 const noProvider = () => fail('REHEARSAL_NATIVE_OPERATION_FORBIDDEN');
 function initializeSupportClone(db, erpSite) {
   createWorkItemRegistry({ db, erpSite }); createApplicationRegistry({ db, erpSite });
+  // Add only the identity schema; no manifest is loaded and no principal/policy grant is written.
+  createSupportEnrollmentStore({ db, erpSite });
   createInternalTaskWorkflow({ db, erpSite, providers: { validate: noProvider, createTask: noProvider,
     bindPrivateTask: noProvider, ensureAssignment: noProvider } });
   createClientIntakeWorkflow({ db, erpSite, providers: { validate: noProvider, createTask: noProvider,

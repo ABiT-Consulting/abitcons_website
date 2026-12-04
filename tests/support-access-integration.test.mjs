@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "../server/erp-support.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
+import { supportWorkspaceAccess, renderSupportDevPulseNavigation, renderSupportMyTasks } from "../src/support-staff-ui.js";
 
 const SITE = "https://support-access-erp.test";
 const CLIENT = "client@fixture.test";
@@ -26,7 +27,7 @@ const statusIs = status => error => error.status === status;
 const hidden = error => error.status === 404 && error.message === "Task not found.";
 
 async function withFixture(run, config = {}) {
-  const { enrollStaff = true } = config;
+  const { enrollStaff = true, assigneeCheckbox = false } = config;
   const directory = mkdtempSync(join(tmpdir(), "support-access-fixture-"));
   const dbPath = join(directory, "candidate.sqlite");
   const enrollmentPath = join(directory, "enrollments.json");
@@ -47,6 +48,8 @@ async function withFixture(run, config = {}) {
     version: 1, erpSite: SITE, reviewId: "fixture-enrollment-v1",
     reviewedBy: "reviewer@fixture.test",
     principals: enrollStaff ? [{ erpUser: STAFF, accountKind: "Staff", enabled: true }] : [],
+    ...(assigneeCheckbox ? { assigneeCheckbox: { version: 1, state: "ACTIVE", fieldName: "custom_support_assignee",
+      schemaEvidenceSha256: "a".repeat(64), backfillEvidenceSha256: "b".repeat(64) } } : {}),
   };
   writeFileSync(enrollmentPath, JSON.stringify(manifest));
   const users = {
@@ -59,6 +62,11 @@ async function withFixture(run, config = {}) {
     "other@fixture.test": { name: "other@fixture.test", username: "worker-other", full_name: "Other Fixture",
       enabled: 1, custom_support_portal_enabled: 1, custom_support_customer: "Fixture Customer B" },
   };
+  if (assigneeCheckbox) {
+    Object.values(users).forEach(user => { user.custom_support_assignee = 0; });
+    users[STAFF].custom_support_assignee = 1;
+    users[STAFF].custom_support_portal_enabled = 0;
+  }
   const projects = [
     { name: "PROJECT-A", project_name: "Client A Support", custom_support_customer: COMPANY,
       company: ERP_COMPANY, is_active: "Yes", status: "Open", percent_complete: 99 },
@@ -100,6 +108,7 @@ async function withFixture(run, config = {}) {
   };
   const bytes = Buffer.from("private attachment fixture");
   const events = [];
+  const controls = { userList: null, userDocument: null };
   let createdCount = 0;
   let service;
   let seedDb;
@@ -115,7 +124,7 @@ async function withFixture(run, config = {}) {
     const body = typeof options.body === "string" && options.headers?.["Content-Type"] === "application/json"
       ? JSON.parse(options.body) : null;
     events.push({ origin: url.origin, path: url.pathname, method, filters, body, headers: options.headers,
-      redirect: options.redirect });
+      redirect: options.redirect, fieldnames: JSON.parse(url.searchParams.get("fieldname") || "[]") });
     assert.equal(url.origin, SITE, "The fixture never permits a real or foreign network request.");
     if (url.pathname === "/api/method/login") {
       const form = new URLSearchParams(String(options.body));
@@ -130,11 +139,24 @@ async function withFixture(run, config = {}) {
       const match = cookie.match(/sid=fixture-([^;]+)/);
       return jsonResponse(200, { message: match ? decodeURIComponent(match[1]) : "Guest" });
     }
+    if (url.pathname === "/api/method/frappe.client.get_value") {
+      assert.ok(options.headers?.Cookie, "the Administrator fallback uses only its own password-authenticated session");
+      const selected = JSON.parse(url.searchParams.get("filters") || "{}");
+      const fields = JSON.parse(url.searchParams.get("fieldname") || "[]");
+      assert.deepEqual(selected, { name: "Administrator" });
+      const document = users.Administrator;
+      return jsonResponse(200, { message: Object.fromEntries(fields.filter(field =>
+        Object.hasOwn(document, field)).map(field => [field, document[field]])) });
+    }
     if (url.pathname.startsWith("/api/resource/User/")) {
       const principal = decodeURIComponent(url.pathname.slice("/api/resource/User/".length));
+      const intercepted = await controls.userDocument?.({ principal, document: users[principal], url, options });
+      if (intercepted !== undefined) return intercepted;
       return users[principal] ? jsonResponse(200, { data: users[principal] }) : jsonResponse(404, {});
     }
     if (url.pathname === "/api/resource/User") {
+      const intercepted = await controls.userList?.({ filters, url });
+      if (intercepted !== undefined) return intercepted;
       return jsonResponse(200, { data: page(Object.values(users).filter(row => matches(row, filters)), url) });
     }
     if (url.pathname === "/api/resource/Project") {
@@ -260,7 +282,7 @@ async function withFixture(run, config = {}) {
       return { ...response, handled, text: response.bytes.toString() };
     };
     await run({ service, registry, seedDb, dbPath, directory, manifest, enrollmentPath, users, projects,
-      tasks, todos, files, bytes, events, login, route });
+      tasks, todos, files, bytes, events, controls, login, route });
   } finally {
     service?.close();
     seedDb?.close();
@@ -523,5 +545,134 @@ test("unauthenticated, wrong-site and invalid route requests cannot reach ERP ta
     const afterLogin = events.length;
     await assert.rejects(() => service.overview(request), statusIs(401));
     assert.equal(events.length, afterLogin);
+  });
+});
+
+test("checked Assignee login opens DevPulse and returns only exact native assigned tasks", async () => {
+  await withFixture(async ({ service, login, events }) => {
+    const { identity, request } = await login(STAFF);
+    assert.deepEqual(identity.roles, ["Assignee"]);
+    assert.equal(identity.clientCode, "STAFF");
+    const access = supportWorkspaceAccess(identity);
+    assert.equal(access.defaultTab, "my-tasks");
+    assert.equal(access.canRecordTime, true);
+    const navigation = renderSupportDevPulseNavigation({ access, expanded: true });
+    assert.match(navigation, /data-support-devpulse-nav open/);
+    assert.match(navigation, />DevPulse<\/span>/);
+    const visibleTabs = [...navigation.matchAll(/<button\b([^>]*)>/g)].filter(([, attributes]) =>
+      !/(?:^|\s)hidden(?:\s|$)/.test(attributes)).map(([, attributes]) =>
+      attributes.match(/data-support-tab="([^"]+)"/)?.[1]);
+    assert.deepEqual(visibleTabs, ["my-tasks", "internal-task", "time", "reports", "assistant", "install"]);
+    const overview = await service.overview(request);
+    assert.deepEqual(overview.tasks.map(task => task.id), [IDS.staff]);
+    assert.deepEqual((await service.myTasks(request)).tasks.map(task => task.id), [IDS.staff]);
+    const before = events.length;
+    await assert.rejects(() => service.getTask(request, IDS.spoof), hidden);
+    await assert.rejects(() => service.getAssignmentOptions(request), statusIs(403));
+    assert.equal(events.slice(before).some(event => event.method !== "GET"), false);
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("Admin assignment and team-report choices include checkbox-only Assignees and exclude Clients", async () => {
+  await withFixture(async ({ service, login, events }) => {
+    const { request } = await login(ADMIN);
+    const assigned = await service.getAssignmentOptions(request);
+    assert.equal(assigned.complete, true);
+    assert.deepEqual(assigned.assignees.map(user => user.erpUser).sort(), [ADMIN, STAFF].sort());
+    const report = await service.getReportOptions(request);
+    assert.deepEqual(report.users.map(user => user.erpUser).sort(), [ADMIN, STAFF].sort());
+    assert.ok(events.some(event => event.path === "/api/resource/User" &&
+      event.filters.some(filter => filter[0] === "custom_support_assignee" && filter[2] === 1)));
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("unchecked Assignee revokes an existing session before task or timer access", async () => {
+  await withFixture(async ({ service, login, users, events }) => {
+    const { request } = await login(STAFF);
+    users[STAFF].custom_support_assignee = 0;
+    const before = events.length;
+    await assert.rejects(() => service.myTasks(request), statusIs(403));
+    await assert.rejects(() => service.getTask(request, IDS.staff), statusIs(403));
+    await assert.rejects(() => service.getTimeState(request), statusIs(403));
+    assert.equal(events.slice(before).some(event =>
+      event.path === "/api/resource/ToDo" || event.path.startsWith("/api/resource/Task")), false);
+    assert.equal(events.slice(before).some(event => event.method !== "GET"), false);
+    const { request: client } = await login(CLIENT);
+    assert.equal((await service.getTask(client, IDS.visible)).task.id, IDS.visible);
+  }, { assigneeCheckbox: true });
+});
+
+test("checkbox-only Assignee without assignments gets an empty My Tasks list", async () => {
+  await withFixture(async ({ service, login, todos }) => {
+    for (let i = todos.length - 1; i >= 0; i--) if (todos[i].allocated_to === STAFF) todos.splice(i, 1);
+    const { request, identity } = await login(STAFF);
+    const own = await service.myTasks(request);
+    assert.deepEqual(own.tasks, []);
+    assert.equal(own.summary.totalTasks, 0);
+    const rendered = renderSupportMyTasks(own, { name: identity.name });
+    assert.match(rendered, /No tasks are currently/);
+    assert.doesNotMatch(rendered, /TASK-ADMIN|TASK-OTHER-CUSTOMER|TASK-SPOOF/);
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("an incomplete Assignee directory response never becomes a complete empty eligible list", async () => {
+  await withFixture(async ({ service, login, controls }) => {
+    const { request } = await login(ADMIN);
+    for (const response of [
+      jsonResponse(200, { data: null }),
+      jsonResponse(200, { data: [{ name: STAFF, enabled: 1 }] }),
+      jsonResponse(200, { data: [{ name: STAFF, enabled: 1, custom_support_assignee: 1 },
+        { name: STAFF, enabled: 1, custom_support_assignee: 1 }] }),
+    ]) {
+      controls.userList = ({ filters }) => filters.some(filter => filter[0] === "custom_support_assignee")
+        ? response.clone() : undefined;
+      await assert.rejects(() => service.getAssignmentOptions(request), statusIs(503));
+    }
+    controls.userList = null;
+    controls.userDocument = ({ principal, document }) => {
+      if (principal !== STAFF) return undefined;
+      const copy = { ...document }; delete copy.custom_support_assignee;
+      return jsonResponse(200, { data: copy });
+    };
+    await assert.rejects(() => service.getAssignmentOptions(request), statusIs(503));
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("a policy change during the fresh User read cannot mix old mode with new enrollment", async () => {
+  await withFixture(async ({ service, login, controls, manifest, enrollmentPath }) => {
+    const { request } = await login(STAFF);
+    controls.userDocument = ({ principal }) => {
+      if (principal === STAFF) writeFileSync(enrollmentPath,
+        JSON.stringify({ ...manifest, reviewId: "policy-changed-during-read" }));
+      return undefined;
+    };
+    await assert.rejects(() => service.myTasks(request), statusIs(503));
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("active-mode built-in Administrator fallback includes the canonical unchecked Assignee field", async () => {
+  await withFixture(async ({ service, login, users, controls, events }) => {
+    users.Administrator = { ...users[ADMIN], name: "Administrator", username: "Administrator" };
+    controls.userDocument = ({ principal }) => principal === "Administrator"
+      ? jsonResponse(403, { message: "Synthetic direct User read denied" }) : undefined;
+    const { identity, request } = await login("Administrator");
+    assert.deepEqual(identity.roles, ["Admin", "Assignee"]);
+    assert.deepEqual((await service.requireSession(request)).roles, ["Admin", "Assignee"]);
+    const fallback = events.filter(event => event.path === "/api/method/frappe.client.get_value");
+    assert.ok(fallback.length >= 2);
+    assert.ok(fallback.every(event => event.fieldnames.includes("custom_support_assignee")));
+  }, { assigneeCheckbox: true, enrollStaff: false });
+});
+
+test("legacy ERP Staff choices do not query the absent Assignee checkbox", async () => {
+  await withFixture(async ({ service, login, controls, events }) => {
+    controls.userList = ({ filters }) => {
+      assert.equal(filters.some(filter => filter[0] === "custom_support_assignee"), false);
+      return undefined;
+    };
+    const { request } = await login(ADMIN);
+    assert.deepEqual((await service.getAssignmentOptions(request)).assignees.map(user => user.erpUser).sort(),
+      [ADMIN, STAFF].sort());
+    assert.equal(events.some(event => event.fieldnames.includes("custom_support_assignee")), false);
   });
 });

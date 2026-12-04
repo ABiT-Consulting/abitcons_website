@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync, lstatSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, lstatSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createWorkItemRegistry } from '../server/support-work-items.js';
 import { createApplicationRegistry } from '../server/support-applications.js';
+import { createSupportEnrollmentStore } from '../server/support-enrollments.js';
 import { createClientIntakeWorkflow } from '../server/support-client-intake.js';
 import { TimeSessionStore } from '../server/vendor/devpulse/time-session-store.mjs';
 import { SharedTimeService } from '../server/vendor/devpulse/shared-time.mjs';
@@ -90,6 +91,8 @@ test('W14 online backup includes WAL and rehearses W07 approval upgrade, idempot
       assert.equal(result.before.tables.find(table => table.name === 'preserved_history').count, 8);
       assert.equal(result.after.tables.find(table => table.name === 'support_ticket_notification_events').count, 0);
       assert.equal(result.after.tables.find(table => table.name === 'support_message_deliveries').count, 0);
+      assert.equal(result.after.tables.find(table => table.name === 'support_assignee_policy_reviews').count, 0);
+      assert.equal(result.after.tables.find(table => table.name === 'support_principal_enrollments').count, 0);
       assert.deepEqual(snapshot(db), original);
       assert.match(db.prepare("SELECT sql FROM sqlite_schema WHERE name='support_client_tickets'").get().sql, /approval_state='PENDING_REVIEW'/);
       const migrated = new DatabaseSync(result.paths.candidate);
@@ -305,5 +308,39 @@ test('W14 adds current W10 columns without reclassifying old binding or altering
         assert.equal(intent.native_schema_json, null); assert.equal(intent.segments_json, null);
       } finally { migrated.close(); }
     } finally { store.db.close(); }
+  });
+});
+
+test('W14 additive identity migration preserves existing enrollment and adopted checkbox policy through replay', async () => {
+  await temporary(async directory => {
+    const source = join(directory, 'support.sqlite'), db = supportFixture(source);
+    const enrollmentPath = join(directory, 'reviewed-enrollment.json');
+    const user = 'staff@fixture.test';
+    writeFileSync(enrollmentPath, JSON.stringify({
+      version: 1, erpSite: SITE, reviewId: 'synthetic-checkbox-policy', reviewedBy: 'synthetic-reviewer',
+      principals: [{ erpUser: user, accountKind: 'Staff', enabled: true }],
+      assigneeCheckbox: { version: 1, state: 'ACTIVE', fieldName: 'custom_support_assignee',
+        schemaEvidenceSha256: 'a'.repeat(64), backfillEvidenceSha256: 'b'.repeat(64) },
+    }));
+    try {
+      const store = createSupportEnrollmentStore({ db, erpSite: SITE, manifestPath: enrollmentPath });
+      store.context(user, { name: user, enabled: 1, custom_support_assignee: 1 });
+      const original = snapshot(db);
+      const result = await rehearseCandidateMigration({
+        sourcePath: source, outputDirectory: join(directory, 'rehearsal'), manifest: manifest(),
+      });
+      assert.equal(result.verified, true);
+      assert.equal(result.originalUnchanged, true);
+      assert.equal(result.restoreExact, true);
+      assert.equal(result.replayIdempotent, true);
+      assert.equal(result.nativeOperations, 0);
+      for (const name of ['support_principal_enrollments', 'support_principal_audit', 'support_assignee_policy_reviews']) {
+        const before = result.before.tables.find(table => table.name === name);
+        const after = result.after.tables.find(table => table.name === name);
+        assert.equal(before.count, 1);
+        assert.equal(after.rowDigest, before.rowDigest);
+      }
+      assert.deepEqual(snapshot(db), original);
+    } finally { db.close(); }
   });
 });
