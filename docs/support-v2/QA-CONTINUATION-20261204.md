@@ -18,7 +18,7 @@ The report confirms current native existence, Draft classification, scoped IDs/c
 
 ## Executed live read-only checks
 
-All **8 of 8** progressive-loading checks passed against the exact installed build10933:
+All **8 of 8** progressive-loading checks passed against the exact installed build 10933:
 
 - Fresh assigned-task API completed in **402 ms**; **106** usable task rows rendered approximately **434 ms** after request start.
 - Historical verified totals arrived in **8.09 seconds**, while the task rows were already usable.
@@ -27,6 +27,14 @@ All **8 of 8** progressive-loading checks passed against the exact installed bui
 - Exact deployed build, actor and stopped timer identity were preserved.
 - No non-read business API request or relevant JavaScript exception occurred.
 - Only the temporary check tab was closed.
+
+## Targeted original UI rechecks
+
+A further **12 of 12** live assertions passed on exact build 10933, including three checks that no non-read API attempt occurred. The measured UI paths covered the exact Sign in submit-button keyboard focus; the semantic welcome heading and password-recovery target; all 188 Staff task cards at 320, 390 and 768 CSS-pixel viewports; the tablet navigation with DevPulse expanded; browser Back/Forward and a full My Time reload; and reversed report dates with retained inputs and linked validation. Invalid dates caused no report-query POST.
+
+The login focus, 320 px task content and 768 px navigation screenshots were visually reviewed. These are browser-emulated viewport observations, not physical-device acceptance. All temporary tabs and the isolated signed-out context were removed, with the original tab/context preserved. The initial Staff cleanup sample preceded asynchronous tab disappearance; a separate receipt independently verified cleanup.
+
+The exact original HTTP HEAD redirect also passed: HTTP308 to `https://support.abit.ai/`, zero body bytes, 52.8 ms. Alongside the earlier GET observation, this completes that narrow redirect check.
 
 ## Assistant transport interruption
 
@@ -38,9 +46,23 @@ The durable application request ID is `c45985eb-3199-457d-87d4-51641eb02d89`. It
 
 - Preserve reading position during same-account background workspace refresh; keep intentional tab-navigation and initial-landing scroll behavior.
 - Before a new manual time request, obtain a fresh authoritative time/catalog read with a 15-second bound. Preserve the entered draft on validation/read failure. Retain existing uncertain request IDs/payloads and server-side interval/ownership validation.
-- Add explicit saved-request recovery using the existing owner-scoped GET endpoint. Recovering a receipt must not automatically Interpret or Execute a command or persist credentials/prompts.
+- Add explicit saved-request recovery using the existing owner-scoped GET endpoint. Recovering a receipt must not automatically Interpret or Execute a command or persist credentials/prompts. Show and accept a new lookup only when the command workflow is configured; preserve the existing pending-request recovery path.
 
-These source changes require exact Azure194 validation and a separately authorized production release. They are not part of live build10933 merely because they exist in the development folder.
+These source changes require exact Azure 194 validation and a separately authorized production release. They are not part of live build 10933 merely because they exist in the development folder.
+
+## Exact validation checkpoint
+
+Candidate source is [3ee2026e8d207e738726abe2d7d37b232427b25b](https://github.com/ABiT-Consulting/abitcons_website/commit/3ee2026e8d207e738726abe2d7d37b232427b25b), including the earlier manual-draft/background-refresh/receipt changes in `acfb166a`. [Azure 194 build 10952](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10952) was queued at **19:34:12 Asia/Dubai** on 4 December 2026.
+
+At the final bounded monitor read at **19:50:43 Asia/Dubai**, the run remained `notStarted`, with no assigned worker, active execution step, test result or artifact result. The server-side checkpoint succeeded. Exact agent request 26170 reported **Microsoft-Hosted Private parallelism exhausted: current 1, maximum 1**, and queue position 8 at 19:44:52. This is a hosted-capacity delay; no application test failure has occurred. The existing run remains queued. The 15-minute observer process finished cleanly and is no longer monitoring.
+
+Superseded build 10950 was canceled while still awaiting execution after the availability correction was reviewed; Azure confirmed completed/canceled, zero test runs and zero artifacts. The original queue/cancellation evidence is retained.
+
+Source syntax, whitespace checks and independent static review passed. The full application suite was not run locally: the workspace requires Azure validation, and approximately 41.4 GiB available storage remains below its 45 GiB local full-build guard. No queue/pool/billing configuration, unrelated build, protected state or production runtime was changed for this candidate.
+
+Exact successful-build artifact retrieval is prepared and gated on build 10952/source 3ee2026e. Artifact identity, browser receipts and selected screenshots still require review after the hosted run succeeds. Production release approval applies to that concrete validated candidate; it has not been requested or executed while validation is pending.
+
+The source commit above is the candidate identity. Any later documentation-only commit records this checkpoint and must not be represented as the executed application source.
 
 ## Operational evidence
 
@@ -52,12 +74,121 @@ Evidence remains in the existing `support-portal-dev/logs` location:
 - `support-continuation-native-report-20261204.json`
 - `azure-hotfix-10933-live-assistant-2026-12-04T15-14-46-716Z.json`
 
-The original exhaustive build10911 audit and failed Assistant attempt remain unchanged. Current Ruman acceptance is Admin plus Assignee; ordinary non-Admin Assignee, Client, real message delivery and physical device acceptance remain separate. No W package is marked Completed by these narrow checks.
+The original exhaustive build 10911 audit and failed Assistant attempt remain unchanged. Current Ruman acceptance is Admin plus Assignee; ordinary non-Admin Assignee, Client, real message delivery and physical device acceptance remain separate. No W package is marked Completed by these narrow checks.
 
 ## Additional public HTTP coverage
 
-The prepared 33-case public release check executed on exact build10933. Its original immutable result records **31 Passed, 1 Failed assertion and 1 Blocked**. Current JS/CSS hashes, HTTP redirects/origin protection, malformed-input rejection, missing resources and anonymous API denial passed. The failed HEAD assertion required a positive Content-Length, although the observed response was HTTP200 HTML, no-store, nosniff and zero body bytes. [RFC9110 section8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) makes that header optional for HEAD; its absence alone is not an application defect. The original failed result is retained rather than rewritten. The incomplete UTF-8 path produced no complete response and remains an explicit edge-case verification gap.
+The prepared 33-case public release check executed on exact build 10933. Its original immutable result records **31 Passed, 1 Failed assertion and 1 Blocked**. Current JS/CSS hashes, HTTP redirects/origin protection, malformed-input rejection, missing resources and anonymous API denial passed. The failed HEAD assertion required a positive Content-Length, although the observed response was HTTP200 HTML, no-store, nosniff and zero body bytes. [RFC9110 section8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6) makes that header optional for HEAD; its absence alone is not an application defect. The original failed result is retained rather than rewritten. Independent public curl subsequently reproduced HTTP520 for the same incomplete-percent-escape path `/%E0%A4%A`; the exact installed Node origin returned HTTP400 `SUPPORT_REQUEST_PATH_INVALID`. The application parser therefore rejected the path correctly. The remaining failure is upstream of Node, between Cloudflare and the Windows origin adapter; the available evidence does not distinguish those components. No source correction or production proxy change is justified by this observation.
 
 Fresh normal My Time reads also verified no active single/shared timers and no ledger conflict. Existing QA Tasks06515/06516 were visible and eligible under the current General Work mapping. No new QA Task, assignment, timer or Timesheet was created. The prepared bounded native-mutation preflight remains incomplete, and Create & Start is separately constrained by the existing native notification policy.
 
-Source regressions add six manual-preflight/draft tests, ten saved-request tests, and two bundled workspace cases (19 workspace checks in the expanded suite). These are declarations until exact Azure execution is recorded.
+Source regressions add six manual-preflight/draft tests, eleven saved-request tests, two bundled workspace cases (19 workspace checks in the expanded suite), and four Assistant component captures (32 total captures declared). These are declarations until exact Azure execution is recorded.
+
+## Original 40-issue register
+
+The frozen build 10911 audit contains 844 executed assertions (787 passed, 57 failed), 151 blocked scenarios and 40 consolidated issues. It remains unchanged. The current derived map records **21 issues verified within stated live scope, 13 source fixes awaiting exact live recheck, 2 partially verified, 3 open runtime/upstream issues and 1 configuration/access blocker**. The three new follow-up source changes are outside the original 40 and are not counted as closures.
+
+Structured map: `support-original40-closure-map-final-20261204.json`; SHA-256 `0b16f21724924b7fee5e61219c4bd4336cfdf13480629e6a8aa10d10acccb119`.
+
+### Current dispositions
+
+| Disposition | Count | IDs |
+|---|---:|---|
+| Verified closed (stated scope) | 21 | BUG-001, BUG-002, BUG-003, BUG-004, BUG-005, BUG-006, BUG-007, BUG-008, BUG-009, BUG-010, BUG-011, BUG-013, BUG-014, BUG-015, BUG-016, BUG-023, BUG-024, BUG-026, BUG-027, BUG-034, BUG-036 |
+| Open runtime/upstream | 3 | BUG-012, BUG-017, BUG-019 |
+| Partially verified | 2 | BUG-018, BUG-037 |
+| Configuration/access blocked | 1 | BUG-020 |
+| Source fix present; live recheck needed | 13 | BUG-021, BUG-022, BUG-025, BUG-028, BUG-029, BUG-030, BUG-031, BUG-032, BUG-033, BUG-035, BUG-038, BUG-039, BUG-040 |
+
+### Exact issue mapping
+
+Each closed row applies only to its stated observed contract. No physical-device or ordinary Assignee/Client acceptance is inferred. Source and synthetic checks are not live closure.
+
+| Issue | Original finding | Current disposition | Evidence and scope |
+|---|---|---|---|
+| BUG-001 | Cold login screen paints after 7.892 seconds | Verified closed (stated scope) | Isolated signed-out context: first contentful paint 1060 ms, ready 1629 ms; closes this measured navigation sample, not a latency SLA. Evidence: `LOGIN10922#LIVE-LOGIN-001` |
+| BUG-002 | Visual welcome title is not exposed as a semantic heading | Verified closed (stated scope) | Fresh build 10933 login displays visible semantic H 2 Welcome back. Evidence: `LOGIN_EXACT10933#LIVE-EXACT-002` |
+| BUG-003 | Forgot-password mobile target is only 14 px high | Verified closed (stated scope) | Fresh build 10933 at 390 px: Forgot password target 115.4×44 CSSpx, meeting original 40 px criterion. Evidence: `LOGIN_EXACT10933#LIVE-EXACT-003` |
+| BUG-004 | Unknown page returns HTTP 200 and silently renders the login screen | Verified closed (stated scope) | Unknown page 404 with accessible not-found heading and return link. Evidence: `PUBLIC10933#POST-HTTP-007` |
+| BUG-005 | Unsupported web-share feature warning on login load | Verified closed (stated scope) | No unsupported web-share warning in new login observation. Evidence: `LOGIN10922#LIVE-LOGIN-007` |
+| BUG-006 | Malformed login username returns HTTP 503 instead of an input or credential rejection | Verified closed (stated scope) | Malformed qa@@invalid receives bounded 422 SUPPORT_SIGNIN_LOGIN_INVALID; original defect was 503 classification. Evidence: `PUBLIC10933#POST-HTTP-017` |
+| BUG-007 | Overlong login values return HTTP 503 instead of a length or credential rejection | Verified closed (stated scope) | 4096-character username/password receive bounded 422 length errors; no authentication bypass inferred. Evidence: `PUBLIC10933#POST-HTTP-018,POST-HTTP-019` |
+| BUG-008 | Sign-in keyboard focus is visually indistinct | Verified closed (stated scope) | Keyboard Tab sequence reached the exact Sign in to Support submit button. Its visible focus is a blue 3 px solid outline with 3 px offset; screenshot captured and visually reviewed. Earlier password-input check is not used for this closure. Evidence: `LOGIN_EXACT10933#LIVE-EXACT-008` |
+| BUG-009 | Plain HTTP is rejected by the application origin guard instead of redirecting to HTTPS | Verified closed (stated scope) | Both original HTTP root contracts now verified: GET 308 to exactHTTPSroot; fresh HEAD 308 with the same Location, zero body and 52.8 ms. Strict HTTP API denial remains intact. Evidence: `PUBLIC10933#POST-HTTP-005`, `HTTP_HEAD_EXACT10933#observation` |
+| BUG-010 | Missing CSS URL returns the HTML document with HTTP 200 | Verified closed (stated scope) | MissingCSS 404 plain text, no HTML 200 fallback. Evidence: `PUBLIC10933#POST-HTTP-010` |
+| BUG-011 | Missing JavaScript URL returns the HTML document with HTTP 200 | Verified closed (stated scope) | MissingJS 404 plain text, no HTML 200 fallback. Evidence: `PUBLIC10933#POST-HTTP-009` |
+| BUG-012 | Malformed encoded URL returns Cloudflare 520 | Open runtime/upstream | Node read incomplete; independent curl obtained 520. Separate supported loopback diagnosis returned app 400 for same path, localizing failure upstream of Node app. Upstream Cloudflare versus Windows origin adapter is not distinguished. Evidence: `PUBLIC10933#POST-HTTP-013`, `HTTP_RECON10933#malformedPathIndependentRead` |
+| BUG-013 | Build metadata URL falls back to an HTML document | Verified closed (stated scope) | Build metadata 200 JSON exact allowed fields and deployed identity. Evidence: `PUBLIC10933#POST-HTTP-002` |
+| BUG-014 | Missing image URL returns the HTML document with HTTP 200 | Verified closed (stated scope) | MissingPNG 404 plain text, no HTML 200 fallback. Evidence: `PUBLIC10933#POST-HTTP-011` |
+| BUG-015 | One manual-time method-protection read suffered a transient transport failure | Verified closed (stated scope) | Manual route GET 405 observed; closes recovered method-contract observation, not transport reliability. Evidence: `PUBLIC10933#POST-HTTP-032` |
+| BUG-016 | One independent-time method-protection read suffered a transient transport failure | Verified closed (stated scope) | Independent route GET 405 observed; closes recovered method-contract observation, not timer Start acceptance or transport reliability. Evidence: `PUBLIC10933#POST-HTTP-033` |
+| BUG-017 | Intermittent Staff API network failures and overview503 | Open runtime/upstream | Later simultaneous ERR_NETWORK_CHANGED on Interpret/totals remains observed. No backend rootcause established; overview 503 cause not proven resolved. Evidence: `ASSISTANT10933#AST-LIVE-003` |
+| BUG-018 | Routine Staff APIs and dependent controls repeatedly take 2.9–27.5 seconds | Partially verified | Task catalog 402 ms/render 434 ms; My Time 583 ms. Totals 8089 ms, other original options/create/retry latency scopes not fully rechecked. Material improvement, not whole issue closure. Evidence: `PROGRESSIVE10933#READ-LIVE-002,READ-LIVE-003,READ-LIVE-005` |
+| BUG-019 | Support Assistant unavailable in live workspace | Open runtime/upstream | Availability enabled but 10922 help 409 and 10933 network failure prevent successful help receipt. Saved-request recovery source is queued separately, not live verified. Evidence: `REPORT_ASSISTANT10922#AST-001`, `ASSISTANT10933#AST-LIVE-003` |
+| BUG-020 | WhatsApp and email notification channels are inactive | Configuration/access blocked | Messaging reference absent; approved WhatsApp sender/account and email binding/delivery evidence unavailable. No recipient send performed. Evidence: `SOURCE_FIXES#Remaining integration evidence` |
+| BUG-021 | Messaging fallback leads to removed assignment view | Source fix present; live recheck needed | Messaging guidance route fixed in source; exact live click unexecuted. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-022 | Completed task exposes misleading Assign action | Source fix present; live recheck needed | Terminal/held assignment affordance fixed in source; exact live completed-task presentation unexecuted. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-023 | Reversed report dates show a generic refresh error | Verified closed (stated scope) | Original reversed dates 2026-12-05→2026-12-04 produce visible From date must be on or before To date. Both values remain, each field references the validation message and has aria-invalid=true; submit is editable. Zero query POST or blocked write attempts. Evidence: `NAV_DATE_EXACT10933#LIVE-EXACT-023` |
+| BUG-024 | Unfiltered Admin Team time report fails after a long wait | Verified closed (stated scope) | Unfiltered TEAMsame-day report 200/5 rows/47025 seconds; totals reconciled; CSV/PDF liveexports passed. Query 18447 ms still slow, covered separately. Evidence: `REPORT_ASSISTANT10922#RPT-004,RPT-005,RPT-006` |
+| BUG-025 | Independent timer normal UI sends a field rejected by its own server | Source fix present; live recheck needed | Supported Independent payload/conflict recovery source fixed. Protocol explicitly unexecuted; business SINGLE reconciliation is not Independent Start evidence. Evidence: `NATIVE_PROTOCOL#NATIVE-QA-002,NATIVE-QA-005` |
+| BUG-026 | Tasks content overflows narrow mobile and tablet viewports | Verified closed (stated scope) | Fresh live Staff layout: all 188 task cards and actions fit original 768/390/320 px viewports. Document widths 753/375/320 px respectively; zero overflowing cards. Original 390/768 desktop-emulated and 320 mobile-emulated modes retained. Physical devices and Client layout remain unverified. Evidence: `STAFF_EXACT10933#LIVE-EXACT-026-768,LIVE-EXACT-026-390,LIVE-EXACT-026-320`, `STAFF_CLEANUP10933` |
+| BUG-027 | Primary page navigation is absent from browser history | Verified closed (stated scope) | Normal Dashboard→Projects→Account adds history entries 3→4→5. Back returns Projects; Forward returns Account. Full reload from My Time keeps view=time, the authenticated actor and active Time view, with JavaScript reload marker cleared. Evidence: `NAV_DATE_EXACT10933#LIVE-EXACT-027` |
+| BUG-028 | Whitespace-only task reply silently does nothing | Source fix present; live recheck needed | Blank-reply visible validation source fix; exact live whitespace form unexecuted. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-029 | Escaped literal markup text disappears from reply display | Source fix present; live recheck needed | Literal encoded conversation text source fix; original saved Unicode reply display not live rechecked. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-030 | Previous Timer started feedback remains beside rejected Start error | Source fix present; live recheck needed | Stale success conflict feedback source fix; exact live rejectedStart not executed. Empty alerts after reconciliation are a different path. Evidence: `NATIVE_PROTOCOL#NATIVE-QA-002` |
+| BUG-031 | New activity is shown in unlabelled native ERP date/time | Source fix present; live recheck needed | Verified native timezone label source fix; exact original activity rendering not rechecked live. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-032 | Initial internal-task options request interrupted in additional tab | Source fix present; live recheck needed | Bounded loading/read improvements present; fresh internal-task options journey not rechecked live. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-033 | Create and Start with existing timer yields uncertain state and exposed retry | Source fix present; live recheck needed | Known-conflict Create&Start source fix; newTask/assignment/liveconflict protocol unexecuted. Evidence: `NATIVE_PROTOCOL#NATIVE-QA-003` |
+| BUG-034 | My Time connection closed without HTTP response | Verified closed (stated scope) | Current MyTimeGET 200 completed 583 ms; closes scoped transient recovery observation only. No claim of reliable transport universally. Evidence: `PROGRESSIVE10933#READ-LIVE-005` |
+| BUG-035 | Applications count briefly claims zero while data is still loading | Source fix present; live recheck needed | Loadingcount no longer representedaszero in source; initial live Applications loading not rechecked. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-036 | Tablet sidebar clips the primary navigation into a 22 px area | Verified closed (stated scope) | At 768×1024 with DevPulse expanded, primary nav clientHeight=scrollHeight=209 px, overflowY=visible and flex 0 0 auto. All four 43 px buttons are fully inside the nav. Screenshot visually reviewed. Evidence: `STAFF_EXACT10933#LIVE-EXACT-036`, `STAFF_CLEANUP10933` |
+| BUG-037 | Reload leaves My Tasks loading while catalog connections close | Partially verified | Fresh-tab tasklist usable 434 ms and delayed totals preserved drafts/filter/view. Original conversation→reload→tasklist journey remains unexecuted. Evidence: `PROGRESSIVE10933#READ-LIVE-002,READ-LIVE-004` |
+| BUG-038 | Assignment dialog omits the selected task title | Source fix present; live recheck needed | Assignmenttitle source fix; exact selectedQA task title+ID modal not rechecked live. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-039 | Open task labels use inconsistent status totals | Source fix present; live recheck needed | Admin status/filter source fix; exact summary Open versus company Open aggregation not rechecked live. Evidence: `SOURCE_FIXES#Candidate changes` |
+| BUG-040 | Header search gives no visible result on Projects | Source fix present; live recheck needed | Admin header/company filter source fix; exact Projects no-match search not rechecked live. Evidence: `SOURCE_FIXES#Candidate changes` |
+
+### This continuation
+
+- Twelve bounded live UI assertions passed, including three write guards. They close BUG-008, 023, 026, 027 and 036, and reconfirm 002/003. All temporary tabs were closed, the isolated login context disposed, and the original browser tab/context preserved.
+- Root independently verified the original HTTP HEAD redirect; together with earlier GET evidence, BUG-009 is now closed.
+- The public 33-case raw receipt remains 31 pass, 1 fail and 1 blocked. HEAD failed because its verifier incorrectly required Content-Length. Independent curl proves the malformed incomplete-percent path still returns 520; do not claim 33 pass.
+- Ordinary reconciliation shows the existing 1,546-second record completed/VERIFIED with TS-2026-04226. Independent OWN reporting verifies four native Draft documents totaling 25,091 seconds. Raw billing flags and frozen native document bytes are not exposed, so their independent preservation proof remains a separate limit.
+- Progressive live 8/8 verifies task rows in 434 ms and My Time in 583 ms, with draft/filter preservation. Totals still take 8,089 ms; broad latency and the original full-reload My Tasks journey are not fully closed.
+
+### Remaining work
+
+1. BUG-019: Resolve or safely recover the exact existing help receipt through the reviewed runtime. Current HTTP 409/network-failure evidence does not show successful Assistant help. No Execute or new request is needed merely to inspect saved status.
+
+2. BUG-025, BUG-030, BUG-033: Run the already prepared bounded native QA protocol only under root coordination after exact validated release and prerequisites; current SINGLE business reconciliation does not verify Independent or Create&Start conflict paths.
+
+3. BUG-017, BUG-018, BUG-032, BUG-037: Complete the specific remaining connection/loading scopes. Fast task rows and My Time are verified, but totals still 8.09 s and full original options/create/retry/reload journeys are not all rechecked.
+
+4. BUG-020: Obtain the existing approved WhatsApp account/sender and email transport bindings and authorized delivery acceptance. No unapproved pairing, credential substitution, or recipient send.
+
+5. BUG-012: Inspect authorized upstream Cloudflare/Windows origin-adapter evidence for incomplete percent escapes. Same installed Node app returns 400; no speculative app change.
+
+6. BUG-021, BUG-022, BUG-028, BUG-029, BUG-031, BUG-035, BUG-038, BUG-039, BUG-040: Targeted original UI rechecks remain for deployed source fixes. Avoid treating synthetic browser coverage as live closure.
+
+### Evidence sources
+
+Frozen audit: `ABiT_Support_Portal_E2E_QA_Audit_2026-12-04.md`, version 0, section 5. The exact 40 IDs and source-ID mapping were read directly from it.
+
+| Key | Evidence path | SHA-256 |
+|---|---|---|
+| LOGIN10922 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-fix10922-login-live-reviewed.json` | `daf7f29d4934fbf453c65051594a5ffdbc4df409670eea3be6cd73c972e154bc` |
+| PUBLIC10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-fix-postrelease-public-10933.json` | `b58e4215d90e50f3c67bde27a6fc75e69724b3814cf7e712f8a7c706c0ea52e5` |
+| HTTP_RECON10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-public-http-reconciliation-10933-20261204.json` | `ae015e48281125aade2e1fb48a8ff9f628cf2c176361cfe26f017c44614368a5` |
+| PROGRESSIVE10933 | `/srv/abit-dev-linux/support-portal-dev/logs/azure-hotfix-10933-live-progressive-2026-12-04T15-14-21-851Z.json` | `e64acc4217b3c59423470aae29e63cb21f0072eada24ed3e924cd498a63e5eb8` |
+| REPORT_ASSISTANT10922 | `/srv/abit-dev-linux/support-portal-dev/logs/azure-hotfix-10922-live-report-assistant.json` | `c7c354bd3bee99a96f0c9353e5cfd16d9bb8290015248d84f39133c9d2a22780` |
+| ASSISTANT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/azure-hotfix-10933-live-assistant-2026-12-04T15-14-46-716Z.json` | `a93a10daab23bb87b9c3488cd4d21bd193cce96145976f4dcada4b6ab1375cdb` |
+| NATIVE_UI10933 | `/srv/abit-dev-linux/support-portal-dev/logs/azure-hotfix-10933-native-ui-reconcile-2026-12-04T15-13-39-366Z.json` | `0e97dddbfc9485a45f6939b210e021606b79f5f538df279088d667f2bed31d3c` |
+| NATIVE_REPORT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-continuation-native-report-20261204.json` | `d81f66491f1071054afe582f7818fe41490356f86e3c9343e33487f4116ad480` |
+| SOURCE_FIXES | `/srv/abit-dev-linux/abitcons-website-support-v2/docs/support-v2/QA-FIXES-20261204.md` | `77168cb3623a93856d0a747dfb7ca3193f46fb38540ab61979349210ad8d1b92` |
+| NATIVE_PROTOCOL | `/srv/abit-dev-linux/support-portal-dev/logs/support-final-read-and-native-qa-protocol-20261204.md` | `1a7272f33e3a4283c742b9d426d8e49cc4a481bfb415707dc61e71ab79a77bdc` |
+| LOGIN_EXACT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-live-ui-10933-login-2026-12-04T15-46-46-363Z.json` | `25db1ac54b757a050cf03aa782a060ae6c48e464be07539f34487e233c673a52` |
+| STAFF_EXACT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-live-ui-10933-staff-2026-12-04T15-46-53-006Z.json` | `e6b1cece207bf58bf6a21177cd57e84e6beab05230f44a3aa7e0286582d797cb` |
+| STAFF_CLEANUP10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-live-ui-10933-staff-cleanup-confirmed-20261204.json` | `f4334c3ea2acad86c58d7d43bc09c5ff0fdf36be37b5406247e5c4e0abacd8e2` |
+| NAV_DATE_EXACT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-qa-live-ui-10933-navigation-2026-12-04T15-48-49-257Z.json` | `867a64b40270403e60ceea5e236a4b9f859277ced7aaf5cbee2c0823129ec79a` |
+| HTTP_HEAD_EXACT10933 | `/srv/abit-dev-linux/support-portal-dev/logs/support-live-http-head-redirect-10933-20261204T154857Z.json` | `331b19c555d0bab0323ff5302b231c6b1b378cc5d613163f02aa9880b169f0d8` |
+
+Full structured provenance, exact source issue IDs, original test references and scope limits are in `/srv/abit-dev-linux/support-portal-dev/logs/support-original40-closure-map-final-20261204.json`.
