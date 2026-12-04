@@ -64,7 +64,7 @@ const fixtures = [
     requiredControls: ["windows-x64", "android", "mac-arm64", "mac-x64"].map(id => '[data-platform-download="' + id + '"]'),
     html: renderSupportPlatformControls({ identity: internalIdentity, state: publishedPackages }) },
   { id: "navigation-admin", screen: "navigation", navigation: true, access: navigationAdmin,
-    expectedTabs: ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "assignments", "applications", "messaging"],
+    expectedTabs: ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "applications", "messaging"],
     html: renderSupportDevPulseNavigation({ access: navigationAdmin, activeTab: "time", expanded: true }) },
   { id: "navigation-assignee", screen: "navigation", navigation: true, access: navigationAssignee,
     expectedTabs: ["my-tasks", "internal-task", "time", "reports", "assistant", "install"],

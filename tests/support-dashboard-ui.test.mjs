@@ -1,7 +1,7 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState} from "../src/support-dashboard-ui.js";
+import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState,supportTaskAssignmentAction,renderSupportTaskAssignmentAction} from "../src/support-dashboard-ui.js";
 
 const task={id:"TASK-SAMPLE",erpTaskId:"TASK-SAMPLE",title:"A task assigned to a developer",project:"PROJ-SAMPLE",company:"Sample Client",stage:"Working",assignedTo:"Developer One",assignedUsers:["dev@example.test"],priority:"High",deadline:"2026-11-05"};
 const overview={
@@ -70,4 +70,50 @@ test("light and dark status palettes meet WCAG AA text contrast", () => {
      assert.ok(ratio>=4.5,theme+" "+status+" contrast="+ratio.toFixed(2));
    }
  }
+});
+
+
+const assignmentAdmin = { name: "Admin User", erpUser: "admin@example.test", accountKind: "Staff",
+ roles: ["Admin", "Assignee"], capabilities: ["staff:tasks:read", "admin:manage"] };
+
+test("Admin task rows show contextual Assign or Reassign while unavailable rows stay read-only", () => {
+ const unassigned = { ...task, id: "TASK-UNASSIGNED", erpTaskId: "TASK-UNASSIGNED", assignedUsers: [], assignedTo: "Unassigned" };
+ const hidden = { ...task, id: "TASK-UNAVAILABLE", erpTaskId: "TASK-UNAVAILABLE", available: false };
+ const html = renderSupportAdminDashboard({ ...overview, ...assignmentAdmin, tasks: [unassigned, task, hidden] }, assignmentAdmin);
+ assert.match(html, /data-support-assign-task="TASK-UNASSIGNED"[^>]*data-support-assignment-action="ASSIGN"[^>]*>Assign<\/button>/);
+ assert.match(html, /data-support-assign-task="TASK-SAMPLE"[^>]*data-support-assignment-action="REASSIGN"[^>]*>Reassign<\/button>/);
+ assert.doesNotMatch(html, /data-support-assign-task="TASK-UNAVAILABLE"/);
+ assert.match(html, /data-admin-notify-task="TASK-SAMPLE"/);
+});
+
+test("Admin personal card uses sibling buttons with the canonical task ID", () => {
+ const html = renderSupportAdminDashboard({ ...overview, ...assignmentAdmin }, assignmentAdmin, { tasks: [task] });
+ const row = html.match(/<div class="support-admin-personal-row">(.*?)<\/div>/s)?.[1];
+ assert.ok(row);
+ assert.equal((row.match(/<button /g) || []).length, 2);
+ assert.match(row, /data-admin-open-task="TASK-SAMPLE"/);
+ assert.match(row, /<\/button><button[^>]*data-support-assign-task="TASK-SAMPLE"/);
+ assert.doesNotMatch(renderSupportAdminDashboard({ ...overview, ...assignmentAdmin }, assignmentAdmin,
+   { tasks: [task], actionable: false }).split("My assigned tasks")[1], /data-support-assign-task/);
+});
+
+test("Assignment buttons require explicit Admin context and never appear in the existing Client renderer", () => {
+ assert.doesNotMatch(renderSupportClientDashboard({ ...overview, ...assignmentAdmin }, assignmentAdmin), /data-support-assign-task/);
+ for (const [view,user] of [[overview,assignmentAdmin],[{...overview,...assignmentAdmin},{name:"Unverified Admin"}],
+   [{...overview,...assignmentAdmin,roles:["Admin","Assignee","Client"]},assignmentAdmin]]) {
+   assert.doesNotMatch(renderSupportAdminDashboard(view,user), /data-support-assign-task/);
+ }
+ for (const options of [{},{isAdmin:false},{isAdmin:true,actionable:false}])
+   assert.equal(supportTaskAssignmentAction(task,options),null);
+});
+
+test("Assignment row identity is preserved and escaped without accepting unavailable or malformed rows", () => {
+ for (const row of [{}, {id:""}, {id:17}, {id:"\u0000bad"}, {...task,available:false}])
+   assert.equal(supportTaskAssignmentAction(row,{isAdmin:true}),null);
+ const row = { id: 'TASK-"<unsafe>', assignedUsers: [], assignedTo: "Unassigned" };
+ assert.deepEqual(supportTaskAssignmentAction(row,{isAdmin:true}),{taskId:row.id,action:"ASSIGN",label:"Assign"});
+ const html = renderSupportTaskAssignmentAction(row,{isAdmin:true});
+ assert.match(html,/data-support-assign-task="TASK-&quot;&lt;unsafe&gt;"/);
+ assert.doesNotMatch(html,/<unsafe>/);
+ assert.equal(supportTaskAssignmentAction(row,{isAdmin:true,knownAssigned:true}).action,"REASSIGN");
 });

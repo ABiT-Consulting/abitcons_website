@@ -7,8 +7,8 @@ import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
-import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
-import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
+import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime } from "./support-operations-ui.js";
+import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
@@ -818,6 +818,7 @@ if (supportPortal) {
   let supportRefreshTimer = null;
   const sessionGate = createSupportSessionGate({ readToken: getStoredAuthToken });
   let supportTasks = [];
+  let adminAssignmentTasks = [];
   let activeTaskStatus = "all";
   let verifiedSupportAccess = supportWorkspaceAccess(null);
   let verifiedSupportUser = null;
@@ -979,12 +980,11 @@ if (supportPortal) {
   });
   const operationViews = {};
   const operationNavs = {};
-  for (const tab of ["assignments", "time"]) {
-    const view = document.createElement("section");
-    view.className = "support-view"; view.dataset.supportView = tab; view.hidden = true;
-    supportViews[0]?.parentElement?.append(view); supportViews.push(view); operationViews[tab] = view;
-    operationNavs[tab] = devPulseNav.querySelector('[data-support-tab="' + tab + '"]');
-  }
+  const timeView = document.createElement("section");
+  timeView.className = "support-view"; timeView.dataset.supportView = "time"; timeView.hidden = true;
+  supportViews[0]?.parentElement?.append(timeView); supportViews.push(timeView);
+  operationViews.time = timeView;
+  operationNavs.time = devPulseNav.querySelector('[data-support-tab="time"]');
   const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
   const timerDisplayClock = createSupportTimerDisplayClock({
@@ -1003,31 +1003,120 @@ if (supportPortal) {
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     onChange: state => {
       const allowed = freshOperations() && state.authorized;
-      operationViews.assignments.innerHTML = allowed && state.admin ? renderSupportAssignments(state) : "";
       operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
       syncTimerDisplay(state);
-      operationNavs.assignments.hidden = !allowed || !state.admin;
       operationNavs.time.hidden = !allowed || !verifiedSupportAccess.canRecordTime;
-      if (!allowed) { operationViews.assignments.hidden = true; operationViews.time.hidden = true; }
+      if (!allowed) operationViews.time.hidden = true;
     },
     onAccessLost: error => {
       handleSupportAccessLost(error, "Your staff permissions changed. Refreshing your workspace.");
     },
     onVerified: () => loadSupportOverview({ silent: true }),
   });
-  const syncOperationsIdentity = () => operationsController.setIdentity(
-    freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
-  operationViews.assignments.addEventListener("submit", event => {
-    event.preventDefault(); if (!syncOperationsIdentity() || !verifiedSupportAccess.isAdmin) return;
-    const values = Object.fromEntries(new FormData(event.target));
-    if (event.target.matches("[data-assignment-select]")) operationsController.selectTask(values.taskId);
-    if (event.target.matches("[data-assignment-command]")) operationsController.assign(values);
+
+  // Assignment is a contextual row dialog, with its own controller so assignment
+  // reads/recovery cannot replace an unsaved Time form or change the active tab.
+  const assignmentDialog = document.createElement("dialog");
+  assignmentDialog.className = "support-assignment-dialog";
+  assignmentDialog.dataset.supportAssignmentDialog = "";
+  assignmentDialog.setAttribute("aria-labelledby", "support-assignment-title");
+  assignmentDialog.innerHTML = '<header class="support-assignment-dialog__header">' +
+    '<h2 id="support-assignment-title" data-support-assignment-title>Assign task</h2>' +
+    '<button type="button" class="sp-plain-btn" data-support-assignment-close>Close</button></header>' +
+    '<p class="support-assignment-dialog__notice" data-support-assignment-notice role="status" hidden></p>' +
+    '<div data-support-assignment-body></div>';
+  supportPortal.append(assignmentDialog);
+  const assignmentBody = assignmentDialog.querySelector("[data-support-assignment-body]");
+  const assignmentTitle = assignmentDialog.querySelector("[data-support-assignment-title]");
+  const assignmentNotice = assignmentDialog.querySelector("[data-support-assignment-notice]");
+  let assignmentTrigger = null, assignmentRestoreTaskId = "", assignmentFocusPending = false;
+  const assignmentController = createSupportOperationsController({
+    request: (path, options = {}) => {
+      if (!freshOperations() || !verifiedSupportAccess.isAdmin)
+        throw Object.assign(new Error("Your current Admin access must be verified."), { status: 403 });
+      return apiJsonRequest(path, { ...options, auth: true, sessionToken: verifiedSessionToken, allowPhpFallback: false });
+    },
+    onChange: state => {
+      const allowed = freshOperations() && verifiedSupportAccess.isAdmin && state.authorized && state.admin;
+      if (!allowed) {
+        if (assignmentDialog.open) assignmentDialog.close();
+        assignmentBody.innerHTML = ""; assignmentDialog.dataset.taskId = "";
+        assignmentFocusPending = false;
+        return;
+      }
+      assignmentDialog.dataset.taskId = state.taskId;
+      const reassign = state.assignmentCommand?.state === "PENDING"
+        ? state.assignmentCommand.payload.action === "REASSIGN" : state.assignment?.nativeAssignments?.length > 0;
+      assignmentTitle.textContent = reassign ? "Reassign task" : "Assign task";
+      assignmentBody.innerHTML = renderSupportAssignmentDialog(state);
+      if (assignmentDialog.open && assignmentFocusPending && !state.busy && state.assignment) {
+        assignmentBody.querySelector('select[name="assignee"]:not(:disabled)')?.focus({ preventScroll: true });
+        assignmentFocusPending = false;
+      }
+    },
+    onAccessLost: error => {
+      if (freshOperations()) handleSupportAccessLost(error, "Your assignment permissions changed. Verifying your current workspace.");
+    },
+    onVerified: () => {
+      if (freshOperations() && verifiedSupportAccess.isAdmin) loadSupportOverview({ silent: true, force: true });
+    },
   });
-  operationViews.assignments.addEventListener("click", event => {
-    if (!syncOperationsIdentity() || !verifiedSupportAccess.isAdmin) return;
-    if (event.target.closest("[data-assignment-refresh]")) operationsController.loadAssignments();
-    if (event.target.closest("[data-assignment-reconcile]")) operationsController.reconcileAssignment();
-    if (event.target.closest("[data-assignment-resume]")) operationsController.resumeAssignment();
+  const syncAssignmentIdentity = () => assignmentController.setIdentity(
+    freshOperations() && verifiedSupportAccess.isAdmin ? verifiedSupportUser : null,
+    freshOperations() && verifiedSupportAccess.isAdmin ? verifiedSessionToken : "");
+  const syncOperationsIdentity = () => {
+    syncAssignmentIdentity();
+    return operationsController.setIdentity(
+      freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
+  };
+  const closeAssignmentDialog = () => {
+    if (assignmentDialog.open) assignmentDialog.close();
+  };
+  assignmentDialog.querySelector("[data-support-assignment-close]").addEventListener("click", closeAssignmentDialog);
+  assignmentDialog.addEventListener("close", () => {
+    assignmentFocusPending = false;
+    if (!freshOperations() || !verifiedSupportAccess.isAdmin) return;
+    const fallback = [...supportPortal.querySelectorAll("[data-support-assign-task]")].find(button =>
+      button.dataset.supportAssignTask === assignmentRestoreTaskId && button.getClientRects().length);
+    const target = assignmentTrigger?.isConnected && assignmentTrigger.getClientRects().length ? assignmentTrigger : fallback;
+    target?.focus({ preventScroll: true });
+  });
+  assignmentDialog.addEventListener("submit", event => {
+    const form = event.target.closest("[data-assignment-command]");
+    if (!form) return;
+    event.preventDefault();
+    if (!syncAssignmentIdentity()) return;
+    assignmentController.assign(Object.fromEntries(new FormData(form)));
+  });
+  assignmentDialog.addEventListener("click", event => {
+    if (!syncAssignmentIdentity()) return;
+    if (event.target.closest("[data-assignment-refresh]")) {
+      const state = assignmentController.getState();
+      if (state.taskId) assignmentController.openAssignmentTask(state.taskId);
+    }
+    if (event.target.closest("[data-assignment-reconcile]")) assignmentController.reconcileAssignment();
+    if (event.target.closest("[data-assignment-resume]")) assignmentController.resumeAssignment();
+  });
+  supportPortal.addEventListener("click", event => {
+    const button = event.target.closest("[data-support-assign-task]");
+    if (!button || button.disabled || !freshOperations() || !verifiedSupportAccess.isAdmin) return;
+    const taskId = button.dataset.supportAssignTask;
+    const personal = personalTasks.find(row => String(row.erpTaskId || row.id) === taskId);
+    const row = adminAssignmentTasks.find(row => String(row.erpTaskId || row.id) === taskId) ||
+      supportTasks.find(row => String(row.erpTaskId || row.id) === taskId) || personal;
+    if (!row || !supportTaskAssignmentAction(row, { isAdmin: true,
+      actionable: row === personal ? supportTaskCatalogActionable(supportMyTaskCatalog(personalTaskOverview)) : true,
+      knownAssigned: row === personal })) return;
+    event.preventDefault();
+    if (!syncAssignmentIdentity()) return;
+    assignmentTrigger = button; assignmentRestoreTaskId = taskId; assignmentFocusPending = true;
+    const state = assignmentController.getState(), pending = state.assignmentCommand;
+    const blocked = state.busy || pending && !["VERIFIED", "CANCELLED"].includes(pending.state) && pending.taskId !== taskId;
+    assignmentNotice.hidden = !blocked;
+    assignmentNotice.textContent = blocked
+      ? "Finish verifying the current task assignment before opening another task." : "";
+    if (!assignmentDialog.open) assignmentDialog.showModal();
+    if (!blocked) assignmentController.openAssignmentTask(taskId);
   });
   operationViews.time.addEventListener("submit", event => {
     if (!event.target.matches("[data-time-start], [data-time-shared-start], [data-time-independent-start], [data-time-manual-save]")) return;
@@ -1536,7 +1625,6 @@ if (supportPortal) {
       view.hidden = !active;
       view.classList.toggle("is-active", active);
     });
-    if (validTab === "assignments" && !operationsController.getState().options) operationsController.loadAssignments();
     syncTimerDisplay(operationsController.getState());
     if (validTab === "time" && (!operationsController.getState().time || previousTab !== "time")) operationsController.loadTime();
     if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
@@ -1787,6 +1875,7 @@ if (supportPortal) {
         '<span>Updated ' + escapeText(formatDate(task.updatedAt) || "recently") + '</span></div>' +
         '<div class="support-task-card__actions">' +
           '<button class="support-thread-toggle" type="button" data-task-thread-toggle="' + escapeText(taskId) + '" aria-expanded="false">Conversation &amp; activity</button>' +
+          renderSupportTaskAssignmentAction(task, { isAdmin: freshOperations() && verifiedSupportAccess.isAdmin }) +
         '</div>' +
         '<section class="support-task-thread" data-task-thread="' + escapeText(taskId) + '" hidden></section>' +
       '</article>';
@@ -2072,6 +2161,8 @@ if (supportPortal) {
     setStaffRefreshStatus(null);
     internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
+    assignmentController.setIdentity(null, "");
+    adminAssignmentTasks = [];
     reportsController.clear();
     commandController.clear(); commandSpeech.abort();
     clearPlatform();
@@ -2135,6 +2226,7 @@ if (supportPortal) {
 
   const applyWorkspaceOverview = (result, user, requestedToken, silent) => {
     const { overview, access, myTasks, myTasksError, myTasksLoading } = result;
+    adminAssignmentTasks = access.isAdmin && Array.isArray(overview.tasks) ? overview.tasks : [];
     const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
     verifiedSupportAccess = access;
     verifiedSessionToken = requestedToken;
@@ -2187,7 +2279,8 @@ if (supportPortal) {
     renderPersonalTasks();
     const assignmentNotice = myTasksLoading ? "Loading your assigned tasks…" :
       myTasksError || (access.isStaff ? supportMyTasksNotice(myTasks) : "");
-    renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice, loading: personalTaskLoading });
+    renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice, loading: personalTaskLoading,
+      actionable: !personalTaskLoading && !myTasksError && supportTaskCatalogActionable(supportMyTaskCatalog(myTasks)) });
     renderClientOverview(overview);
     sidebarLinks.innerHTML = renderSupportSidebar(overview, access.isAdmin);
     renderMetrics(overview.summary);
@@ -2215,7 +2308,8 @@ if (supportPortal) {
     roleRefreshRetries = 0;
     renderPersonalTasks();
     renderAdminPersonal(result.overview, { tasks: personalTasks,
-      error: personalTaskError || supportMyTasksNotice(result.myTasks), loading: false });
+      error: personalTaskError || supportMyTasksNotice(result.myTasks), loading: false,
+      actionable: !personalTaskError && supportTaskCatalogActionable(supportMyTaskCatalog(result.myTasks)) });
     // Background catalog completion must not activate a tab or rerender Time/forms.
   };
 

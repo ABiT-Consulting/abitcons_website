@@ -108,6 +108,32 @@ export function createSupportOperationsController({ request, onChange = () => {}
     recoverAssignmentCommand(result);
     emit(); return result;
   });
+  // A row action owns its exact task context. Loading another row cannot discard
+  // an uncertain command or reuse the previous row's native assignment version.
+  const openAssignmentTask = taskId => operation(true, async stamp => {
+    const id = String(taskId || "").trim();
+    if (!id) fail("Choose a task from the task list.");
+    if (state.assignmentCommand && state.assignmentCommand.taskId !== id &&
+        !assignmentTerminal(state.assignmentCommand))
+      fail("Reconcile the existing assignment before selecting another task.");
+    if (assignmentTerminal(state.assignmentCommand)) state.assignmentCommand = null;
+    state.taskId = id; state.assignment = null; state.options = null; state.notice = ""; emit();
+    const [options, assignment] = await Promise.all([
+      request("/api/support/admin/assignment-options"),
+      request("/api/support/tasks/" + encodeURIComponent(id) + "/assignment"),
+    ]);
+    if (!current(stamp)) return;
+    if (options.erpUser !== identity.erpUser || options.erpSite !== identity.erpSite ||
+        options.complete !== true || !Array.isArray(options.tasks) || !Array.isArray(options.assignees))
+      fail("The assignment workspace could not be verified.");
+    if (assignment.taskId !== id || !/^[a-f0-9]{64}$/.test(assignment.version) ||
+        !Array.isArray(assignment.nativeAssignments) ||
+        assignment.nativeAssignments.some(row => typeof row?.assignee !== "string" || !row.assignee))
+      fail("A current native assignment version is required.");
+    recoverAssignmentCommand(assignment);
+    state.options = options; state.assignment = assignment; emit();
+    return assignment;
+  });
   const acceptAssignment = result => {
     if (result?.state === "CANCELLED") {
       const pending = state.assignmentCommand;
@@ -487,7 +513,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!pending) return Promise.resolve(null);
     return submitMulti(pending.kind, pending.input);
   };
-  return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, assign, reconcileAssignment,
+  return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, openAssignmentTask, assign, reconcileAssignment,
     loadTime, selectTimeTask, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
@@ -531,6 +557,41 @@ function renderSupportAssignmentsContent(state) {
     '<label>Reason (required for reassignment)<input name="reason" maxlength="1000"'+(locked?' disabled':busy)+'></label>'+
     '<button type="submit" class="sp-plain-btn"'+(locked?' disabled':busy)+'>Verify assignment in ERP</button></form>'+
     renderAssignmentRecovery(state.assignmentCommand, busy)+'</section>';
+}
+
+// The task is fixed by the row action; it is never editable inside this form.
+export function renderSupportAssignmentDialog(state) {
+  if (!state?.authorized || !state.admin) return "";
+  const options = state.options, assignment = state.assignment;
+  const task = options?.tasks?.find(row => String(row.id || row.erpTaskId) === state.taskId);
+  const currentAssignments = assignment?.nativeAssignments || [];
+  const pending = state.assignmentCommand?.state === "PENDING" ? state.assignmentCommand : null;
+  const reassign = pending ? pending.payload.action === "REASSIGN" : currentAssignments.length > 0;
+  const action = reassign ? "REASSIGN" : "ASSIGN";
+  const locked = state.busy || !state.taskId || !options?.writesAvailable || !assignment ||
+    Boolean(pending || assignment.pendingRequestId) || (reassign && options.reassignmentAvailable === false);
+  const disabled = locked ? " disabled" : "";
+  const recipient = pending?.payload.assignee || "";
+  const reason = pending?.payload.reason || "";
+  const label = reassign ? "Reassign task" : assignment?.approved === false ? "Approve and assign" : "Assign task";
+  const title = task?.title || "Selected task";
+  return '<section class="support-assignment-editor" data-assignment-task-context>' +
+    '<div class="sp-panel-head"><div><h3>'+esc(title)+'</h3><p>'+esc(state.taskId)+'</p></div>' +
+    '<button type="button" class="sp-plain-btn" data-assignment-refresh'+(state.busy?' disabled':'')+'>Refresh</button></div>' +
+    renderSupportStaffError(state.error) +
+    (state.notice ? '<p role="status">'+esc(state.notice)+'</p>' : '') +
+    (state.busy && !assignment ? '<p role="status" data-assignment-loading>Loading the current assignment and eligible team members…</p>' : '') +
+    (options && !options.writesAvailable ? '<p role="status">Assignment is not enabled for this workspace.</p>' : '') +
+    (reassign && options?.reassignmentUnavailableReason ? '<p role="status">'+esc(options.reassignmentUnavailableReason)+'</p>' : '') +
+    (assignment ? '<p>Current assignee: <strong>'+esc(currentAssignments.map(row=>row.assignee).join(', ') || 'Unassigned')+'</strong></p>' : '') +
+    (assignment?.recoveryOwner ? '<p role="status">This task has a pending request owned by '+esc(assignment.recoveryOwner)+'. It must be verified before another assignment.</p>' : '') +
+    '<form data-assignment-command><input type="hidden" name="action" value="'+action+'">' +
+    '<label>Assignee<select name="assignee" required'+disabled+'><option value="">Choose assignee</option>' +
+    (options?.assignees || []).map(row=>'<option value="'+esc(row.erpUser)+'"'+(row.erpUser===recipient?' selected':'')+'>'+esc(row.fullName && row.fullName!==row.erpUser ? row.fullName+' — '+row.erpUser : row.erpUser)+'</option>').join('') +
+    '</select></label><label>'+ (reassign ? 'Reason for reassignment' : 'Assignment note (optional)') +
+    '<input name="reason" maxlength="1000" value="'+esc(reason)+'"'+(reassign?' required minlength="3"':'')+disabled+'></label>' +
+    '<button type="submit" class="btn primary"'+disabled+'>'+label+'</button></form>' +
+    renderAssignmentRecovery(pending, state.busy?' disabled':'')+'</section>';
 }
 
 function renderSupportTimeContent(state) {

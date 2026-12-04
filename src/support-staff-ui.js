@@ -1,4 +1,4 @@
-import { icon, statusPill } from "./support-dashboard-ui.js";
+import { icon, statusPill, renderSupportTaskAssignmentAction } from "./support-dashboard-ui.js";
 
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -22,7 +22,7 @@ export function supportWorkspaceAccess(response) {
   const canRecordTime = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:time:record");
   const createTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
   const currentStaffTabs = canRecordTime ? [...createTabs, "time", "reports", "assistant"] : createTabs;
-  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "assignments", "messaging", ...currentStaffTabs] :
+  const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "messaging", ...currentStaffTabs] :
     kind === "Assignee" ? currentStaffTabs : [];
   return Object.freeze({
     kind, isClient: kind === "Client", isStaff: kind === "Admin" || kind === "Assignee",
@@ -99,7 +99,6 @@ const devPulseNavigation = Object.freeze([
   ["reports", "Time Reports", "clock"],
   ["assistant", "Assistant", "chat"],
   ["install", "App Downloads", "folder"],
-  ["assignments", "Approve and Assign", "tasks"],
   ["applications", "Applications", "folder"],
   ["messaging", "Messaging", "bell"],
 ]);
@@ -291,13 +290,18 @@ export function renderSupportMyTasks(overview, user, error = "", filters = {}, l
     const reason = !enabled ? task.unavailableReason || "Refresh the assignment catalog before opening this task." : "";
     const time = externalUrl && task.ownTimeStatus !== "verified" ? "View in DevPulse" : ownTaskTime(task);
     const track = enabled && !externalUrl && supportWorkspaceAccess(user).canRecordTime && task.canStart === true && task.application?.id
-      ? '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-staff-track-time="' +
+      ? '<button type="button" class="sp-plain-btn" data-staff-track-time="' +
         escapeHtml(task.erpTaskId || task.id) + '" aria-label="Track time for ' + escapeHtml(task.erpTaskId || task.id) + '">' +
-        icon("clock") + ' Track time</button></div>' : "";
+        icon("clock") + ' Track time</button>' : "";
+    const assign = renderSupportTaskAssignmentAction(task, {
+      isAdmin: supportWorkspaceAccess(overview).isAdmin && supportWorkspaceAccess(user).isAdmin,
+      actionable: enabled, knownAssigned: true,
+    });
+    const actions = track || assign ? '<div class="support-staff-actions">' + track + assign + '</div>' : "";
     return '<tr><td><button class="sp-task-link" type="button" data-staff-open-task="' + escapeHtml(task.erpTaskId || task.id) +
       '"' + (enabled ? "" : ' disabled title="' + escapeHtml(reason) + '"') + '><strong>' +
       escapeHtml(task.title || task.erpTaskId || task.id) + '</strong><small>' + escapeHtml(task.erpTaskId || task.id) +
-      '</small></button>' + (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + '</small>' : "") + track +
+      '</small></button>' + (task.available === false ? '<small class="support-field-hint">' + escapeHtml(reason) + '</small>' : "") + actions +
       '</td><td>' + escapeHtml(task.company || "—") + '</td><td>' + escapeHtml(task.projectName || task.projectId || "Unavailable") +
       '</td><td>' + escapeHtml(task.application?.name || "Unclassified") + '</td><td>' +
       escapeHtml(task.source || task.origin || "Unavailable") + '</td><td>' + statusPill(task.status || "Unavailable") +

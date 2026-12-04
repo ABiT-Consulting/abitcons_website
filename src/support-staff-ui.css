@@ -221,3 +221,37 @@ html[data-support-auth-bootstrap="checking"] [data-support-auth-pending][hidden]
 .support-auth-pending h3 { margin: 12px 0; color: inherit; }
 .support-auth-pending p { color: var(--sp-muted, #61728d); line-height: 1.6; }
 .support-auth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 24px; }
+
+/* Task assignment stays in the selected row's context. */
+html.support-host .support-task-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+html.support-host .support-task-row-actions .sp-row-action { white-space: nowrap; }
+html.support-host .support-admin-personal-row { display: flex; align-items: center; gap: 12px; min-width: 0; border-bottom: 1px solid var(--sp-line); }
+html.support-host .support-admin-personal-row .sp-my-task { flex: 1; min-width: 0; width: auto; border-bottom: 0; }
+html.support-host .support-admin-personal-row > .sp-row-action { flex: 0 0 auto; }
+.support-assignment-dialog { width: min(680px, calc(100% - 32px)); max-width: calc(100% - 32px); max-height: calc(100dvh - 40px); margin: auto; padding: 0; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 18px; background: var(--sp-card, #fff); color: var(--sp-ink, #12223d); box-shadow: 0 20px 70px #101e3f40; overflow: auto; }
+.support-assignment-dialog::backdrop { background: #12223d70; }
+.support-assignment-dialog__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--sp-line, #d7e1ef); }
+.support-assignment-dialog__header h2 { margin: 0; font-size: 1.35rem; color: inherit; }
+.support-assignment-dialog [data-support-assignment-body] { padding: 24px; }
+.support-assignment-dialog__notice { margin: 16px 24px 0; padding: 12px 14px; border-radius: 10px; background: #fff8e8; color: #674c18; line-height: 1.5; }
+.support-assignment-dialog .sp-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.support-assignment-dialog h3 { margin: 0 0 6px; font-size: 1.1rem; color: inherit; overflow-wrap: anywhere; }
+.support-assignment-dialog p { margin: 8px 0 16px; font-size: .9rem; line-height: 1.6; overflow-wrap: anywhere; }
+.support-assignment-dialog form { display: grid; gap: 18px; margin-top: 20px; }
+.support-assignment-dialog label { display: grid; gap: 8px; min-width: 0; font-size: .9rem; font-weight: 650; }
+.support-assignment-dialog :is(select, input:not([type=hidden])) { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; padding: 11px 12px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 9px; background: var(--sp-card, #fff); color: var(--sp-ink, #12223d); font: inherit; }
+.support-assignment-dialog .sp-plain-btn { min-height: 40px; padding: 9px 14px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 9px; background: var(--sp-card, #fff); color: inherit; font: inherit; font-size: .85rem; font-weight: 650; cursor: pointer; }
+.support-assignment-dialog :is(button, input, select):focus-visible { outline: 3px solid var(--sp-accent, #2563eb); outline-offset: 2px; }
+.support-assignment-dialog :disabled { opacity: .6; cursor: not-allowed; }
+.support-assignment-dialog [data-assignment-recovery] { margin-top: 20px; padding: 16px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 10px; }
+.support-assignment-dialog [data-assignment-recovery] button { margin-top: 8px; }
+.support-assignment-dialog .support-staff-notice { margin: 16px 0; padding: 14px; border-radius: 10px; background: #fff1f2; color: #9f2435; overflow-wrap: anywhere; }
+.support-assignment-dialog .support-staff-notice details { margin-top: 8px; }
+@media (max-width:600px) {
+  .support-assignment-dialog { width: calc(100% - 24px); max-width: calc(100% - 24px); max-height: calc(100dvh - 24px); border-radius: 14px; }
+  .support-assignment-dialog__header, .support-assignment-dialog [data-support-assignment-body] { padding: 18px; }
+  .support-assignment-dialog__notice { margin-inline: 18px; }
+  .support-assignment-dialog :is(select, input:not([type=hidden])) { font-size: 16px; }
+  html.support-host .support-admin-personal-row { flex-wrap: wrap; gap: 4px; padding-bottom: 10px; }
+  html.support-host .support-admin-personal-row .sp-my-task { flex-basis: 100%; }
+}

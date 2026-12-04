@@ -93,17 +93,19 @@ const navigationButtons = html => [...html.matchAll(/<button\b([^>]*)>/g)].map((
   hidden: /(?:^|\s)hidden(?:\s|$)/.test(attributes),
 }));
 
-test("DevPulse contains exactly the nine additions and preserves each role's capabilities", () => {
+test("DevPulse contains the eight additions without a standalone assignment menu and preserves each role's capabilities", () => {
   const fullAdmin = supportWorkspaceAccess({ ...admin,
     capabilities: [...admin.capabilities, "staff:task:create", "staff:time:record"] });
   const html = renderSupportDevPulseNavigation({ access: fullAdmin, activeTab: "reports", expanded: true });
-  const all = ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "assignments", "applications", "messaging"];
+  const all = ["my-tasks", "internal-task", "time", "reports", "assistant", "install", "applications", "messaging"];
   assert.deepEqual(navigationButtons(html).filter(row => !row.hidden).map(row => row.tab), all);
   assert.match(html, /<summary[^>]*aria-controls="support-devpulse-menu"/);
   assert.match(html, /class="support-devpulse-nav__label">DevPulse<\/span>/);
   assert.match(html, /data-support-tab="install"[^>]*>[\s\S]*?App Downloads/);
   assert.match(html, /data-support-devpulse-nav open>/);
   assert.doesNotMatch(html, /data-support-tab="(?:dashboard|tasks|new-task|projects|account)"/);
+  assert.doesNotMatch(html, /data-support-tab="assignments"|Approve and Assign/);
+  assert.equal(supportTabFor(fullAdmin, "assignments"), "dashboard");
   const ordinary = supportWorkspaceAccess({ ...staff,
     capabilities: [...staff.capabilities, "staff:task:create", "staff:time:record"] });
   assert.deepEqual(navigationButtons(renderSupportDevPulseNavigation({ access: ordinary }))
@@ -134,4 +136,32 @@ test("DevPulse reveals activated child routes without reopening a user-collapsed
     { visible: false, active: false, expanded: false });
   assert.deepEqual(supportDevPulseMenuState({ ...current, expanded: true, visibleTabs: ["dashboard", "account"] }),
     { visible: false, active: false, expanded: false });
+});
+
+
+const assignmentCatalog = (identity, fields = {}) => ({ ...identity, catalog: {
+  status: "complete", complete: true, freshness: "fresh", readOnly: false,
+  erpSite: "https://assignment-ui.example.test", erpUser: identity.erpUser,
+  revision: "assignment-row-fixture", verifiedAt: "2026-12-04T00:00:00Z", errors: [],
+  tasks: [{ id: "TASK-ROW", erpTaskId: "TASK-ROW", title: "Assigned row",
+    status: "Open", available: true, assignedTo: identity.erpUser }], ...fields,
+} });
+
+test("Admin My Tasks exposes row reassignment only for a current actionable personal catalog", () => {
+  const fresh = assignmentCatalog(admin);
+  const html = renderSupportMyTasks(fresh, admin);
+  assert.match(html, /data-support-assign-task="TASK-ROW"[^>]*data-support-assignment-action="REASSIGN"[^>]*>Reassign<\/button>/);
+  for (const fields of [{ freshness: "stale" }, { readOnly: true }, { status: "incomplete", complete: false },
+    { tasks: [{ ...fresh.catalog.tasks[0], available: false }] }]) {
+    assert.doesNotMatch(renderSupportMyTasks(assignmentCatalog(admin, fields), admin), /data-support-assign-task/);
+  }
+  const partial = assignmentCatalog(admin, { status: "partial", complete: false });
+  assert.match(renderSupportMyTasks(partial, admin), /data-support-assign-task="TASK-ROW"/);
+});
+
+test("Client, ordinary Assignee and conflicting row identities cannot show assignment controls", () => {
+  for (const [overviewIdentity, user] of [[staff, staff], [client, client], [staff, admin], [admin, staff],
+    [admin, { isSupportAdmin: true, clientCode: "ADMIN" }]]) {
+    assert.doesNotMatch(renderSupportMyTasks(assignmentCatalog(overviewIdentity), user), /data-support-assign-task/);
+  }
 });

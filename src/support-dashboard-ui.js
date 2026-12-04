@@ -50,7 +50,29 @@ const panel = (heading, subtitle, content, extra="") =>
   '<section class="sp-panel"><div class="sp-panel-head"><div><h2>'+esc(heading)+'</h2><p>'+esc(subtitle)+'</p></div>'+extra+
   '</div>'+content+'</section>';
 const percent = (a,b) => b ? Math.round(a/b*100) : 0;
-const taskRow = (task, admin=false) => {
+// Row actions are presentation only. The selected task is verified again by the
+// existing assignment API before any command can be submitted.
+export function supportTaskAssignmentAction(task, { isAdmin = false, actionable = true, knownAssigned = false } = {}) {
+  const taskId = task?.erpTaskId || task?.id;
+  if (isAdmin !== true || actionable !== true || task?.available === false ||
+      typeof taskId !== "string" || !taskId.trim() || taskId.length > 200 || /[\u0000-\u001f\u007f]/u.test(taskId)) return null;
+  const assignedTo = typeof task.assignedTo === "string" ? task.assignedTo.trim() : "";
+  const assigned = knownAssigned === true || Array.isArray(task.assignedUsers) &&
+    task.assignedUsers.some(value => typeof value === "string" && value.trim()) ||
+    Boolean(assignedTo && !/^(unassigned|not assigned|none|—|-)$/i.test(assignedTo));
+  return { taskId, action: assigned ? "REASSIGN" : "ASSIGN", label: assigned ? "Reassign" : "Assign" };
+}
+export function renderSupportTaskAssignmentAction(task, options) {
+  const action = supportTaskAssignmentAction(task, options);
+  return action ? '<button class="sp-row-action" type="button" data-support-assign-task="' + esc(action.taskId) +
+    '" data-support-assignment-action="' + action.action + '" aria-label="' + esc(action.label + " " + action.taskId) +
+    '">' + action.label + '</button>' : "";
+}
+const isAssignmentAdmin = identity => identity?.accountKind === "Staff" &&
+  Array.isArray(identity.roles) && identity.roles.includes("Admin") && identity.roles.includes("Assignee") && !identity.roles.includes("Client") &&
+  Array.isArray(identity.capabilities) && identity.capabilities.includes("admin:manage") && identity.capabilities.includes("staff:tasks:read") &&
+  !identity.capabilities.includes("client:portal");
+const taskRow = (task, admin=false, canAssign=false) => {
   const id = task.erpTaskId||task.id;
   return '<tr data-admin-task-company="'+esc(task.company||"")+'" data-admin-task-status="'+esc(task.stage||"Open")+'" data-support-row>'+
    '<td><button class="sp-task-link" type="button" data-admin-open-task="'+esc(id)+'"><strong>'+esc(short(task.title,76))+'</strong><small>'+esc(id)+'</small></button></td>'+
@@ -58,10 +80,12 @@ const taskRow = (task, admin=false) => {
    '<td>'+esc(short(task.project,30))+'</td><td>'+statusPill(task.stage)+'</td>'+
    '<td><div class="sp-assignee">'+avatar(task.assignedTo||"Unassigned")+'<span>'+esc(task.assignedTo||"Unassigned")+'</span></div></td>'+
    '<td>'+esc(dateText(task.deadline))+'</td>'+
-   (admin?'<td><button class="sp-row-action" type="button" data-admin-notify-task="'+esc(id)+'">Notify</button></td>':"")+'</tr>';
+   (admin?'<td><div class="support-task-row-actions">'+renderSupportTaskAssignmentAction(task,{isAdmin:canAssign})+
+     '<button class="sp-row-action" type="button" data-admin-notify-task="'+esc(id)+'">Notify</button></div></td>':"")+'</tr>';
 };
 
 export function renderSupportAdminDashboard(overview, user, personal = null) {
+  const canAssign = isAssignmentAdmin(overview) && isAssignmentAdmin(user);
   const companies=overview.companies||[], projects=overview.projects||[], tasks=overview.tasks||[];
   const n={open:0,working:0,completed:0,blocked:0,cancelled:0};
   tasks.forEach(t=>{n[taskState(t.stage)]++;});
@@ -98,9 +122,13 @@ export function renderSupportAdminDashboard(overview, user, personal = null) {
   // Personal assignments come only from the current server-scoped My Tasks response.
   const mine=Array.isArray(personal?.tasks) ? personal.tasks : [];
   const mineHtml=personal?.error ? '<p class="sp-empty" role="status">'+esc(personal.error)+'</p>' :
-    mine.length?mine.slice(0,6).map(t=>'<button type="button" class="sp-my-task" data-admin-open-task="'+esc(t.erpTaskId||t.id)+'">'+
-    '<span class="sp-state-dot sp-state-dot--'+taskState(t.stage)+'"></span><span><strong>'+esc(short(t.title,50))+
-    '</strong><small>'+esc(t.company)+' · '+esc(t.project)+'</small></span>'+statusPill(t.stage)+'</button>').join(""):
+    mine.length?mine.slice(0,6).map(t=>{
+      const open='<button type="button" class="sp-my-task" data-admin-open-task="'+esc(t.erpTaskId||t.id)+'">'+
+        '<span class="sp-state-dot sp-state-dot--'+taskState(t.stage)+'"></span><span><strong>'+esc(short(t.title,50))+
+        '</strong><small>'+esc(t.company)+' · '+esc(t.project)+'</small></span>'+statusPill(t.stage)+'</button>';
+      const assign=renderSupportTaskAssignmentAction(t,{isAdmin:canAssign,actionable:personal?.actionable!==false,knownAssigned:true});
+      return assign?'<div class="support-admin-personal-row">'+open+assign+'</div>':open;
+    }).join(""):
     '<p class="sp-empty">'+(personal?'No ERP tasks currently assigned to your user.':'Assigned tasks have not been loaded.')+'</p>';
   const projectsHtml=projects.slice(0,8).map(p=>
     '<div class="sp-project-row"><div><strong>'+esc(p.title)+'</strong><small>'+esc(p.company)+' · '+esc(p.stage)+'</small></div>'+
@@ -111,7 +139,7 @@ export function renderSupportAdminDashboard(overview, user, personal = null) {
     '</select><select data-admin-status aria-label="Filter by task status"><option value="">All statuses</option>'+
     [...new Set(tasks.map(t=>t.stage||"Open"))].sort().map(st=>'<option value="'+esc(st)+'">'+esc(st)+'</option>').join("")+'</select></div>';
   const taskTable='<div class="sp-scroll"><table class="sp-table sp-task-table"><thead><tr><th>Task</th><th>Company</th><th>Project</th><th>Status</th><th>Assigned to</th><th>Due</th><th></th></tr></thead>'+
-    '<tbody>'+tasks.slice(0,80).map(t=>taskRow(t,true)).join("")+'</tbody></table></div>';
+    '<tbody>'+tasks.slice(0,80).map(t=>taskRow(t,true,canAssign)).join("")+'</tbody></table></div>';
   const taskPanel='<div id="sp-admin-tasks">'+panel("Recent support tasks","Click a task to view comments, activity and ERP details.",filters+taskTable)+'</div>';
   return hero("SUPPORT OPERATIONS","Welcome back, "+(user?.name||user?.login||"Support Admin"),
       "Every support company, project and task in one place.")+
