@@ -1,3 +1,5 @@
+import { supportActivityDateMetadata } from "./support-activity-time.js";
+import { mapSupportReads } from "./support-read-concurrency.js";
 import { createSupportDevMutationProvenance, assertSupportDevMutationProvenance } from "./support-dev-mutation-policy.js";
 import { createSupportSpeechService } from "./support-speech.js";
 import { createSupportPlatformService } from "./support-platforms.js";
@@ -289,12 +291,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (!legacyTimeRead || doc?.user || doc?.employee) return doc;
     return await legacyTimeRead.read(id, doc) || doc;
   };
-  const readPool = async (items, operation) => {
-    const results = new Array(items.length); let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
-      while (next < items.length) { const index = next++; results[index] = await operation(items[index]); }
-    }));
-    return results;
+  const readPool = (items, operation) => mapSupportReads(items, operation);
+  const readTimeDocumentsForReports = async ids => {
+    const documents = await readPool(ids, id => readNativeDocument("Timesheet", exactIdentifier(id, "Timesheet ID")));
+    if (!legacyTimeRead) return documents;
+    const blank = documents.filter(doc => doc && !doc.user && !doc.employee);
+    const verified = blank.length ? await legacyTimeRead.readMany(blank) : [];
+    const proofs = new Map(verified.filter(Boolean).map(doc => [doc.name, doc]));
+    return documents.map(doc => proofs.get(doc?.name) || doc);
   };
   let assignmentWorkflow = null;
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
@@ -305,8 +309,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const timerAvailable = () => internalTaskTimer?.available === true &&
     internalTaskTimer?.supportsIdempotency === true && typeof internalTaskTimer.start === "function";
   const externalTimeTracking = () => internalTaskTimer?.externalTimeTracking?.() || null;
-  const personalCatalog = async session => {
-    const catalog = await assignmentCatalog.read(session, { fresh: true, allowStale: false });
+  const personalCatalog = async (session, { includeOwnTime = false } = {}) => {
+    const catalog = await assignmentCatalog.read(session, { fresh: true, allowStale: false, includeOwnTime });
     const available = timerAvailable();
     const tasks = catalog.tasks.map(task => {
       const mapping = workItems.get(task.id);
@@ -683,7 +687,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const session = await requireSession(request);
     const task = await getAccessibleTask(session, taskId);
 
-    const [comments, communications] = await Promise.all([
+    const [comments, communications, activitySettings] = await Promise.all([
       erpList("Comment", {
         fields: [
           "name",
@@ -728,6 +732,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         orderBy: "communication_date asc",
         limit: 500,
       }),
+      session.accountKind === "Client" ? null :
+        erpRequest("GET", "/api/resource/System%20Settings/System%20Settings").then(result => result.data).catch(() => null),
     ]);
 
     const activity = [
@@ -762,7 +768,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       })),
     ]
       .filter((item) => item.date)
-      .sort((a, b) => new Date(a.date) - new Date(b.date));
+      .map(item => session.accountKind === "Client" ? item :
+        { ...item, ...supportActivityDateMetadata(item.date, activitySettings?.time_zone) })
+      .sort((a, b) => new Date(a.dateIso || a.date) - new Date(b.dateIso || b.date));
 
     return {
       task: {
@@ -1071,7 +1079,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
 
   const buildMyTasksOverview = async (session, request) => {
-    const catalog = await personalCatalog(session);
+    const catalog = await personalCatalog(session, { includeOwnTime: true });
     const current = await requireSession(request);
     requireCapability(current, "staff:tasks:read");
     if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
@@ -1416,16 +1424,28 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     throw applicationError("ERP option paging safety limit reached; no complete list was verified.", 503);
   };
   const readInstalledNativeTimeSchema = async () => {
-    const settings = (await erpRequest("GET", "/api/resource/System%20Settings/System%20Settings")).data;
-    const detail = (await erpRequest("GET", "/api/resource/DocType/Timesheet%20Detail")).data;
+    // Independent metadata reads share no mutable state; preserve the complete
+    // beginning/end schema verification while avoiding six network round trips.
+    const names = ["user", "employee", "company"];
+    const [settingsResult, detailResult, setters, parentResult, custom, identitySetters] = await Promise.all([
+      erpRequest("GET", "/api/resource/System%20Settings/System%20Settings"),
+      erpRequest("GET", "/api/resource/DocType/Timesheet%20Detail"),
+      strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value"],
+        [["doc_type", "=", "Timesheet Detail"], ["field_name", "=", "hours"], ["property", "=", "precision"]]),
+      erpRequest("GET", "/api/resource/DocType/Timesheet"),
+      strictOptionRows("Custom Field", ["name", "dt", "fieldname", "fieldtype", "options", "reqd",
+        "mandatory_depends_on", "read_only", "fetch_from", "default", "hidden"],
+        [["dt", "=", "Timesheet"], ["fieldname", "in", names]]),
+      strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value", "property_type"],
+        [["doc_type", "=", "Timesheet"], ["field_name", "in", names]]),
+    ]);
+    const settings = settingsResult.data, detail = detailResult.data, parent = parentResult.data;
     const hours = detail?.fields?.find(field => field.fieldname === "hours");
     const from = detail?.fields?.find(field => field.fieldname === "from_time");
     const to = detail?.fields?.find(field => field.fieldname === "to_time");
     if (!settings?.time_zone || hours?.fieldtype !== "Float" || from?.fieldtype !== "Datetime" || to?.fieldtype !== "Datetime") {
       throw applicationError("Installed native time schema could not be verified.", 503);
     }
-    const setters = await strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value"],
-      [["doc_type", "=", "Timesheet Detail"], ["field_name", "=", "hours"], ["property", "=", "precision"]]);
     if (setters.length > 1) throw applicationError("Native time precision is ambiguous.", 503);
     const raw = setters[0]?.value || hours.precision || settings.float_precision;
     if (typeof raw !== "string" && typeof raw !== "number") throw applicationError("Native hour precision is unavailable.", 503);
@@ -1434,16 +1454,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     try { new Intl.DateTimeFormat("en", { timeZone: settings.time_zone }).format(new Date()); }
     catch { throw applicationError("Native ERP timezone is invalid.", 503); }
 
-    const parent = (await erpRequest("GET", "/api/resource/DocType/Timesheet")).data;
-    const names = ["user", "employee", "company"];
     if (parent?.name !== "Timesheet" || !Array.isArray(parent.fields)) {
       throw applicationError("Native Timesheet identity metadata is unavailable.", 503);
     }
-    const custom = await strictOptionRows("Custom Field", ["name", "dt", "fieldname", "fieldtype", "options", "reqd",
-      "mandatory_depends_on", "read_only", "fetch_from", "default", "hidden"],
-      [["dt", "=", "Timesheet"], ["fieldname", "in", names]]);
-    const identitySetters = await strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value", "property_type"],
-      [["doc_type", "=", "Timesheet"], ["field_name", "in", names]]);
     const effective = {};
     for (const name of names) {
       const candidates = [...parent.fields.filter(field => field.fieldname === name), ...custom.filter(field => field.fieldname === name)];
@@ -1497,7 +1510,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const authorizeOwnTime = async scope => {
     const current = await validateMappedUser(scope.erpUser);
     requireCapability(current, "staff:tasks:read");
-    const employees = await exactNativeEmployees(current.erpUser), nativeSchema = await readInstalledNativeTimeSchema();
+    const [employees, nativeSchema] = await Promise.all([
+      exactNativeEmployees(current.erpUser), readInstalledNativeTimeSchema(),
+    ]);
     const fresh = await validateMappedUser(scope.erpUser);
     requireCapability(fresh, "staff:tasks:read");
     return { verified: true, complete: true, erpSite, erpUser: current.erpUser, employees, nativeSchema };
@@ -1525,6 +1540,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         orderBy: options.orderBy, start: options.offset, limit: options.limit }) };
     },
     readTimesheet: async (_scope, id) => readTimeDocumentForReports(id),
+    readTimesheets: async (_scope, ids) => readTimeDocumentsForReports(ids),
   } });
   const internalProjectRows = async (session, catalog) => {
     if (!session.isSupportAdmin) return supportAssignmentRowsActionable(catalog)
@@ -2123,18 +2139,18 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const getTimeState = async request => {
     const ctx = await timeContext(request);
     const current = await authorizeTime(request);
-    const catalog = await personalCatalog(current);
     if (!timerAvailable()) return { ...identityPayload(current), available: false, complete: false,
-      active: [], history: [], activities: [], catalog,
+      active: [], history: [], activities: [], catalog: await personalCatalog(current),
       ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
       unavailableReason: externalTimeTracking() ? "EXTERNAL_DEVPULSE_EXISTING" : "AUTHORITATIVE_TIMER_NOT_CONFIGURED" };
-    const state = await internalTaskTimer.status(ctx);
-    const activities = await internalTaskTimer.listActivities(ctx);
+    const [catalog, state, activities, multi] = await Promise.all([
+      personalCatalog(current), internalTaskTimer.status(ctx), internalTaskTimer.listActivities(ctx),
+      internalTaskTimer.multiTime ? internalTaskTimer.multiTime.status(ctx) :
+        { available: false, complete: false, active: [], history: [], manualAvailable: false },
+    ]);
     const fresh = await authorizeTime(request);
     if (fresh.erpUser !== current.erpUser) throw applicationError("Timer identity changed.", 403);
-    return { ...identityPayload(fresh), ...state, activities: activities.activities, catalog,
-      multi: internalTaskTimer.multiTime ? await internalTaskTimer.multiTime.status(ctx) :
-        { available: false, complete: false, active: [], history: [], manualAvailable: false } };
+    return { ...identityPayload(fresh), ...state, activities: activities.activities, catalog, multi };
   };
   const reportAuthorization = async (scope, filters) => {
     const current = await timeIdentity(scope);
@@ -2187,6 +2203,12 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       await timeIdentity(scope);
       return doc;
     },
+    readTimesheets: async (scope, ids) => {
+      await timeIdentity(scope);
+      const documents = await readTimeDocumentsForReports(ids);
+      await timeIdentity(scope);
+      return documents;
+    },
     readPending: async (scope, filters) => {
       await timeIdentity(scope);
       if (typeof internalTaskTimer?.reportLedger?.readPending !== "function") {
@@ -2195,7 +2217,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       return internalTaskTimer.reportLedger.readPending(scope, filters);
     },
     resolveAttribution: async (scope, record) => {
-      await timeIdentity(scope);
+      // The report reader checks current identity before reading and again
+      // before disclosure. This local ledger lookup must not repeat the same
+      // remote User request for every time-log line.
       if (typeof internalTaskTimer?.reportLedger?.resolveAttribution !== "function") return null;
       return internalTaskTimer.reportLedger.resolveAttribution(scope, record);
     },
@@ -2677,7 +2701,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (scope.assignee) await verifiedApplicationOwner(scope.assignee, ctx.request);
     const fresh = await assignmentActor(ctx);
     return { verified: true, erpUser: fresh.erpUser, isAdmin: true,
-      assignee: scope.assignee || null, eligible: true,
+      assignee: scope.assignee || null, eligible: true, taskTitle: trim(task.subject),
       ...(mintDevMutation ? { nativeScope: { actorUserId: fresh.erpUser, taskId: task.name,
         projectId: project.name, company: project.company } } : {}) };
   };
@@ -2686,7 +2710,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const assignments = await strictOptionRows("ToDo",
       ["name", "reference_type", "reference_name", "allocated_to", "status"],
       [["reference_type", "=", "Task"], ["reference_name", "=", scope.taskId], ["status", "=", "Open"]]);
-    return { verified: true, complete: true, erpSite, taskId: scope.taskId, assignments,
+    return { verified: true, complete: true, erpSite, taskId: scope.taskId, assignments, taskTitle: authority.taskTitle,
       ...(authority.nativeScope ? { nativeScope: authority.nativeScope } : {}) };
   };
   const unchangedNativeAssignments = async (ctx, scope) => {

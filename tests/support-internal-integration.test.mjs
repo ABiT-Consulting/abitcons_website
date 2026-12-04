@@ -1,4 +1,5 @@
 import { createSupportNativeAssignmentHistory } from "../server/support-native-assignment-history.js";
+import { createSupportOperationsController } from "../src/support-operations-ui.js";
 import { createSupportTimeLedgerReports } from "../server/support-time-ledger-reports.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -2160,4 +2161,90 @@ test("native Timesheet child joins group only parent identities and still reject
       /duplicate native identities/);
     assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
   },{nativeTimer:true,nativeParentJoin:true});
+});
+
+
+async function realRouteTimerUi(f, principal = STAFF) {
+  const auth = await f.login(principal), calls = [];
+  let serial = 0;
+  const controller = createSupportOperationsController({
+    randomId: () => "route-ui-timer-request-" + (++serial),
+    request: async (path, args = {}) => {
+      const response = await f.route(path, auth.request, { method: args.method || "GET", body: args.payload });
+      calls.push({ path, payload: args.payload, status: response.status, value: response.value });
+      if (response.status >= 400) throw Object.assign(new Error(response.value.error), {
+        status: response.status, timer: response.value.timer, manual: response.value.manual,
+      });
+      return response.value;
+    },
+  });
+  assert.equal(controller.setIdentity(auth.identity, auth.identity.sessionToken), true);
+  await controller.loadTime();
+  return { ...auth, controller, calls };
+}
+
+test("real routes accept the browser independent payload, derive native Project, and reject project injection", async () => {
+  await withFixture(async f => {
+    const ui = await realRouteTimerUi(f);
+    const input = { taskId: OWN_TASK, activity: "Development", description: "Independent browser route regression", projectId: OTHER_PROJECT };
+    const started = await ui.controller.startIndependent(input);
+    assert.ok(started, ui.controller.getState().error); assert.equal(started.mode, "INDEPENDENT");
+    assert.equal(ui.calls.at(-1).status, 200);
+    assert.deepEqual(Object.keys(ui.calls.at(-1).payload).sort(), ["activity", "applicationId", "description", "requestId", "taskId"]);
+    const binding = f.timerStore.db.prepare("SELECT * FROM support_timer_bindings WHERE session_id=?").get(started.id);
+    assert.equal(binding.project_id, PROJECT); assert.equal(binding.application_id, f.app.id);
+    const injected = await f.route("/api/support/time/independent", ui.request, { method: "POST", body: {
+      ...ui.calls.at(-1).payload, requestId: "project-injection-denied-request", projectId: OTHER_PROJECT,
+    } });
+    assert.equal(injected.status, 422); assert.equal(injected.value.timer, undefined);
+    assert.equal(f.timerStore.actives(STAFF).length, 1); assert.equal(f.timesheets.length, 0);
+    assert.equal(await ui.controller.startTime(input), null);
+    assert.equal(ui.calls.at(-1).status, 409); assert.equal(ui.calls.at(-1).value.timer.outcome, "NOT_STARTED");
+    assert.equal(ui.controller.getState().startCommand, null); assert.equal(ui.controller.getState().notice, "");
+    assert.equal(f.timerStore.actives(STAFF)[0].id, started.id);
+  }, { nativeTimer: true });
+});
+
+test("real shared active-clock rejection unlocks the draft while durable manual rejection retains its exact intake", async () => {
+  await withFixture(async f => {
+    setNativeRevisionFixtures(f); f.employees.splice(0);
+    const auth = await f.login(STAFF);
+    const created = await create(f, auth.request, f.payload({ requestId: "shared-route-second-task" }));
+    assert.equal(created.value.creation.status, "CREATED", created.text);
+    const ui = await realRouteTimerUi(f);
+    const first = await ui.controller.startTime({ taskId: OWN_TASK, activity: "Development", description: "Existing native clock" });
+    assert.ok(first, ui.controller.getState().error);
+    const shared = await ui.controller.startShared({ tasks: [{ taskId: OWN_TASK }, { taskId: created.value.taskId }],
+      activity: "Development", description: "Shared rejected before clock creation" });
+    assert.equal(shared, null); assert.equal(ui.calls.at(-1).status, 409);
+    assert.equal(ui.calls.at(-1).value.timer.mode, "SHARED"); assert.equal(ui.calls.at(-1).value.timer.outcome, "NOT_STARTED");
+    assert.equal(ui.controller.getState().multiCommand, null);
+    const manual = await ui.controller.saveManual({ tasks: [{ taskId: OWN_TASK }], activity: "Development",
+      description: "Historical manual interval retained", minutes: 2, endedAt: "2026-12-02T06:00:00Z" });
+    assert.equal(manual, null); assert.equal(ui.calls.at(-1).status, 409);
+    assert.equal(ui.calls.at(-1).value.manual.persisted, true);
+    const pending = ui.controller.getState().manualCommand;
+    assert.ok(pending); assert.equal(pending.requestId, ui.calls.at(-1).payload.requestId);
+    assert.equal(pending.receipt.saveState, "NOT_RECORDED");
+    assert.equal(f.timerStore.actives(STAFF)[0].id, first.id); assert.equal(f.timesheets.length, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_multi_time_bindings").get().n, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_manual_intakes").get().n, 1);
+  }, { nativeTimer: true, nativeRevisionHistory: true });
+});
+
+test("real Create and Start active-clock conflict retains one native Task and ToDo with explicit NOT_STARTED receipt", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const original = await f.service.startTime(request, { requestId: "internal-existing-clock-request", taskId: OWN_TASK,
+      applicationId: f.app.id, activity: "Development", description: "Existing work must keep running" });
+    const result = await create(f, request, f.payload({ start: true }));
+    assert.equal(result.value.creation.status, "CREATED", result.text);
+    assert.equal(result.value.assignment.status, "CONFIRMED"); assert.equal(result.value.timer.status, "PENDING");
+    assert.equal(result.value.timer.outcome, "NOT_STARTED"); assert.equal(result.value.timer.verified, true);
+    assert.equal(result.value.timer.id, undefined); assert.deepEqual(result.value.retryActions, ["start"]);
+    assert.equal(f.taskWrites().length, 1); assert.equal(f.assignmentWrites().length, 1);
+    assert.equal(f.timerStore.actives(STAFF).length, 1); assert.equal(f.timerStore.actives(STAFF)[0].id, original.id);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_timer_requests").get().n, 1);
+    assert.equal(f.timesheets.length, 0);
+  }, { nativeTimer: true });
 });

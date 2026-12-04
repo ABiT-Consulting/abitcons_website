@@ -172,3 +172,19 @@ test("W12 unvalidated manual requests remain visible in report, CSV and PDF with
   f.providers.readPending=async()=>({complete:true,entries:[],exceptions:[exception,exception]});
   await assert.rejects(()=>f.read(),{status:503});
 });
+
+
+test("report batch read retains exact totals and rejects missing, reordered or foreign identities", async () => {
+  const f = fixture(); let batches = 0;
+  f.providers.readTimesheet = async () => { throw new Error("serial fallback must not run"); };
+  f.providers.readTimesheets = async (input, ids) => {
+    batches++; assert.equal(input.erpUser, USER); assert.deepEqual(ids, ["TS-A","TS-B"]);
+    return ids.map(id => structuredClone(f.docs.find(doc => doc.name === id)));
+  };
+  assert.equal((await f.read()).totals.seconds, 181); assert.equal(batches, 1);
+  for (const transform of [docs => docs.slice(1), docs => [...docs].reverse(),
+    docs => docs.map((doc, i) => i ? doc : {...doc, company:"FOREIGN"})]) {
+    f.providers.readTimesheets = async () => transform(f.docs);
+    await assert.rejects(() => f.read(), {status:503,complete:false});
+  }
+});

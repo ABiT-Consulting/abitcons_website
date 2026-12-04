@@ -313,3 +313,31 @@ html.support-host .support-admin-personal-row > .sp-row-action { flex: 0 0 auto;
   html.support-host .support-admin-personal-row { flex-wrap: wrap; gap: 4px; padding-bottom: 10px; }
   html.support-host .support-admin-personal-row .sp-my-task { flex-basis: 100%; }
 }
+
+/* The sidebar scrolls as one region; primary navigation must never collapse. */
+html.support-host #support-portal[data-support-staff="true"] .support-app-sidebar > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-app-nav {
+  flex: 0 0 auto;
+  min-height: min-content;
+  overflow: visible;
+}
+@media(min-width:761px) {
+  html.support-host #support-portal[data-support-staff="true"] .support-app-shell {
+    display: grid!important;
+  }
+  html.support-host #support-portal[data-support-staff="true"] .support-app-nav {
+    display: grid!important;
+  }
+}
+@media(max-width:760px) {
+  html.support-host #support-portal[data-support-staff="true"] .support-app-nav {
+    display: flex!important;
+    min-height: 50px;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: visible;
+  }
+}

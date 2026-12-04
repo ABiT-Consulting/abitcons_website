@@ -1,3 +1,4 @@
+import { mapSupportReads } from "./support-read-concurrency.js";
 import { createHash } from "node:crypto";
 import { teamTimePeriod, verifiedLineSeconds } from "./vendor/devpulse/team-time-report.mjs";
 import { formatNativeDateTime, parseNativeDateTime } from "./support-native-time.js";
@@ -91,7 +92,9 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
   const read = async (scope, input = {}) => {
     const today = new Date(clock()).toLocaleDateString("en-CA", { timeZone: "Asia/Dubai" });
     const filters = filtersOf(input, today), auth = await authorize(scope, filters);
-    const nativeSchema = await providers.readNativeTimeSchema(scope);
+    const [nativeSchema, employeeResult] = await Promise.all([
+      providers.readNativeTimeSchema(scope), providers.listEmployees(scope, { userIds: auth.users }),
+    ]);
     if (nativeSchema?.verified !== true || nativeSchema.reviewed !== true || nativeSchema.erpSite !== erpSite ||
         typeof nativeSchema.timeZone !== "string" || !Number.isInteger(nativeSchema.hoursPrecision) ||
         nativeSchema.hoursPrecision < 0 || nativeSchema.hoursPrecision > 9 || !exact(nativeSchema.revision)) {
@@ -100,7 +103,6 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     const fromNativeDate = formatNativeDateTime(filters.startMs, nativeSchema.timeZone).slice(0, 10);
     const toNativeDate = formatNativeDateTime(filters.endMs - 1, nativeSchema.timeZone).slice(0, 10);
     const identityPolicy=supportReadIdentityPolicy(nativeSchema,erpSite);
-    const employeeResult=await providers.listEmployees(scope,{userIds:auth.users});
     if(employeeResult?.complete!==true)fail("Native Employee pagination is incomplete.");
     const employees=supportTimeEmployeeMap(employeeResult.employees,auth.users);
     if(!identityPolicy&&auth.users.some(user=>![...employees.values()].some(employee=>employee.user_id===user))) {
@@ -157,8 +159,13 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
       (!filters.states.length || filters.states.includes(row.state));
     const legacyChronologyProofs=[];
     let cancelledDuringRead = 0, verifiedLegacyDocuments = 0;
-    for (const [name, metadata] of nativeRows) {
-      const sheet = await providers.readTimesheet(scope, name);
+    const ordered = [...nativeRows];
+    const documents = typeof providers.readTimesheets === "function"
+      ? await providers.readTimesheets(scope, ordered.map(([name]) => name))
+      : await mapSupportReads(ordered, ([name]) => providers.readTimesheet(scope, name));
+    if (!Array.isArray(documents) || documents.length !== ordered.length) fail("Native Timesheet batch is incomplete.");
+    for (let index = 0; index < ordered.length; index++) {
+      const [name, metadata] = ordered[index], sheet = documents[index];
       if(sheet?.name!==name||(sheet.employee||null)!==(metadata.employee||null)||(sheet.user||null)!==(metadata.user||null)||
           sheet.company!==metadata.company||![0,1,2].includes(num(sheet.docstatus))||!Array.isArray(sheet.time_logs)) {
         fail("Native Timesheet readback is incomplete.");
@@ -266,19 +273,21 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
       for (const field of ["seconds", ...fields, "erpStoredSeconds"]) group[field] = Number(group[field].toFixed(6));
       group.erpRoundingDifferenceSeconds = Number((group.erpStoredSeconds - group.seconds).toFixed(6));
     }
+    const [finalSchema, finalEmployees, finalCoverage] = await Promise.all([
+      providers.readNativeTimeSchema(scope), providers.listEmployees(scope, { userIds: auth.users }),
+      verifySupportOwnershipCoverage(providers, scope, coverageOptions, identityPolicy),
+    ]);
+    // Check identity last, after all final native reads, before any result is disclosed.
     const finalAuth = await authorize(scope, filters);
     if (JSON.stringify(finalAuth.users) !== JSON.stringify(auth.users)) fail("Report authorization changed while reading native records.", 403, "REPORT_DENIED");
-    const finalSchema = await providers.readNativeTimeSchema(scope);
     if (finalSchema?.verified !== true || finalSchema.reviewed !== true || finalSchema.erpSite !== erpSite ||
         finalSchema.revision !== nativeSchema.revision || finalSchema.timeZone !== nativeSchema.timeZone ||
         finalSchema.hoursPrecision !== nativeSchema.hoursPrecision ||
         JSON.stringify(supportReadIdentityPolicy(finalSchema,erpSite))!==JSON.stringify(identityPolicy)) {
       fail("Native time schema changed during the report.");
     }
-    const finalEmployees=await providers.listEmployees(scope,{userIds:auth.users});
     if(finalEmployees?.complete!==true||supportEmployeeFingerprint(supportTimeEmployeeMap(finalEmployees.employees,auth.users))!==
         supportEmployeeFingerprint(employees))fail("Native Employee ownership changed during the report.");
-    const finalCoverage=await verifySupportOwnershipCoverage(providers,scope,coverageOptions,identityPolicy);
     if(JSON.stringify(finalCoverage)!==JSON.stringify(coverage))fail("Native legacy ownership coverage changed during the report.");
     const legacyChronology=supportLegacyChronologyDiagnostic(legacyChronologyProofs,nativeSchema.timeZone);
     const publicFilters = { ...filters }; delete publicFilters.startMs; delete publicFilters.endMs;

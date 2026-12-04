@@ -1,3 +1,5 @@
+import { supportStaffActivityLabel } from "./support-activity-ui.js";
+import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
 import { requestSupportApiResponse, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
 import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./support-timer-display.js";
@@ -776,18 +778,40 @@ if (supportPortal) {
     localStorage.setItem("abit-support-theme", theme);
     applySupportTheme(theme);
   });
-  topToolbar.querySelector("[data-premium-search]")?.addEventListener("input", (event) => {
-    const query = event.target.value.trim().toLowerCase();
+  const applyPremiumSearch = ({ fromInput = false } = {}) => {
+    const input = topToolbar.querySelector("[data-premium-search]");
+    const query = (input?.value || "").trim().toLowerCase();
     if (activeSupportTabName === "my-tasks" && verifiedSupportAccess.isStaff) {
-      personalTaskFilters = { ...personalTaskFilters, query: event.target.value };
+      if (fromInput) personalTaskFilters = { ...personalTaskFilters, query: input?.value || "" };
+      else if (input) input.value = personalTaskFilters.query || "";
       renderPersonalTasks();
       return;
     }
+    if (verifiedSupportAccess.isStaff && activeSupportTabName === "projects") {
+      let visible = 0;
+      supportPortal.querySelectorAll("[data-project-search]").forEach(row => {
+        row.hidden = Boolean(query && !row.dataset.projectSearch.includes(query));
+        if (!row.hidden) visible++;
+      });
+      const empty = projectsList?.querySelector("[data-project-search-empty]");
+      if (empty) empty.hidden = visible > 0 || !query;
+      if (projectCount) projectCount.textContent = String(visible);
+      return;
+    }
+    if (verifiedSupportAccess.isStaff) supportPortal.querySelectorAll("[data-support-company-search]").forEach(row => {
+      row.hidden = Boolean(query && !row.dataset.supportCompanySearch.toLowerCase().includes(query));
+    });
+    const company = adminPanel.querySelector("[data-admin-company]")?.value || "";
+    const status = adminPanel.querySelector("[data-admin-status]")?.value || "";
     const rows = supportPortal.querySelectorAll(".sp-task-table tbody tr, [data-support-tasks] [data-task-card]");
     rows.forEach((row) => {
-      row.hidden = Boolean(query && !row.textContent.toLowerCase().includes(query));
+      const adminRow = row.hasAttribute("data-admin-task-company");
+      row.hidden = Boolean((query && !row.textContent.toLowerCase().includes(query)) ||
+        (adminRow && company && row.dataset.adminTaskCompany !== company) ||
+        (adminRow && status && row.dataset.adminTaskStatus !== status));
     });
-  });
+  };
+  topToolbar.querySelector("[data-premium-search]")?.addEventListener("input", () => applyPremiumSearch({ fromInput: true }));
   const sidebarNav = supportPortal.querySelector(".support-app-nav");
   const navIcons = { dashboard:"home",tasks:"tasks","new-task":"plus",projects:"folder",account:"user" };
   sidebarNav?.querySelectorAll("[data-support-tab]").forEach((button) => {
@@ -1599,15 +1623,12 @@ if (supportPortal) {
     if (phase === "signing-in") authPendingTitle?.focus({ preventScroll: true });
   };
 
-  const supportWorkspaceHash = (clientCode) =>
-    clientCode ? `#support-portal/${encodeURIComponent(clientCode)}` : "#support-portal";
-
   const syncSupportWorkspaceRoute = (user) => {
     const clientCode = String(user?.clientCode || "").trim();
-    const expectedHash = supportWorkspaceHash(clientCode);
-    const requestedCode = window.location.hash.startsWith("#support-portal/")
-      ? decodeURIComponent(window.location.hash.slice("#support-portal/".length)).trim()
-      : "";
+    const requested = parseSupportWorkspaceRoute(window.location.hash);
+    const expectedHash = supportWorkspaceHash(clientCode,
+      verifiedSupportAccess.isStaff ? requested.tab || activeSupportTabName : "");
+    const requestedCode = requested.code;
 
     if (clientCode && requestedCode.toLowerCase() !== clientCode.toLowerCase()) {
       window.history.replaceState(
@@ -1627,7 +1648,7 @@ if (supportPortal) {
     }
   };
 
-  const activateSupportTab = (tabName = "dashboard", { preserveMenuExpansion = false } = {}) => {
+  const activateSupportTab = (tabName = "dashboard", { preserveMenuExpansion = false, historyMode = "push" } = {}) => {
     const applicationAccess = syncApplicationIdentity();
     syncInternalIdentity();
     syncOperationsIdentity();
@@ -1652,6 +1673,14 @@ if (supportPortal) {
       view.hidden = !active;
       view.classList.toggle("is-active", active);
     });
+    if (verifiedSupportAccess.isStaff && verifiedSupportUser && verifiedSessionToken === getStoredAuthToken()) {
+      const hash = supportWorkspaceHash(verifiedSupportUser.clientCode, validTab);
+      if (historyMode !== "none" && window.location.hash !== hash) {
+        window.history[historyMode === "replace" ? "replaceState" : "pushState"](null, "",
+          window.location.pathname + window.location.search + hash);
+      }
+    }
+    applyPremiumSearch();
     syncTimerDisplay(operationsController.getState());
     if (validTab === "time" && (!operationsController.getState().time || previousTab !== "time")) operationsController.loadTime();
     if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
@@ -1757,7 +1786,9 @@ if (supportPortal) {
 
     projectsList.innerHTML = projects
       .map(
-        (project) => `<article class="support-item">
+        (project) => `<article class="support-item"${verifiedSupportAccess.isStaff
+          ? ' data-project-search="' + escapeText([project.title, project.name, project.erpProjectId, project.id,
+              project.company].filter(Boolean).join(" ").toLowerCase()) + '"' : ""}>
           <h4>${escapeText(project.title)}</h4>
           ${itemMeta([
             ["Stage", project.stage],
@@ -1770,7 +1801,9 @@ if (supportPortal) {
           <p>${escapeText(project.progress || 0)}% complete</p>
         </article>`
       )
-      .join("");
+      .join("") + (verifiedSupportAccess.isStaff
+        ? '<p class="support-empty" data-project-search-empty hidden>No projects match your search.</p>' : "");
+    if (activeSupportTabName === "projects") applyPremiumSearch();
   };
 
   const cleanRichText = (value = "") => {
@@ -1787,7 +1820,9 @@ if (supportPortal) {
       .replace(/Migration Batch:[^\n]*/gi, "")
       .replace(/ERPTask ID:[^\n]*/gi, "")
       .replace(/ERPStage:[^\n]*/gi, "")
-      .replace(/<[^>]+>/g, "")
+      // DOMParser already removes markup. Encoded literal tags are user text;
+      // escapeText safely renders them instead of deleting them a second time.
+      .replace(verifiedSupportAccess.isStaff ? /$^/g : /<[^>]+>/g, "")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
   };
@@ -1831,7 +1866,7 @@ if (supportPortal) {
               '<div class="support-thread-item__meta">' +
                 '<span class="support-thread-kind">' + escapeText(label) + '</span>' +
                 '<span>' + escapeText(item.author || "ABiT Team") + '</span>' +
-                '<time>' + escapeText(formatActivityTime(item.date)) + '</time>' +
+                '<time>' + escapeText(verifiedSupportAccess.isStaff ? supportStaffActivityLabel(item) : formatActivityTime(item.date)) + '</time>' +
               '</div>' +
               (item.subject ? '<h5>' + escapeText(item.subject) + '</h5>' : '') +
               (body ? '<div class="support-thread-item__body">' + escapeText(body).replace(/\n/g, "<br>") + '</div>' : '') +
@@ -1934,7 +1969,11 @@ if (supportPortal) {
     const feedback = form.querySelector("[data-task-reply-feedback]");
     const submitButton = form.querySelector('button[type="submit"]');
     const message = textarea?.value?.trim() || "";
-    if (!message) return;
+    if (!message) {
+      if (feedback) { feedback.textContent = "Enter a reply before sending."; feedback.setAttribute("role", "alert"); }
+      textarea?.focus();
+      return;
+    }
 
     try {
       if (submitButton) submitButton.disabled = true;
@@ -2072,12 +2111,7 @@ if (supportPortal) {
   adminPanel.addEventListener("change", (event) => {
     if (!verifiedSupportAccess.isAdmin) return;
     if (!event.target.closest("[data-admin-company], [data-admin-status]")) return;
-    const company = adminPanel.querySelector("[data-admin-company]")?.value || "";
-    const status = adminPanel.querySelector("[data-admin-status]")?.value || "";
-    adminPanel.querySelectorAll("[data-admin-task-company]").forEach((row) => {
-      row.hidden = Boolean((company && row.dataset.adminTaskCompany !== company) ||
-        (status && row.dataset.adminTaskStatus !== status));
-    });
+    applyPremiumSearch();
   });
   adminPanel.addEventListener("click", async (event) => {
     if (!verifiedSupportAccess.isAdmin) return;
@@ -2135,6 +2169,8 @@ if (supportPortal) {
     const focused = event.target.name;
     const cursor = focused === "query" ? event.target.selectionStart : null;
     personalTaskFilters = Object.fromEntries(new FormData(form));
+    const headerSearch = topToolbar.querySelector("[data-premium-search]");
+    if (headerSearch) headerSearch.value = personalTaskFilters.query || "";
     renderPersonalTasks();
     const field = staffView.querySelector('[name="' + focused + '"]');
     field?.focus();
@@ -2171,12 +2207,18 @@ if (supportPortal) {
       }
       return;
     }
-    if (event.target.closest("[data-staff-filter-reset]")) { personalTaskFilters = {}; renderPersonalTasks(); return; }
+    if (event.target.closest("[data-staff-filter-reset]")) {
+      personalTaskFilters = {};
+      const headerSearch = topToolbar.querySelector("[data-premium-search]");
+      if (headerSearch) headerSearch.value = "";
+      renderPersonalTasks(); return;
+    }
     if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
     if (event.target.closest("[data-staff-refresh]")) loadSupportOverview();
   });
   const renderSignedOut = ({ showLogin = true } = {}) => {
     verifiedSupportAccess = supportWorkspaceAccess(null);
+    delete supportPortal.dataset.supportStaff;
     verifiedSupportUser = null;
     verifiedSessionToken = "";
     personalTasks = [];
@@ -2256,6 +2298,8 @@ if (supportPortal) {
     adminAssignmentTasks = access.isAdmin && Array.isArray(overview.tasks) ? overview.tasks : [];
     const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
     verifiedSupportAccess = access;
+    if (access.isStaff) supportPortal.dataset.supportStaff = "true";
+    else delete supportPortal.dataset.supportStaff;
     verifiedSessionToken = requestedToken;
     verifiedSupportUser = { ...user, erpUser: overview.erpUser, erpSite: overview.erpSite, customer: overview.customer,
       login: overview.login || user.login,
@@ -2316,8 +2360,11 @@ if (supportPortal) {
     renderProjectOptions(overview.projects);
     renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
     if (needsLanding) devPulseNav.open = false;
-    activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName,
-      { preserveMenuExpansion: !needsLanding });
+    const requestedView = parseSupportWorkspaceRoute(window.location.hash);
+    const landingView = access.isStaff && requestedView.code.toLowerCase() === String(currentUser.clientCode || "").toLowerCase()
+      ? requestedView.tab || access.defaultTab : access.defaultTab;
+    activateSupportTab(needsLanding ? landingView : activeSupportTabName,
+      { preserveMenuExpansion: !needsLanding, historyMode: "replace" });
     const updated = formatSyncTime(overview.summary?.lastUpdated);
     // Personal assignment notices stay in My Tasks and its dashboard card.
     // Other Staff views must not inherit a fatal banner from that partial list.
@@ -2702,6 +2749,10 @@ forgotPasswordButton?.addEventListener("click", async () => {
     const user = readStoredAuthUser();
     if (user?.sessionToken && verifiedSupportUser && verifiedSessionToken === user.sessionToken) {
       syncSupportWorkspaceRoute(verifiedSupportUser);
+      if (verifiedSupportAccess.isStaff) {
+        const requested = parseSupportWorkspaceRoute(window.location.hash);
+        activateSupportTab(requested.tab || verifiedSupportAccess.defaultTab, { historyMode: "replace" });
+      }
     } else if (isDedicatedSupportHost && !window.location.hash.startsWith("#support-portal")) {
       window.history.replaceState(
         null,

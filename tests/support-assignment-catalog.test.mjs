@@ -505,3 +505,20 @@ test("an unavailable project never invokes the application default resolver or e
   assert.equal(calls, 0);
   assert.equal(f.primaries.has("TASK-A"), false);
 });
+
+
+test("task eligibility options omit historical totals without weakening assignments or poisoning the full catalog", async () => {
+  let totals = 0;
+  const f = fixture({config:{readOwnTime: async input => {
+    totals++; return {erpSite:SITE,erpUser:input.erpUser,
+      entries:input.taskIds.map(erpTaskId=>({erpTaskId,seconds:60}))};
+  }}});
+  const options = await f.catalog.read(principal(), {fresh:true,allowStale:false,includeOwnTime:false});
+  assert.equal(totals, 0); assert.equal(options.readOnly, false);
+  assert.equal(options.tasks[0].canStart, true); assert.equal(options.tasks[0].ownTimeSeconds, null);
+  const full = await fresh(f.catalog);
+  assert.equal(totals, 1); assert.equal(full.tasks[0].ownTimeSeconds, 60);
+  f.data.ToDo = [];
+  const refreshed = await f.catalog.read(principal(), {fresh:true,allowStale:false,includeOwnTime:false});
+  assert.equal(refreshed.tasks.length, 0); assert.equal(totals, 1);
+});

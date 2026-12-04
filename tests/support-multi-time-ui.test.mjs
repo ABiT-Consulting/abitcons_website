@@ -358,3 +358,88 @@ test("fresh partial catalogs support eligible shared/manual/independent work wit
   assert.equal(f.calls.length, before);
   assert.doesNotMatch(renderSupportTime(f.controller.getState()), /value="TASK-1"/);
 });
+
+
+const rejectedMultiStart = (kind, payload, patch = {}) => Object.assign(new Error("An existing timer is active."), {
+  status: 409, timer: { schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+    ...scope, requestId: payload.requestId, mode: kind,
+    ...(kind === "SHARED" ? { tasks: payload.tasks } : { taskId: payload.taskId, applicationId: payload.applicationId }), ...patch },
+});
+
+test("independent browser payload contains only route-supported fields and cannot override native Project", async () => {
+  const f = await fixture();
+  await f.controller.startIndependent(values({ taskId: "TASK-1", projectId: "INJECTED-PROJECT" }));
+  const payload = f.calls.at(-1).payload;
+  assert.deepEqual(Object.keys(payload).sort(), ["activity", "applicationId", "description", "requestId", "taskId"]);
+  assert.equal(payload.taskId, "TASK-1"); assert.equal(payload.applicationId, "APP-1");
+  assert.equal(f.controller.getState().multiCommand, null);
+});
+
+test("proven new independent/shared active-clock rejection releases only that draft and preserves existing clocks", async () => {
+  for (const kind of ["INDEPENDENT", "SHARED"]) {
+    const f = await fixture({ handle: (path, args) => {
+      if (path.endsWith("/" + kind.toLowerCase())) throw rejectedMultiStart(kind, args.payload);
+    } });
+    f.data.active = [{ ...scope, id: "EXISTING-CLOCK", taskId: "TASK-3", mode: "SINGLE", status: "running" }];
+    await f.controller.loadTime();
+    const run = value => kind === "SHARED" ? f.controller.startShared(value) : f.controller.startIndependent(value);
+    assert.equal(await run(values({ taskId: "TASK-1" })), null);
+    assert.equal(f.controller.getState().multiCommand, null);
+    assert.equal(f.controller.getState().notice, "");
+    assert.equal(f.controller.getState().time.active[0].id, "EXISTING-CLOCK");
+    assert.equal(f.controller.getState().time.active[0].status, "running");
+    const first = f.calls.at(-1).payload.requestId;
+    await run(values({ taskId: "TASK-1", description: "Edited work description" }));
+    assert.notEqual(f.calls.at(-1).payload.requestId, first);
+    assert.equal(f.controller.getState().multiCommand, null);
+  }
+});
+
+test("generic 4xx and mismatched rejection identities retain immutable independent requests", async () => {
+  for (const problem of [
+    payload => Object.assign(new Error("Generic validation rejection"), { status: 422 }),
+    payload => Object.assign(new Error("Generic conflict"), { status: 409 }),
+    payload => rejectedMultiStart("INDEPENDENT", payload, { erpUser: "someone-else@example.test" }),
+    payload => rejectedMultiStart("INDEPENDENT", payload, { requestId: "different-request-id" }),
+    payload => rejectedMultiStart("INDEPENDENT", payload, { taskId: "TASK-OTHER" }),
+  ]) {
+    const f = await fixture({ handle: (path, args) => {
+      if (path.endsWith("/independent")) throw problem(args.payload);
+    } });
+    await f.controller.startIndependent(values({ taskId: "TASK-1" }));
+    const pending = f.controller.getState().multiCommand, before = f.calls.length;
+    assert.equal(pending.uncertain, true);
+    await f.controller.startIndependent(values({ taskId: "TASK-2" }));
+    assert.equal(f.calls.length, before);
+    assert.equal(f.controller.getState().multiCommand.requestId, pending.requestId);
+  }
+});
+
+test("lost independent or shared Start response cannot be downgraded by a later exact rejection proof", async () => {
+  for (const kind of ["INDEPENDENT", "SHARED"]) {
+    let attempts = 0;
+    const f = await fixture({ handle: (path, args) => {
+      if (!path.endsWith("/" + kind.toLowerCase())) return;
+      if (++attempts === 1) throw new Error("Response lost after dispatch");
+      throw rejectedMultiStart(kind, args.payload);
+    } });
+    await (kind === "SHARED" ? f.controller.startShared(values()) : f.controller.startIndependent(values({ taskId: "TASK-1" })));
+    const pending = f.controller.getState().multiCommand;
+    await f.controller.retryMulti(kind);
+    assert.equal(f.controller.getState().multiCommand.requestId, pending.requestId);
+    assert.equal(f.controller.getState().multiCommand.uncertain, true);
+    assert.deepEqual(f.controller.getState().multiCommand.input, pending.input);
+    assert.equal(attempts, 2);
+  }
+});
+
+test("local description validation stays editable without creating a pending multi-time command", async () => {
+  for (const kind of ["INDEPENDENT", "SHARED", "MANUAL"]) {
+    const f = await fixture(), before = f.calls.length;
+    const invalid = { ...(kind === "MANUAL" ? manualValues() : values()), taskId: "TASK-1", description: "   " };
+    await (kind === "MANUAL" ? f.controller.saveManual(invalid) : kind === "SHARED" ? f.controller.startShared(invalid) : f.controller.startIndependent(invalid));
+    assert.equal(f.calls.length, before);
+    assert.equal(f.controller.getState().multiCommand, null);
+    assert.equal(f.controller.getState().manualCommand, null);
+  }
+});

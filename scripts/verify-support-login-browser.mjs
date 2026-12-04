@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
 import { validateCandidateCi } from "./package-support-candidate.mjs";
+import { workspaceRegressionCatalog, workspaceRegressionOverview, verifySupportWorkspaceBrowser } from "./verify-support-workspace-browser-cases.mjs";
 
 const ci = validateCandidateCi(process.env);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +31,7 @@ const barrier = () => { let release; const promise = new Promise(done => { relea
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
 const calls = [];
-const state = { signInGate: null, overviewGate: null, personalGate: null, overviewStatus: 200 };
+const state = { signInGate: null, overviewGate: null, personalGate: null, overviewStatus: 200, workspaceRegression: false };
 let tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const staff = role !== "Client", admin = role === "Admin";
@@ -43,7 +44,7 @@ const identity = role => {
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
     clientCode: admin ? "ADMIN" : role.toUpperCase(), externalTimeTracking: null };
 };
-const catalog = user => ({ schemaVersion: "support-personal-catalog-v1",
+const catalog = user => state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
   erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
   freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(), revision: "synthetic-login-revision",
   counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 }, errors: [], notices: [],
@@ -52,7 +53,7 @@ const catalog = user => ({ schemaVersion: "support-personal-catalog-v1",
     projectName: "Synthetic project", application: { id: "fixture-app", name: "Fixture application" },
     source: "INTERNAL", origin: "INTERNAL", status: "Open", stage: "Open", priority: "Medium",
     available: true, canStart: true, ownTimeSeconds: 0, ownTimeStatus: "verified" }] });
-const overview = user => ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
+const overview = user => state.workspaceRegression ? workspaceRegressionOverview(user) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
   summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? { catalog: catalog(user), tasks: catalog(user).tasks } : {}) });
 const send = (res, status, body) => {
@@ -317,6 +318,12 @@ try {
     assert.equal(immediateLoginUx.checks.length, 5);
     assert.equal(immediateLoginUx.screenshots.length, 2);
     immediateLoginUx.passed = true;
+
+    // Keep the sealed login checks unchanged; supplemental actual-bundle checks
+    // reuse this synthetic browser and publish their own independent register.
+    assert.equal(record.checks.length, 10);
+    await verifySupportWorkspaceBrowser({ call, evaluate, output, requests: () => calls,
+      enableFixture: () => { state.workspaceRegression = true; state.overviewStatus = 200; } });
 
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;

@@ -146,7 +146,9 @@ test("unconfigured messaging presents channel status without a nonfunctional set
     draft: { whatsappEnabled: false, emailEnabled: false, workerEnabled: false } };
   const html = renderSupportMessaging(state);
   assert.match(html, /WhatsApp/); assert.match(html, /Email/);
-  assert.match(html, /data-staff-go="assignments"/);
+  assert.match(html, /data-staff-go="tasks">View tasks/);
+  assert.match(html, /Assign or Reassign on an eligible task row/);
+  assert.doesNotMatch(html, /data-staff-go="assignments"|Go to Approve/);
   assert.doesNotMatch(html, /data-messaging-settings-form|type="checkbox"/);
   const canPause = structuredClone(state);
   canPause.settings.settings.whatsappEnabled = true; canPause.draft.whatsappEnabled = true;

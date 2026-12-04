@@ -117,3 +117,76 @@ test("Assignment row identity is preserved and escaped without accepting unavail
  assert.doesNotMatch(html,/<unsafe>/);
  assert.equal(supportTaskAssignmentAction(row,{isAdmin:true,knownAssigned:true}).action,"REASSIGN");
 });
+
+test("terminal and held task rows never offer assignment while eligible review rows remain assignable", () => {
+ for (const status of ["Completed","Closed","Resolved","Done","Cancelled","Canceled","Hold","On Hold","on-hold"]) {
+   assert.equal(supportTaskAssignmentAction({...task,stage:status},{isAdmin:true}),null,status);
+   assert.equal(supportTaskAssignmentAction({...task,status},{isAdmin:true}),null,"native "+status);
+   assert.doesNotMatch(renderSupportTaskAssignmentAction({...task,stage:status},{isAdmin:true}),/data-support-assign-task/);
+ }
+ for (const stage of ["Open","Working","Overdue","Pending Review","Blocked"]) {
+   assert.equal(supportTaskAssignmentAction({...task,stage},{isAdmin:true}).action,"REASSIGN",stage);
+ }
+});
+
+test("Admin summary and company rows classify Open, Overdue and Pending Review consistently", () => {
+ const tasks = [
+   {...task,id:"A",company:"Company A",stage:"Open"},
+   {...task,id:"B",company:"Company A",stage:"Overdue"},
+   {...task,id:"C",company:"Company B",stage:"Pending Review"},
+   {...task,id:"D",company:"Company B",stage:"Working"},
+   {...task,id:"E",company:"Company B",stage:"Completed"},
+ ];
+ const html=renderSupportAdminDashboard({...overview,tasks,companies:[
+   {name:"Company A",id:"CO-A",projectCount:1,totalTasks:2,completedTasks:0,openTasks:0},
+   {name:"Company B",id:"CO-B",projectCount:1,totalTasks:3,completedTasks:1,openTasks:99},
+ ]},assignmentAdmin);
+ assert.match(html,/sp-metric-label">Open tasks<\/div><div class="sp-metric-value">3<\/div>/);
+ const rows=[...html.matchAll(/<tr data-admin-company-row="([^"]+)"[^>]*>(.*?)<\/tr>/gs)];
+ const counts=Object.fromEntries(rows.map(([,name,body])=>{
+   const cells=[...body.matchAll(/<td>(.*?)<\/td>/gs)].map(match=>match[1]);
+   return [name,Number(cells[4])];
+ }));
+ assert.deepEqual(counts,{"Company A":2,"Company B":1});
+ assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),3);
+ assert.match(html,/data-support-company-search="Company A CO-A"/);
+});
+
+test("company search metadata escapes native company text", () => {
+ const html=renderSupportAdminDashboard({...overview,companies:[{...overview.companies[0],
+   name:'Unsafe "><img>',id:"CO-1"}]},assignmentAdmin);
+ assert.match(html,/data-support-company-search="Unsafe &quot;&gt;&lt;img&gt; CO-1"/);
+ assert.doesNotMatch(html,/<img>/);
+});
+
+test("responsive Task repairs are Staff-scoped and retain scrollable tables rather than masking the page", () => {
+ const css=readFileSync(new URL("../src/support-dashboard-ui.css",import.meta.url),"utf8");
+ const section=css.split("/* Verified Staff layout: contain intrinsic task widths without hiding content. */")[1]
+   .split("/* Signed-out form accessibility;")[0];
+ assert.ok(section);
+ for(const rule of section.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+   if(rule[1].trim().startsWith("@media")) continue;
+   assert.match(rule[1],/#support-portal\[data-support-staff="true"\]/);
+ }
+ assert.match(section,/grid-template-columns:\s*minmax\(0,1fr\)/);
+ assert.match(section,/overflow-wrap:\s*anywhere/);
+ assert.doesNotMatch(section,/overflow(?:-x)?:\s*hidden/);
+ const nav=readFileSync(new URL("../src/support-staff-ui.css",import.meta.url),"utf8")
+   .split("/* The sidebar scrolls as one region; primary navigation must never collapse. */")[1];
+ assert.match(nav,/data-support-staff="true"[\s\S]*flex-shrink:\s*0/);
+ assert.match(nav,/@media\(min-width:761px\)/);
+ assert.match(nav,/min-height:\s*50px/);
+});
+
+test("signed-out login heading and focus affordances do not restyle authenticated Client screens", () => {
+ const css=readFileSync(new URL("../src/support-dashboard-ui.css",import.meta.url),"utf8")
+   .split("/* Signed-out form accessibility; authenticated Client screens are unaffected. */")[1];
+ assert.ok(css);
+ for(const rule of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+   assert.match(rule[1],/not\(\.support-authenticated\).*\[data-support-signed-out\]/);
+ }
+ assert.match(css,/support-login-panel::before[\s\S]*content:\s*none/);
+ assert.match(css,/support-login-heading/);
+ assert.match(css,/:focus-visible[\s\S]*outline:\s*3px solid/);
+ assert.match(css,/data-support-forgot-password[\s\S]*min-height:\s*44px/);
+});

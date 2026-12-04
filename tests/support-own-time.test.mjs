@@ -84,3 +84,22 @@ test("own-time rejects cross-company full document drift and duplicate Employee 
     { name: "EMP-1", user_id: USER, company: "Fixture Company" }, { name: "EMP-1", user_id: USER, company: "Fixture Company" }] });
   await assert.rejects(() => f.read(scope), { status: 503 });
 });
+
+
+test("own-time batch reads preserve exact identity and complete totals without serial rereads", async () => {
+  const f = fixture(); let batches = 0;
+  f.providers.readTimesheet = async () => { throw new Error("serial fallback must not run"); };
+  f.providers.readTimesheets = async (input, ids) => {
+    batches++; assert.equal(input.erpUser, USER); assert.deepEqual(ids, ["TS-A","TS-B","TS-C"]);
+    return ids.map(id => f.docs.find(doc => doc.name === id));
+  };
+  const result = await f.read(scope);
+  assert.equal(result.entries[0].seconds, 4500); assert.equal(batches, 1);
+});
+test("own-time malformed, reordered or foreign batch documents fail closed", async () => {
+  for (const transform of [docs => docs.slice(1), docs => [...docs].reverse(),
+    docs => docs.map((doc, i) => i ? doc : {...doc, employee:"FOREIGN"})]) {
+    const f = fixture(); f.providers.readTimesheets = async () => transform(f.docs);
+    await assert.rejects(() => f.read(scope), {status:503,complete:false});
+  }
+});

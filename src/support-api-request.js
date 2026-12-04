@@ -5,6 +5,7 @@ export async function requestSupportApiResponse(path, requestOptions, {
   wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
 } = {}) {
   const method = String(requestOptions?.method || "GET").toUpperCase();
+  const readOnlyReport = method === "POST" && path === "/api/support/time-reports/query";
   const attempts = method === "GET" ? 2 : 1;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     let response;
@@ -15,11 +16,12 @@ export async function requestSupportApiResponse(path, requestOptions, {
       if (attempt < attempts) { await wait(350); continue; }
       const message = method === "GET"
         ? "The connection to Support was interrupted. Please check your connection and refresh."
+        : readOnlyReport ? "The report could not finish loading because the connection was interrupted. Your records were not changed. Retry the report."
         : ["/api/signin", "/api/social-auth"].includes(path)
           ? "The sign-in connection was interrupted. Please check your connection and try signing in again."
           : "The connection to Support was interrupted before the result was confirmed. Check the request status before submitting again.";
       throw Object.assign(new Error(message), { code: "SUPPORT_CONNECTION_INTERRUPTED",
-        requestPath: String(path).split("?")[0], requestMethod: method, attempts: attempt, retryable: method === "GET" });
+        requestPath: String(path).split("?")[0], requestMethod: method, attempts: attempt, retryable: method === "GET" || readOnlyReport });
     }
     if (attempt < attempts && [502, 503, 504].includes(response.status)) {
       await response.body?.cancel?.().catch(() => {});

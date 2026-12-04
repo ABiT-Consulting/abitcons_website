@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  createSupportOperationsController, renderSupportAssignments, renderSupportTime,
+  createSupportOperationsController, renderSupportAssignments, renderSupportAssignmentDialog, renderSupportTime,
 } from "../src/support-operations-ui.js";
 
 const SITE = "https://erp.fixture.test";
@@ -701,4 +701,66 @@ test("a pending task-to-timer selection cannot cross an account or session chang
   assert.equal(f.controller.getState().selectedTimeTaskId, "");
   assert.equal(f.controller.getState().time, null);
   assert.equal(f.calls.some(call => call.method === "POST"), false);
+});
+
+
+test("new single Start active-clock proof clears only the rejected command and stale success notice", async () => {
+  let starts = 0;
+  const f = await timeReady({ handle: (path, args) => {
+    if (path !== "/api/support/time" || args.method !== "POST" || ++starts === 1) return;
+    throw Object.assign(new Error("Finish the existing timer."), { status: 409, timer: {
+      schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+      erpSite: SITE, erpUser: USER, mode: "SINGLE", requestId: args.payload.requestId,
+      taskId: args.payload.taskId, applicationId: args.payload.applicationId,
+    } });
+  } });
+  assert.ok(await f.controller.startTime(startInput()));
+  assert.equal(f.controller.getState().notice, "Timer started.");
+  assert.equal(await f.controller.startTime(startInput()), null);
+  const state = f.controller.getState();
+  assert.equal(state.notice, ""); assert.match(state.error, /Finish the existing timer/);
+  assert.equal(state.startCommand, null); assert.equal(state.time.active[0].id, "SESSION-1");
+});
+
+test("single unknown dispatch remains immutable after a later known active-clock rejection", async () => {
+  let starts = 0;
+  const f = await timeReady({ handle: (path, args) => {
+    if (path !== "/api/support/time" || args.method !== "POST") return;
+    if (++starts === 1) throw new Error("Response lost");
+    throw Object.assign(new Error("Finish the existing timer."), { status: 409, timer: {
+      schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+      erpSite: SITE, erpUser: USER, mode: "SINGLE", requestId: args.payload.requestId,
+      taskId: args.payload.taskId, applicationId: args.payload.applicationId,
+    } });
+  } });
+  await f.controller.startTime(startInput());
+  const pending = f.controller.getState().startCommand;
+  await f.controller.startTime(startInput());
+  assert.equal(f.controller.getState().startCommand.requestId, pending.requestId);
+  assert.equal(f.controller.getState().startCommand.uncertain, true);
+  const before = f.calls.length;
+  await f.controller.startTime({ ...startInput(), description: "Different work" });
+  assert.equal(f.calls.length, before); assert.equal(starts, 2);
+});
+
+test("single invalid activity or description is rejected before any Start command exists", async () => {
+  for (const patch of [{ description: " " }, { description: "x".repeat(1001) }, { activity: "Unknown" }, { description: "Bad\u0000work" }]) {
+    const f = await timeReady(), before = f.calls.length;
+    assert.equal(await f.controller.startTime({ ...startInput(), ...patch }), null);
+    assert.equal(f.calls.length, before); assert.equal(f.controller.getState().startCommand, null);
+  }
+});
+
+
+test("row assignment dialog displays its exact native Task subject even when option catalog omits the internal task", async () => {
+  const f = fixture();
+  f.state.options.tasks = [];
+  f.state.assignment.taskTitle = "QA internal task <script>literal</script>";
+  await f.controller.openAssignmentTask(TASK);
+  const html = renderSupportAssignmentDialog(f.controller.getState());
+  assert.match(html, /<h3>QA internal task &lt;script&gt;literal&lt;\/script&gt;<\/h3>/);
+  assert.match(html, new RegExp(TASK)); assert.doesNotMatch(html, /<h3>Selected task<\/h3>/);
+  const changed = f.controller.getState(); changed.assignment.taskId = "FOREIGN-TASK";
+  changed.assignment.taskTitle = "Foreign private subject";
+  assert.doesNotMatch(renderSupportAssignmentDialog(changed), /Foreign private subject/);
 });

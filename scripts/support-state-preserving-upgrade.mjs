@@ -40,6 +40,77 @@ export function supportPublicManifestExpectation(asset,bytes){
  return Object.freeze({fileName:asset.fileName,bytes:response.length,sha256:sha(response),publishedFileSha256:asset.sha256});
 }
 
+const ASSISTANT_REFERENCE="relayConfigurationFile";
+const ASSISTANT_PATH=CONFIG+"/support-relay-master-20261204.json";
+const ASSISTANT_SCOPE=Object.freeze({erpSite:"https://erp.abit.ai",namespace:"abit:support",
+ projectId:"g-p-6aeae0fee2148191a1c070d0bb8933dd",relayUrl:"http://127.0.0.1:8810/chatgpt-relay",
+ tokenReference:"/srv/abit-dev-linux/relay-runtime/secrets/relay.token"});
+function assistantAmendmentShape(amendment,upgrade){
+ const keys=["version","purpose","referenceKey","previousReference","nextReference","configurationSha256","preflightPath","preflightSha256"];
+ fail(amendment&&typeof amendment==="object"&&!Array.isArray(amendment)&&
+  Object.keys(amendment).length===keys.length&&keys.every(key=>Object.hasOwn(amendment,key)),"ASSISTANT_AMENDMENT_INVALID");
+ fail(amendment.version===1&&amendment.purpose==="SUPPORT_ASSISTANT_REFERENCE_ADDITION"&&
+  amendment.referenceKey===ASSISTANT_REFERENCE&&amendment.previousReference===null&&amendment.nextReference===ASSISTANT_PATH,
+  "ASSISTANT_REFERENCE_SCOPE_INVALID");
+ fail(digest(amendment.configurationSha256)&&digest(amendment.preflightSha256),"ASSISTANT_EVIDENCE_HASH_REQUIRED");
+ const key=upgrade.buildId+"-"+upgrade.sourceRevision.slice(0,8);
+ fail(amendment.preflightPath===EVIDENCE+"/support-relay-preflight-"+key+".json","ASSISTANT_PREFLIGHT_PATH_INVALID");
+ return amendment;
+}
+function expectedUpgradeConfiguration(old,newer,upgrade){
+ const expected=clone(old);
+ for(const key of ["sourceRevision","artifactDigest","releaseId","reviewId","reviewedBy"])expected[key]=newer[key];
+ for(const key of ["clientScopeFile","timerConfigurationFile"])expected.configurationReferences[key]=newer.configurationReferences[key];
+ expected.nativeScope.clientScopeSha256=newer.nativeScope.clientScopeSha256;expected.approval=clone(newer.approval);
+ expected.deployment.allowNewService=false;expected.deployment.expectedCurrentUnitSha256=upgrade.prior.backendUnitSha256;
+ expected.deployment.rollback.action="RESTORE_PRIOR_UNIT_STOPPED";expected.deployment.rollback.evidenceSha256=upgrade.rollbackReviewSha256;
+ expected.deployment.bridge.frontendArtifactDigest=newer.artifactDigest;expected.deployment.bridge.acceptanceEvidenceSha256=upgrade.reviewSha256;
+ return expected;
+}
+/** Pure admission of one additive Assistant reference. No secret reads or activation.
+ * The caller supplies bytes from the existing sealed, owner-checked files. Full
+ * runtime equality still excludes every unrelated reference, scope or service change.
+ */
+export function validateSupportAssistantReferenceAmendment({upgrade,review,old,newer,configurationBytes,preflightBytes,
+ configurationUid,configurationMode,preflightUid,preflightMode},now=Date.now()){
+ const amendment=assistantAmendmentShape(upgrade?.assistantReferenceAmendment,upgrade);
+ equal(review?.assistantReferenceAmendment,amendment,"ASSISTANT_REVIEW_NOT_BOUND");
+ fail(review?.approved===true&&review.sourceRevision===upgrade.sourceRevision&&review.buildId===upgrade.buildId&&
+  review.artifactId===upgrade.artifactId,"ASSISTANT_REVIEW_NOT_BOUND");
+ fail((old?.configurationReferences?.[ASSISTANT_REFERENCE]??null)===null&&
+  newer?.configurationReferences?.[ASSISTANT_REFERENCE]===amendment.nextReference,"ASSISTANT_ADDITION_ONLY");
+ fail(old.nativeScope?.erpSite===ASSISTANT_SCOPE.erpSite&&newer.nativeScope?.erpSite===ASSISTANT_SCOPE.erpSite,
+  "ASSISTANT_ERP_SCOPE_INVALID");
+ fail(configurationUid===999&&[0o400,0o600].includes(configurationMode)&&preflightUid===0&&[0o400,0o600].includes(preflightMode),
+  "ASSISTANT_EVIDENCE_OWNER_INVALID");
+ fail(Buffer.isBuffer(configurationBytes)&&configurationBytes.length>0&&configurationBytes.length<=65536&&
+  sha(configurationBytes)===amendment.configurationSha256,"ASSISTANT_CONFIGURATION_HASH_MISMATCH");
+ fail(Buffer.isBuffer(preflightBytes)&&preflightBytes.length>0&&preflightBytes.length<=65536&&
+  sha(preflightBytes)===amendment.preflightSha256,"ASSISTANT_PREFLIGHT_HASH_MISMATCH");
+ let configuration,preflight;
+ try{configuration=JSON.parse(configurationBytes.toString("utf8"));preflight=JSON.parse(preflightBytes.toString("utf8"));}
+ catch{fail(false,"ASSISTANT_EVIDENCE_JSON_INVALID");}
+ equal(configuration,{version:1,environment:"PRODUCTION",reviewed:true,...ASSISTANT_SCOPE,
+  reviewId:"support-assistant-master-20261204",expiresAt:newer.expiresAt},"ASSISTANT_CONFIGURATION_SCOPE_INVALID");
+ fail(Number.isFinite(now)&&Number.isFinite(Date.parse(configuration.expiresAt))&&Date.parse(configuration.expiresAt)>now,
+  "ASSISTANT_CONFIGURATION_EXPIRED");
+ const observed=Date.parse(preflight?.capturedAt);
+ fail(Number.isFinite(observed)&&observed<=now&&now-observed<=24*60*60*1000,"ASSISTANT_PREFLIGHT_STALE");
+ equal(preflight,{version:1,purpose:"SUPPORT_ASSISTANT_EXISTING_RELAY_PREFLIGHT",...ASSISTANT_SCOPE,
+  priorSourceRevision:upgrade.prior.sourceRevision,capturedAt:preflight.capturedAt,runtimeUser:"mcpdev",runtimeUid:999,
+  readOnly:true,credentialsCopied:false,credentialContentsOutput:false,servicesChanged:false,promptsSent:0,messagesSent:0,
+  accountHttpStatus:200,accountEndpointVerified:true,projectsHttpStatus:200,projectCatalogComplete:true,
+  approvedMasterProjectMatched:true,accountScopeMatches:true},"ASSISTANT_PREFLIGHT_SCOPE_INVALID");
+ const expected=expectedUpgradeConfiguration(old,newer,upgrade);
+ expected.configurationReferences[ASSISTANT_REFERENCE]=amendment.nextReference;
+ equal(expected,newer,"UNREVIEWED_CONFIGURATION_CHANGE");
+ fail(upgrade.referenceHashes?.[amendment.nextReference]===amendment.configurationSha256&&
+  !Object.hasOwn(upgrade.prior.referenceHashes||{},amendment.nextReference),"ASSISTANT_REFERENCE_HASH_NOT_BOUND");
+ return Object.freeze({referenceKey:ASSISTANT_REFERENCE,previousReference:null,nextReference:amendment.nextReference,
+  configurationSha256:amendment.configurationSha256,preflightPath:amendment.preflightPath,
+  preflightSha256:amendment.preflightSha256,projectId:ASSISTANT_SCOPE.projectId,namespace:ASSISTANT_SCOPE.namespace});
+}
+
 /** Pure plan admission for Azure review tests; importing this module performs no I/O. */
 export function validateStatePreservingUpgradePlan(value,now=Date.now()){
  fail(value&&value.version===2&&value.purpose==="SUPPORT_STATE_PRESERVING_UPGRADE"&&value.approved===true,"UPGRADE_PLAN_INVALID");
@@ -75,6 +146,7 @@ export function validateStatePreservingUpgradePlan(value,now=Date.now()){
   value.publicationPath===EVIDENCE+"/support-apps-publication-"+pub.buildId+"-"+pub.sourceRevision.slice(0,8)+".json"&&
   value.appRoot==="/opt/abit-support/releases/apps-"+pub.buildId+"-"+pub.sourceRevision.slice(0,8),"PRESERVED_PACKAGE_BINDING_INVALID");
  fail(value.ledger?.path===TIME+"/timelog.sqlite"&&value.ledger.initializeOwnerLock===false&&digest(value.ledger.fenceReceiptSha256),"LEDGER_SCOPE_INVALID");
+ if(Object.hasOwn(value,"assistantReferenceAmendment"))assistantAmendmentShape(value.assistantReferenceAmendment,value);
  return Object.freeze({sourceRevision:source,buildId:value.buildId,priorSourceRevision:prior.sourceRevision,priorBuildId:prior.buildId});
 }
 
@@ -107,16 +179,20 @@ async function health(origin,expected,attempts=1){let last;for(let n=0;n<attempt
  fail(r.ok&&b.ok===true&&b.runtime?.sourceRevision===expected.sourceRevision&&b.runtime.releaseId===expected.releaseId&&String(b.runtime.buildId)===String(expected.buildId)&&b.runtime.timerMode==="PRODUCTION_HANDOFF"&&b.runtime.ownsTimerWriter===true,"HEALTH_IDENTITY_MISMATCH");
  return {url:origin,status,sourceRevision:b.runtime.sourceRevision,releaseId:b.runtime.releaseId,buildId:String(b.runtime.buildId),timerMode:b.runtime.timerMode,ownsTimerWriter:true};
  }catch(e){last=e;result.lastHealthProbe={origin,status,attempt:n+1,errorCode:/^[A-Z0-9_]+$/.test(e.code||"")?e.code:"HEALTH_FETCH_FAILED"};persist();if(n+1<attempts)await new Promise(r=>setTimeout(r,1500));}}throw last;}
-function reviewedConfiguration(old,newer){
+function reviewedConfiguration(old,newer,review){
  fail(!Object.hasOwn(old,"timerIntegration")&&!Object.hasOwn(newer,"timerIntegration"),"UNEXPECTED_TIMER_MODE_OVERRIDE");
- const expected=clone(old);
- for(const key of ["sourceRevision","artifactDigest","releaseId","reviewId","reviewedBy"])expected[key]=newer[key];
- for(const key of ["clientScopeFile","timerConfigurationFile"])
-  expected.configurationReferences[key]=newer.configurationReferences[key];
- expected.nativeScope.clientScopeSha256=newer.nativeScope.clientScopeSha256;expected.approval=clone(newer.approval);
- expected.deployment.allowNewService=false;expected.deployment.expectedCurrentUnitSha256=plan.prior.backendUnitSha256;
- expected.deployment.rollback.action="RESTORE_PRIOR_UNIT_STOPPED";expected.deployment.rollback.evidenceSha256=plan.rollbackReviewSha256;
- expected.deployment.bridge.frontendArtifactDigest=newer.artifactDigest;expected.deployment.bridge.acceptanceEvidenceSha256=plan.reviewSha256;
+ const expected=expectedUpgradeConfiguration(old,newer,plan);
+ if(Object.hasOwn(plan,"assistantReferenceAmendment")){
+  const amendment=assistantAmendmentShape(plan.assistantReferenceAmendment,plan);
+  exact(amendment.nextReference,amendment.configurationSha256,999,true);
+  exact(amendment.preflightPath,amendment.preflightSha256,0,true);
+  const configurationStat=file(amendment.nextReference,999,true,65536),preflightStat=file(amendment.preflightPath,0,true,65536);
+  result.assistantReferenceAmendment=validateSupportAssistantReferenceAmendment({upgrade:plan,review,old,newer,
+   configurationBytes:readFileSync(amendment.nextReference),preflightBytes:readFileSync(amendment.preflightPath),
+   configurationUid:configurationStat.uid,configurationMode:configurationStat.mode&0o777,
+   preflightUid:preflightStat.uid,preflightMode:preflightStat.mode&0o777});
+  expected.configurationReferences[ASSISTANT_REFERENCE]=amendment.nextReference;
+ }else fail(!Object.hasOwn(review,"assistantReferenceAmendment"),"ASSISTANT_REVIEW_WITHOUT_PLAN");
  equal(expected,newer,"UNREVIEWED_CONFIGURATION_CHANGE");
  const kept=clone(newer.approval);for(const k of ["releaseId","sourceRevision","artifactDigest","approvedAt","authorizationBasis","acceptanceEvidenceSha256","rollbackEvidenceSha256"])kept[k]=old.approval[k];
  equal(kept,old.approval,"UNREVIEWED_APPROVAL_SCOPE_CHANGE");
@@ -406,11 +482,12 @@ async function main(){
   rollback.automaticDatabaseRestore===false&&rollback.automaticOldWriterRestart===false,"ROLLBACK_REVIEW_NOT_BOUND");
  exact(plan.prior.configPath,plan.prior.configSha256,999,true);exact(plan.configPath,plan.configSha256,999,true);
  for(const [u,h]of [[BACKEND,plan.prior.backendUnitSha256],[TRANSPORT,plan.prior.transportUnitSha256],[RETIREMENT,plan.prior.retirementUnitSha256]]){exact("/etc/systemd/system/"+u,h,0);fail(prop(u,"ActiveState")==="active"&&prop(u,"UnitFileState")==="enabled","PRIOR_SERVICE_NOT_ACTIVE");}
- const old=json(plan.prior.configPath,999),config=json(plan.configPath,999);reviewedConfiguration(old,config);
+ const old=json(plan.prior.configPath,999),config=json(plan.configPath,999);reviewedConfiguration(old,config,review);
  fail(old.sourceRevision===plan.prior.sourceRevision&&old.releaseId===plan.prior.releaseId&&
   config.sourceRevision===plan.sourceRevision&&config.releaseId===plan.releaseId&&config.artifactDigest===plan.artifactDigest,"CONFIG_RELEASE_BINDING_CHANGED");
  for(const [configuration,hashes]of [[old,plan.prior.referenceHashes],[config,plan.referenceHashes]]){
-  const paths=Object.entries(configuration.configurationReferences).filter(([key])=>!["pwaArtifactRoot","platformDownloadsRoot"].includes(key)).map(([,path])=>path).sort();
+  const paths=Object.entries(configuration.configurationReferences).filter(([key,path])=>!["pwaArtifactRoot","platformDownloadsRoot"].includes(key)&&
+   !(configuration===old&&plan.assistantReferenceAmendment&&key===ASSISTANT_REFERENCE&&path===null)).map(([,path])=>path).sort();
   equal(Object.keys(hashes).sort(),[...new Set(paths)],"PRIVATE_REFERENCE_HASH_SET_CHANGED");
   fail(paths.every(path=>typeof path==="string"&&path.startsWith(CONFIG+"/")&&!path.slice(CONFIG.length+1).includes("/")),"PRIVATE_REFERENCE_PATH_INVALID");
  }

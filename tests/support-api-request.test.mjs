@@ -64,3 +64,12 @@ test("successful background refresh clears its own failure without erasing an un
   assert.equal(canReplaceSupportActionAlert({ silent: true, currentSource: "action", currentIsError: true }), false);
   assert.equal(canReplaceSupportActionAlert({ silent: false, currentSource: "action", currentIsError: true }), true);
 });
+
+test("a report-query connection failure offers safe retry without claiming an uncertain business write", async () => {
+  let calls=0;
+  await assert.rejects(requestSupportApiResponse("/api/support/time-reports/query",{method:"POST"},{
+    wait:async()=>assert.fail("no automatic report replay"),
+    fetcher:async()=>{calls++;throw new TypeError("network");},
+  }), error=>error.retryable===true&&/records were not changed/.test(error.message)&&!/request status/.test(error.message));
+  assert.equal(calls,1);
+});

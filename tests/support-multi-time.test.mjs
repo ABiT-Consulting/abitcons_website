@@ -591,3 +591,25 @@ test("W07 reassignment freezes the entire shared selection at one audited bounda
   assert.equal(f.timer.assignmentCutoffFor(SCOPE, started.id, task(2).taskId,
     { name: "TODO-" + task(2).taskId }).verified, true);
 });
+
+
+test("shared active-clock proof is issued before binding while matching replay retains its real timer", async t => {
+  const f = fixture(t);
+  const original = await f.multi.startIndependent(SCOPE, { ...task(1), requestId: "independent-existing-clock",
+    activity: "Development", description: "Existing assigned work" });
+  const before = copy(f.store.get(original.id, USER)), input = sharedInput();
+  await assert.rejects(f.multi.startShared(SCOPE, input), error => {
+    assert.equal(error.status, 409);
+    assert.deepEqual(error.timer, { schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+      ...SCOPE, requestId: input.requestId, mode: "SHARED", tasks: input.tasks.map(row => ({ ...row, weight: 1 })) });
+    return true;
+  });
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_multi_time_bindings").get().n, 0);
+  assert.deepEqual(copy(f.store.get(original.id, USER)), before); assert.equal(f.state.posted.length, 0);
+  const shared = fixture(t), first = await shared.multi.startShared(SCOPE, input);
+  assert.equal((await shared.multi.startShared(SCOPE, input)).id, first.id);
+  await assert.rejects(shared.multi.startShared(SCOPE, sharedInput({ requestId: "new-shared-conflict-request" })), error => {
+    assert.equal(error.timer?.outcome, "NOT_STARTED"); return true;
+  });
+  assert.equal(shared.store.db.prepare("SELECT COUNT(*) AS n FROM support_multi_time_bindings").get().n, 1);
+});

@@ -239,7 +239,7 @@ export function createAssignmentWorkflow({
     }
     return actor;
   }
-  async function readNative(ctx, value, stage) {
+  async function readNative(ctx, value, stage, { includeTask = false } = {}) {
     const actor = await authorize(ctx, value, stage);
     const proof = await providers.readAssignments(ctx, scope(ctx, value, stage));
     if (user(ctx) !== actor || proof?.verified !== true || proof.complete !== true ||
@@ -256,7 +256,9 @@ export function createAssignmentWorkflow({
       return { name, allocated_to: canonical(item.allocated_to, "native ERP assignee"),
         reference_type: "Task", reference_name: value.taskId, status: "Open" };
     }).sort((a, b) => a.name.localeCompare(b.name));
-    return records;
+    // The title is display-only and comes from the same authorized exact-Task
+    // proof as the ToDo readback. It never changes assignment identity/version.
+    return includeTask ? { records, taskTitle: typeof proof.taskTitle === "string" ? proof.taskTitle.trim() : "" } : records;
   }
   const exact = (records, assignee) => records.length === 1 && records[0].allocated_to === assignee;
   const version = (row, records) => {
@@ -686,7 +688,7 @@ export function createAssignmentWorkflow({
   }
   async function status(ctx, taskId) {
     const value = { taskId: canonical(taskId, "ERP Task ID") };
-    const actor = user(ctx), records = await readNative(ctx, value, "status");
+    const actor = user(ctx), { records, taskTitle } = await readNative(ctx, value, "status", { includeTask: true });
     let current = transaction(db, () => ensureState(taskId));
     if (current.phase === "VERIFIED" && (!exact(records, current.assignee) || records[0].name !== current.native_todo_id)) {
       markLost(current, actor);
@@ -694,7 +696,7 @@ export function createAssignmentWorkflow({
     }
     const t = ticket(taskId);
     return {
-      taskId, version: version(current, records), state: current.phase,
+      taskId, ...(taskTitle ? { taskTitle } : {}), version: version(current, records), state: current.phase,
       approved: t ? t.approval_state === "APPROVED" : current.phase === "VERIFIED",
       assignee: current.assignee, nativeAssignments: records.map(item => ({ id: item.name, assignee: item.allocated_to })),
       pendingRequestId: current.active_request,

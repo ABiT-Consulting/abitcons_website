@@ -267,3 +267,32 @@ test("A catalog carrying another principal or non-Admin claims is rejected befor
     assert.equal(renderSupportApplications(controller.getState()), "");
   }
 });
+
+test("initial application loading and failed reads never display a verified zero count", async () => {
+  const pending=deferred();
+  const controller=createSupportApplicationsController({request:()=>pending.promise});
+  controller.setIdentity(admin,"session");
+  const loading=controller.load();
+  const html=renderSupportApplications(controller.getState());
+  assert.match(html,/Loading applications…/);
+  assert.doesNotMatch(html,/>0 applications<|No applications are registered/);
+  pending.reject(new Error("Catalog unavailable"));
+  await loading;
+  const failed=renderSupportApplications(controller.getState());
+  assert.match(failed,/Applications not loaded/);
+  assert.doesNotMatch(failed,/>0 applications<|No applications are registered/);
+});
+
+test("verified empty application catalogs show zero and refresh retains the last verified count", async () => {
+  let reload;
+  const controller=await ready(async()=>reload?reload.promise:catalog());
+  reload=deferred();
+  const pending=controller.load();
+  const during=renderSupportApplications(controller.getState());
+  assert.match(during,/>3 applications</);
+  assert.match(during,/Loading applications…/);
+  reload.resolve({...catalog(),applications:[]});await pending;
+  const empty=renderSupportApplications(controller.getState());
+  assert.match(empty,/>0 applications</);
+  assert.match(empty,/No applications are registered/);
+});

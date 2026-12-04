@@ -69,7 +69,8 @@ function verifiedOutcome(result, requestId, knownTaskId) {
   if (!result || result.requestId !== requestId || !Object.entries(stages).every(([key, allowed]) => allowed.includes(result[key]?.status)) ||
       !Array.isArray(result.retryActions) || result.retryActions.some(action => !Object.hasOwn(retryLabels, action)) ||
       (result.taskId !== null && (typeof result.taskId !== "string" || !result.taskId.trim())) ||
-      (result.creation.status === "CREATED" && !result.taskId) || (knownTaskId && result.taskId !== knownTaskId)) {
+      (result.creation.status === "CREATED" && !result.taskId) || (knownTaskId && result.taskId !== knownTaskId) ||
+      (result.timer.outcome === "NOT_STARTED" && (result.timer.status !== "PENDING" || result.timer.verified !== true || result.timer.id))) {
     throw new Error("The task result could not be verified. Check the same request’s status before continuing.");
   }
   return result;
@@ -86,7 +87,8 @@ function internalRetryAllowed(state, action) {
 
 export function internalOutcomeFinished(outcome) {
   return outcome?.creation?.status === "CREATED" && outcome.binding?.status === "BOUND" &&
-    outcome.assignment?.status === "CONFIRMED" && ["NOT_REQUESTED", "STARTED"].includes(outcome.timer?.status);
+    outcome.assignment?.status === "CONFIRMED" && (["NOT_REQUESTED", "STARTED"].includes(outcome.timer?.status) ||
+      outcome.timer?.status === "PENDING" && outcome.timer.outcome === "NOT_STARTED" && outcome.timer.verified === true && !outcome.timer.id);
 }
 
 export function createSupportInternalController({
@@ -350,7 +352,7 @@ function renderSupportInternalTaskBody(state) {
       (outcome?.message ? "<p>" + escape(outcome.message) + "</p>" : "") + "</div></div>" +
       (outcome ? '<div class="sp-scroll"><table class="sp-table"><caption>Creation and follow-up results</caption><thead><tr><th scope="col">Stage</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>' +
         [["creation", "Task creation"], ["binding", "Application link"], ["assignment", "Assignment"], ["timer", "Timer"]].map(([key, label]) =>
-          "<tr><td>" + label + "</td><td>" + escape(stageLabel(outcome[key].status)) + "</td><td>" + escape(outcome[key].error || "—") + "</td></tr>").join("") +
+          "<tr><td>" + label + "</td><td>" + escape(stageLabel(key === "timer" && outcome[key].outcome === "NOT_STARTED" ? "NOT_STARTED" : outcome[key].status)) + "</td><td>" + escape(outcome[key].error || "—") + "</td></tr>").join("") +
         "</tbody></table></div>" : "") +
       '<button type="button" class="sp-plain-btn" data-internal-status' + disabled(busy) + ">Check request status</button> " +
       (state.notFound && !state.knownTaskId ? '<button type="button" class="sp-plain-btn" data-internal-resubmit' +

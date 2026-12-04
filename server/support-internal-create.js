@@ -12,6 +12,7 @@ const ERRORS = Object.freeze({
   assignmentProof: "The creator's current native assignment was not verified. The Task ID is preserved and the timer was not started.",
   timerMissing: "The Task was created. A verified native timer adapter is not configured; Start remains pending.",
   timerUncertain: "Timer Start was not confirmed. The Task ID is preserved; reconcile the native timer before another Start.",
+  timerNotStarted: "The Task was created and assigned. Its timer was not started because another timer is active. Finish the existing timer, then retry Start on this same Task or open My Tasks.",
   correlation: "No exact native request correlation was verified. Manual ERP review is required; automatic Task creation remains disabled.",
   taskConflict: "Conflicting native Task identity requires manual review. The first verified Task ID is preserved.",
   timerConflict: "Conflicting native timer identity requires manual review. The first verified timer ID is preserved.",
@@ -195,6 +196,8 @@ export function createInternalTaskWorkflow({
     const timer = {
       ...stage(row.timer_status === "STARTING" ? "PENDING" : row.timer_status, row.timer_error),
       ...(row.timer_id ? { id: row.timer_id } : {}),
+      ...(!busy && !row.timer_id && row.timer_status === "PENDING" && row.timer_error === ERRORS.timerNotStarted
+        ? { outcome: "NOT_STARTED", verified: true } : {}),
     };
     const message = busy ? "The existing request is being processed; refresh this same request." :
       creation.error || binding.error || assignment.error || timer.error ||
@@ -372,20 +375,29 @@ export function createInternalTaskWorkflow({
     // The proof above is a native read; revalidate authority after it before
     // performing the timer side effect.
     row = await authorizeStage(ctx, user, id, token, "start");
+    const previouslyUncertain = row.timer_status === "UNCERTAIN";
+    const timerRequestId = "support-internal-start:" + hash([erpSite, user, id]);
     change(user, id, token, { timer_status: "STARTING", timer_error: null }, "START_DISPATCHED");
     let result;
     try {
       result = await providers.startTimer(ctx, {
-        ...args(row), idempotencyKey: "support-internal-start:" + hash([erpSite, user, id]),
+        ...args(row), idempotencyKey: timerRequestId,
       });
       if (result?.verified !== true || result.taskId !== row.task_id || result.erpUser !== user) {
         throw failure("Native timer did not return exact verified proof.", 502);
       }
       canonical(result.id, "native timer ID");
     } catch (error) {
-      if (owned(user, id, token)) change(user, id, token, {
-        timer_status: "UNCERTAIN", timer_error: ERRORS.timerUncertain,
-      }, "START_UNCERTAIN");
+      const proof = error?.timer;
+      const notStarted = !previouslyUncertain && !row.timer_id && error?.status === 409 &&
+        proof?.schemaVersion === 1 && proof.outcome === "NOT_STARTED" && proof.reason === "ACTIVE_TIMER_CONFLICT" &&
+        proof.verified === true && proof.mode === "SINGLE" && !proof.id && !proof.status &&
+        proof.erpSite === erpSite && proof.erpUser === user && proof.requestId === timerRequestId &&
+        proof.taskId === row.task_id && proof.applicationId === payload.applicationId;
+      if (owned(user, id, token)) change(user, id, token, notStarted
+        ? { timer_status: "PENDING", timer_error: ERRORS.timerNotStarted }
+        : { timer_status: "UNCERTAIN", timer_error: ERRORS.timerUncertain },
+      notStarted ? "START_REJECTED_BEFORE_CREATION" : "START_UNCERTAIN");
       propagateAuthority(error);
       return;
     }

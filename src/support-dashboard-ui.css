@@ -498,3 +498,83 @@ html.support-host .support-login-panel .support-password-recovery-link:focus-vis
   outline:2px solid var(--sp-accent);
   outline-offset:2px;
 }
+
+/* Verified Staff layout: contain intrinsic task widths without hiding content. */
+html.support-host #support-portal[data-support-staff="true"] :where(.support-view,.support-list,.support-item,.support-task-thread,.support-thread-reply) {
+  min-width: 0;
+  max-width: 100%;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(.support-list,.support-item) {
+  grid-template-columns: minmax(0,1fr);
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card,
+html.support-host #support-portal[data-support-staff="true"] .support-task-card * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card :where(h4,p,span,strong,small,.support-task-description,.support-thread-item__body) {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(.support-task-card__top,.support-task-card__footer,.support-task-card__actions,.support-thread-head,.support-thread-reply__actions) {
+  flex-wrap: wrap;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card__top > div {
+  flex: 1 1 220px;
+  max-width: 100%;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card :where(.support-pill,.support-task-status,button,textarea,input) {
+  max-width: 100%;
+  white-space: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card__actions {
+  gap: 10px;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-filters {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-filters button {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(button,a,input,select,textarea,summary):focus-visible {
+  outline: 3px solid var(--sp-accent,#2569e8);
+  outline-offset: 3px;
+}
+@media(max-width:760px) {
+  html.support-host #support-portal[data-support-staff="true"] .support-task-card {
+    padding: 16px;
+  }
+  html.support-host #support-portal[data-support-staff="true"] .support-task-card__top > div {
+    flex-basis: auto;
+  }
+}
+
+/* Signed-out form accessibility; authenticated Client screens are unaffected. */
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] .support-login-panel::before {
+  content: none;
+  display: none;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] .support-login-heading {
+  order: -2;
+  color: var(--sp-ink);
+  font-size: 1.4rem;
+  font-weight: 850;
+  letter-spacing: -.035em;
+  line-height: 1.3;
+  margin: 0 0 2px;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] :where(button,input,a):focus-visible {
+  outline: 3px solid var(--sp-accent,#2569e8);
+  outline-offset: 3px;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] [data-support-forgot-password] {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px 4px;
+  border-radius: 5px;
+}

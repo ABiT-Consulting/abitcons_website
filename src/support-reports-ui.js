@@ -4,16 +4,22 @@ const esc = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<"
 const list = value => [...new Set(String(value || "").split(",").map(item => item.trim()).filter(Boolean))];
 const clone = value => structuredClone(value);
 const failure = message => { throw new Error(message); };
+const validationFailure = (message, fields) => { throw Object.assign(new Error(message), { validationFields: fields }); };
+const validCalendarDate = value => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
 const seconds = value => Number.isFinite(value) ? Number(value.toFixed(6)) + " s" : "Unavailable";
 
 export function createSupportReportsController({ request, download, onChange = () => {},
   onAccessLost = () => {}, onDownload = () => {} } = {}) {
   let identity = null, token = "", generation = 0;
-  let state = { authorized: false, admin: false, busy: false, options: null, report: null, error: "", filters: null, externalTimeTracking: null };
+  let state = { authorized: false, admin: false, busy: false, options: null, report: null, error: "", validationError: null, filters: null, externalTimeTracking: null };
   const emit = () => onChange(clone(state));
   const current = stamp => identity && stamp === generation;
   const clear = () => { generation++; identity = null; token = "";
-    state = { authorized: false, admin: false, busy: false, options: null, report: null, error: "", filters: null, externalTimeTracking: null }; emit(); };
+    state = { authorized: false, admin: false, busy: false, options: null, report: null, error: "", validationError: null, filters: null, externalTimeTracking: null }; emit(); };
   const setIdentity = (value, sessionToken) => {
     const access = supportWorkspaceAccess(value);
     if (!access.canRecordTime || !value?.erpSite || !value.erpUser || !sessionToken) { clear(); return false; }
@@ -29,9 +35,11 @@ export function createSupportReportsController({ request, download, onChange = (
   };
   const operation = async fn => {
     if (!identity || state.busy) return null;
-    const stamp = generation; state.busy = true; state.error = ""; emit();
+    const stamp = generation; state.busy = true; state.error = ""; state.validationError = null; emit();
     try { return await fn(stamp); }
-    catch (error) { if (current(stamp)) { state.error = error.message || "Report could not be verified.";
+    catch (error) { if (current(stamp)) {
+      if (Array.isArray(error.validationFields)) state.validationError = { message: error.message, fields: error.validationFields };
+      else state.error = error.message || "Report could not be verified.";
       if ([401, 403].includes(error.status)) { state.report = null; onAccessLost(error); } } return null; }
     finally { if (current(stamp)) { state.busy = false; emit(); } }
   };
@@ -48,10 +56,14 @@ export function createSupportReportsController({ request, download, onChange = (
   const normalize = input => {
     const filters = { scope: input.scope === "TEAM" ? "TEAM" : "OWN", from: String(input.from || ""), to: String(input.to || "") };
     if (filters.scope === "TEAM" && !identity?.isAdmin) failure("Team reports require current Admin access.");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(filters.from) || !/^\d{4}-\d{2}-\d{2}$/.test(filters.to)) failure("Choose valid From and To dates.");
     for (const key of ["userIds", "projectIds", "taskIds", "applicationIds", "categories", "states"]) {
       filters[key] = [...new Set(Array.isArray(input[key]) ? input[key] : list(input[key]))].sort();
     }
+    // Retain the entered range and filters so validation never silently resets the form.
+    state.filters = clone(filters);
+    const invalidDates = ["from", "to"].filter(key => !validCalendarDate(filters[key]));
+    if (invalidDates.length) validationFailure("Choose valid From and To calendar dates.", invalidDates);
+    if (filters.from > filters.to) validationFailure("From date must be on or before To date.", ["from", "to"]);
     return filters;
   };
   const query = input => operation(async stamp => {
@@ -74,7 +86,7 @@ export function createSupportReportsController({ request, download, onChange = (
         !result.filters || result.reportScope !== result.filters.scope ||
         result.reportScope === "TEAM" && !identity.isAdmin ||
         !identity.isAdmin && [...result.entries, ...(result.exceptions || [])].some(row => row.erpUser !== identity.erpUser)) return false;
-    state.report = clone(result); state.filters = clone(result.filters); state.error = ""; emit(); return true;
+    state.report = clone(result); state.filters = clone(result.filters); state.error = ""; state.validationError = null; emit(); return true;
   };
   const exportReport = format => operation(async stamp => {
     const report = state.report;
@@ -96,7 +108,9 @@ export function renderSupportReports(state) {
     description: "Review time by task, project and application.", actions: refresh };
   const external = state.options?.externalTimeTracking || state.externalTimeTracking;
   const externalUrl = supportExternalTimeUrl(external);
-  const error = renderSupportStaffError(state.error, "Your report couldn't be refreshed.");
+  const validation = state.validationError;
+  const error = (validation ? '<div class="support-staff-notice support-staff-notice--error" role="alert" id="support-report-validation"><strong>' +
+    esc(validation.message) + '</strong></div>' : "") + renderSupportStaffError(state.error, "Your report couldn't be refreshed.");
   if (state.options?.available !== true) {
     const body = error + (state.busy && !state.options && !externalUrl
       ? '<section class="sp-panel"><p class="sp-empty" role="status" aria-live="polite">Loading report options…</p></section>'
@@ -116,7 +130,9 @@ export function renderSupportReports(state) {
   const input = (name, label, type = "text", hint = "") => '<label>' + esc(label) +
     '<input name="' + name + '" type="' + type + '" value="' +
     esc(Array.isArray(filter[name]) ? filter[name].join(", ") : filter[name] || "") + '"' +
-    (type === "date" ? " required" : "") + (hint ? ' aria-describedby="report-' + name + '-hint"' : "") + busy + '>' +
+    (type === "date" ? " required" : "") +
+    (validation?.fields?.includes(name) ? ' aria-invalid="true" aria-describedby="support-report-validation"' :
+      hint ? ' aria-describedby="report-' + name + '-hint"' : "") + busy + '>' +
     (hint ? '<small id="report-' + name + '-hint">' + esc(hint) + '</small>' : "") + '</label>';
   const primary = '<div class="support-staff-form-grid"><label>Report scope<select name="scope"' + busy + '>' +
     '<option value="OWN"' + (filter.scope === "OWN" ? " selected" : "") + '>My time</option>' +

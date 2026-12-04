@@ -147,8 +147,8 @@ export function renderSupportMessaging(state) {
         escape(label(data.worker.state)) + '. Saving changes these settings only; it does not send a message.</p>' +
         '<div class="support-staff-actions"><button type="submit" class="sp-plain-btn support-staff-primary">Save settings</button></div></fieldset></form>'
         : channels + '<div class="support-staff-notice" role="status"><strong>Support messaging is not active in this release</strong>' +
-          '<p>Continue reviewing and assigning tickets in the portal. Existing ERP notification behavior is unchanged.</p>' +
-          '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-staff-go="assignments">Go to Approve &amp; Assign</button></div></div>') +
+          '<p>Open Tasks to review tickets and use Assign or Reassign on an eligible task row. Existing ERP notification behavior is unchanged.</p>' +
+          '<div class="support-staff-actions"><button type="button" class="sp-plain-btn" data-staff-go="tasks">View tasks</button></div></div>') +
       '<details class="support-staff-details"><summary>Settings details</summary><p>Revision ' + escape(data.revision) +
       ' · Updated ' + escape(data.updatedAt) + ' · ' + escape(data.updatedBy) + '</p>' +
       (state.readiness ? '<p>WhatsApp replies: ' + (state.readiness.whatsappInbound ? 'Connected' : 'Not connected') +

@@ -32,7 +32,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const stamp = capture();
     if (admin && !state.admin) fail("Admin permission is required.");
     if (state.busy) return null;
-    state.busy = true; state.error = ""; emit();
+    state.busy = true; state.error = ""; state.notice = ""; emit();
     try {
       const result = await action(stamp);
       return current(stamp) ? result : null;
@@ -273,6 +273,19 @@ export function createSupportOperationsController({ request, onChange = () => {}
       emit(); return copy(row);
     });
   };
+  // A status code alone never proves that Start did not happen. Only the
+  // authoritative writer's exact pre-start conflict proof releases a new form.
+  // Once a response was uncertain, a later rejection cannot erase that history.
+  const startWasRejected = (error, pending, mode) => {
+    const proof = error?.timer;
+    if (pending?.uncertain || error?.status !== 409 || !proof || proof.schemaVersion !== 1 ||
+        proof.outcome !== "NOT_STARTED" || proof.reason !== "ACTIVE_TIMER_CONFLICT" || proof.verified !== true ||
+        proof.erpSite !== identity.erpSite || proof.erpUser !== identity.erpUser || proof.requestId !== pending.requestId ||
+        proof.mode !== mode || proof.id || proof.status || mode === "MANUAL") return false;
+    return mode === "SHARED"
+      ? JSON.stringify(proof.tasks) === JSON.stringify(pending.input.tasks)
+      : proof.taskId === pending.input.taskId && proof.applicationId === pending.input.applicationId;
+  };
   const startTime = values => operation(false, async stamp => {
     if (state.time?.available !== true || !supportTaskCatalogActionable(state.time?.catalog)) {
       fail("The authoritative timer and a fresh assigned-task list are required.");
@@ -282,17 +295,29 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const payload = { taskId: task.id, applicationId: task.application?.id, activity: String(values.activity || ""),
       description: String(values.description || "").trim() };
     if (!payload.applicationId || !payload.activity || !payload.description) fail("Application, activity and description are required.");
+    if (payload.description.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(payload.description)) {
+      fail("Use a timer description of 1–1000 characters.");
+    }
+    if (!state.time.activities.some(item => item.name === payload.activity)) fail("Choose a configured activity.");
     if (state.startCommand && JSON.stringify(state.startCommand.input) !== JSON.stringify(payload)) {
       fail("Reconcile the existing timer Start before changing its details.");
     }
     if (!state.startCommand) state.startCommand = { input: payload, requestId: randomId() };
+    const pending = copy(state.startCommand);
     emit();
-    const result = await request("/api/support/time", { method: "POST",
-      payload: { ...payload, requestId: state.startCommand.requestId } });
-    if (!current(stamp)) return;
-    if (result?.verified !== true || !result?.id || result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
-        result.taskId !== payload.taskId || !["running","paused"].includes(result.status)) fail("Timer Start is not verified.");
-    state.startCommand = null; state.time.active = [result]; state.notice = "Timer started."; emit(); return result;
+    try {
+      const result = await request("/api/support/time", { method: "POST",
+        payload: { ...payload, requestId: pending.requestId } });
+      if (!current(stamp)) return;
+      if (result?.verified !== true || !result?.id || result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
+          result.taskId !== payload.taskId || !["running","paused"].includes(result.status)) fail("Timer Start is not verified.");
+      state.startCommand = null; state.time.active = [result]; state.notice = "Timer started."; emit(); return result;
+    } catch (error) {
+      if (!current(stamp)) return;
+      if (startWasRejected(error, pending, "SINGLE")) state.startCommand = null;
+      else if (state.startCommand) state.startCommand.uncertain = true;
+      throw error;
+    }
   });
   const timerAction = (id, action) => operation(false, async stamp => {
     if (!["pause","resume","stop","reconcile"].includes(action)) fail("Invalid timer action.");
@@ -359,11 +384,13 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const description = String(values.description || "").trim(), activity = String(values.activity || "");
     if (!state.time.activities.some(item => item.name === activity)) fail("Choose a configured activity.");
     if (description.length < (kind === "MANUAL" ? 5 : 1) ||
-        description.length > (kind === "MANUAL" ? 500 : 1000)) fail("Enter a valid description of the actual work.");
+        description.length > (kind === "MANUAL" ? 500 : 1000) ||
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(description)) fail("Enter a valid description of the actual work.");
     if (kind === "INDEPENDENT") {
       const task = catalog.find(item => item.id === values.taskId && item.canStart === true && item.available !== false);
       if (!task?.projectId || !task.application?.id) fail("Choose an approved currently assigned Task.");
-      return { taskId: task.id, projectId: task.projectId, applicationId: task.application.id, activity, description };
+      // Project attribution is derived from the native Task by the server.
+      return { taskId: task.id, applicationId: task.application.id, activity, description };
     }
     if (kind === "MANUAL" && state.time.multi.manualAvailable !== true) {
       fail("Manual time is awaiting verified historical assignment and ERP overlap configuration.");
@@ -471,11 +498,18 @@ export function createSupportOperationsController({ request, onChange = () => {}
     } catch (error) {
       if (!current(stamp)) return;
       if (error.manual?.persisted && error.manual.requestId === pending.requestId && error.manual.result) {
+        // A durable manual intake is retained even when validation rejected it.
+        state[commandKey].uncertain = true;
         acceptMulti(error.manual.result, pending);
         state[commandKey].receipt = error.manual.result;
-      } else if (error.timer?.mode === kind && error.timer.requestId === pending.requestId) {
-        acceptMulti(error.timer, pending);
-        state[commandKey].receipt = error.timer;
+      } else if (startWasRejected(error, pending, kind)) {
+        state[commandKey] = null;
+      } else {
+        state[commandKey].uncertain = true;
+        if (error.timer?.id && error.timer.mode === kind && error.timer.requestId === pending.requestId) {
+          acceptMulti(error.timer, pending);
+          state[commandKey].receipt = error.timer;
+        }
       }
       throw error;
     }
@@ -574,7 +608,8 @@ export function renderSupportAssignmentDialog(state) {
   const recipient = pending?.payload.assignee || "";
   const reason = pending?.payload.reason || "";
   const label = reassign ? "Reassign task" : assignment?.approved === false ? "Approve and assign" : "Assign task";
-  const title = task?.title || "Selected task";
+  const title = assignment?.taskId === state.taskId && typeof assignment.taskTitle === "string" && assignment.taskTitle.trim()
+    ? assignment.taskTitle.trim() : task?.title || state.taskId || "Selected task";
   return '<section class="support-assignment-editor" data-assignment-task-context>' +
     '<div class="sp-panel-head"><div><h3>'+esc(title)+'</h3><p>'+esc(state.taskId)+'</p></div>' +
     '<button type="button" class="sp-plain-btn" data-assignment-refresh'+(state.busy?' disabled':'')+'>Refresh</button></div>' +

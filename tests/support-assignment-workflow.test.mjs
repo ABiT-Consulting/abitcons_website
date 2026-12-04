@@ -782,3 +782,20 @@ test("native outcome lookup cannot swap the original Admin identity before commi
   assert.equal(f.row(input.requestId).state, "PENDING");
   assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_assignment_recoveries").get().n, 0);
 });
+
+
+test("status exposes only the subject from the authorized exact Task readback without changing its version", async t => {
+  const f = fixture(t);
+  const before = await f.workflow.status(ADMIN, TASK);
+  f.state.onRead = async (_ctx, scope) => ({ verified: true, complete: true, erpSite: SITE,
+    taskId: scope.taskId, taskTitle: "Internal application review — اردو", assignments: [] });
+  const current = await f.workflow.status(ADMIN, TASK);
+  assert.equal(current.taskId, TASK); assert.equal(current.taskTitle, "Internal application review — اردو");
+  assert.equal(current.version, before.version);
+  f.state.onRead = async () => ({ verified: true, complete: true, erpSite: SITE,
+    taskId: "FOREIGN-TASK", taskTitle: "Wrong Task", assignments: [] });
+  await assert.rejects(f.workflow.status(ADMIN, TASK), { status: 503 });
+  f.state.allowed = false;
+  await assert.rejects(f.workflow.status(ADMIN, TASK), { status: 403 });
+  assert.equal(f.state.calls.add.length, 0); assert.equal(f.state.calls.remove.length, 0);
+});

@@ -243,8 +243,10 @@ function renderSupportApplicationsBody(state) {
       '<button class="btn primary" type="submit">' + (state.saving ? "Saving…" : editing ? "Save application" : "Create application") + "</button></fieldset>" +
       '<button type="button" class="sp-plain-btn" data-application-cancel' + disable(busy) + ">Cancel</button></form></section>";
   }
-  return '<div class="support-view-heading"><div><p class="eyebrow">Administration</p><h3>Applications</h3></div><span>' +
-    catalog.applications.length + ' applications</span></div><section class="sp-panel"><div class="sp-panel-head"><div><h3>Application register</h3><p>Active and archived applications with their linked projects.</p></div><div>' +
+  const countLabel = state.catalog ? catalog.applications.length + " applications" :
+    state.loading ? "Loading applications…" : "Applications not loaded";
+  return '<div class="support-view-heading"><div><p class="eyebrow">Administration</p><h3>Applications</h3></div><span role="status" aria-live="polite">' +
+    escape(countLabel) + '</span></div><section class="sp-panel"><div class="sp-panel-head"><div><h3>Application register</h3><p>Active and archived applications with their linked projects.</p></div><div>' +
     '<button type="button" class="sp-plain-btn" data-application-refresh' + disable(blocked) + '>Refresh</button> ' +
     '<button type="button" class="sp-plain-btn" data-application-new' + disable(blocked || !state.catalog) + '>New application</button></div></div>' +
     (busy ? '<p class="sp-empty" role="status" aria-live="polite">' + (state.saving ? "Saving application…" : "Loading applications…") + "</p>" : "") +

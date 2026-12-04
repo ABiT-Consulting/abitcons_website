@@ -560,3 +560,55 @@ test("unknown request status and reconciliation return404 and never initiate Tas
   await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "reconcile" }), { status: 404 });
   assert.equal(f.state.calls.create.length, 0);
 });
+
+
+const knownTimerConflict = (ctx, args, patch = {}) => Object.assign(new Error("Another timer is active."), {
+  status: 409, timer: { schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+    erpSite: ERP_SITE, erpUser: ctx.erpUser, requestId: args.idempotencyKey, mode: "SINGLE",
+    taskId: args.taskId, applicationId: args.payload.applicationId, ...patch },
+});
+
+test("Create and Start known active-clock rejection preserves one Task and assignment and retries the same timer key", async t => {
+  const f = fixture(t); f.enableTimer(true);
+  f.state.onStart = async (ctx, args) => { throw knownTimerConflict(ctx, args); };
+  const rejected = await f.workflow.execute(CTX, { ...INPUT, start: true });
+  assert.equal(rejected.creation.status, "CREATED"); assert.equal(rejected.assignment.status, "CONFIRMED");
+  assert.equal(rejected.timer.status, "PENDING"); assert.equal(rejected.timer.outcome, "NOT_STARTED");
+  assert.equal(rejected.timer.verified, true); assert.equal(rejected.timer.id, undefined);
+  assert.match(rejected.timer.error, /another timer is active/); assert.deepEqual(rejected.retryActions, ["start"]);
+  assert.equal(f.state.calls.create.length, 1); assert.equal(f.state.calls.assignment.filter(row => !row.verifyOnly).length, 1);
+  const firstKey = f.state.calls.start[0].idempotencyKey;
+  f.state.onStart = undefined;
+  const started = await f.workflow.retry(CTX, INPUT.requestId, { action: "start" });
+  assert.equal(started.taskId, rejected.taskId); assert.equal(started.timer.status, "STARTED");
+  assert.equal(started.timer.outcome, undefined); assert.equal(f.state.calls.start[1].idempotencyKey, firstKey);
+  assert.equal(f.state.calls.create.length, 1); assert.equal(f.state.calls.assignment.filter(row => !row.verifyOnly).length, 1);
+});
+
+test("Create and Start unknown response cannot become known-not-started from a later conflict", async t => {
+  const f = fixture(t); f.enableTimer(true);
+  f.state.onStart = async () => { throw new Error("Response lost after native dispatch"); };
+  const first = await f.workflow.execute(CTX, { ...INPUT, start: true });
+  assert.equal(first.timer.status, "UNCERTAIN");
+  f.state.onStart = async (ctx, args) => { throw knownTimerConflict(ctx, args); };
+  const later = await f.workflow.retry(CTX, INPUT.requestId, { action: "start" });
+  assert.equal(later.timer.status, "UNCERTAIN"); assert.equal(later.timer.outcome, undefined);
+  assert.equal(later.taskId, first.taskId); assert.equal(f.state.calls.create.length, 1);
+  assert.equal(f.state.calls.start[0].idempotencyKey, f.state.calls.start[1].idempotencyKey);
+});
+
+test("Create and Start requires exact rejection identity and never treats generic validation as no dispatch", async t => {
+  for (const patch of [{ erpSite: "https://different.test" }, { erpUser: "other@example.test" },
+    { requestId: "wrong-request-key" }, { taskId: "TASK-OTHER" }, { applicationId: "APP-OTHER" },
+    { verified: false }, { mode: "INDEPENDENT" }, { id: "ALREADY-STARTED" }]) {
+    const f = fixture(t); f.enableTimer(true);
+    f.state.onStart = async (ctx, args) => { throw knownTimerConflict(ctx, args, patch); };
+    const result = await f.workflow.execute(CTX, { ...INPUT, start: true });
+    assert.equal(result.timer.status, "UNCERTAIN"); assert.equal(result.timer.outcome, undefined);
+    assert.equal(f.state.calls.create.length, 1);
+  }
+  const f = fixture(t); f.enableTimer(true);
+  f.state.onStart = async () => { throw Object.assign(new Error("Generic validation rejection"), { status: 422 }); };
+  const result = await f.workflow.execute(CTX, { ...INPUT, start: true });
+  assert.equal(result.timer.status, "UNCERTAIN"); assert.equal(result.timer.outcome, undefined);
+});

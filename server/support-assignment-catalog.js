@@ -1,3 +1,4 @@
+import { mapSupportReads } from "./support-read-concurrency.js";
 import { createHash } from "node:crypto";
 import { normalizeErpSite } from "./support-work-items.js";
 import { requireCapability, hasCapability, SUPPORT_CAPABILITIES as CAP } from "./support-identity.js";
@@ -132,9 +133,10 @@ export function createSupportAssignmentCatalog({
     }
     if (pending.length) batches.push(pending);
     const rows = new Map();
-    for (const batch of batches) {
-      const wanted = new Set(batch);
-      for (const row of await allPages(doctype, fields, [["name", "in", batch]])) {
+    const pages = await mapSupportReads(batches, batch => allPages(doctype, fields, [["name", "in", batch]]));
+    for (let index = 0; index < batches.length; index++) {
+      const wanted = new Set(batches[index]);
+      for (const row of pages[index]) {
         if (wanted.has(row.name)) rows.set(row.name, row);
       }
     }
@@ -162,7 +164,7 @@ export function createSupportAssignmentCatalog({
     }
   };
 
-  const load = async (identity, scope) => {
+  const load = async (identity, scope, includeOwnTime) => {
     const rawAssignments = await allPages("ToDo", ASSIGNMENT_FIELDS, [
       ["allocated_to", "=", scope.erpUser], ["status", "=", "Open"],
       ["reference_type", "in", ["Task", "Project"]],
@@ -218,7 +220,10 @@ export function createSupportAssignmentCatalog({
           canonical(project.company) && hasCapability(identity, CAP.STAFF_CREATE) };
     }).sort((a, b) => a.id.localeCompare(b.id));
     const projectMap = new Map(projects.map(project => [project.id, project]));
-    const time = await ownTime(scope, [...taskRows.keys()].sort());
+    // Eligibility/options reads need current assignments, not a complete historical
+    // time report. The full personal list still requests verified own-time totals.
+    const time = includeOwnTime ? await ownTime(scope, [...taskRows.keys()].sort())
+      : { values: new Map(), status: "unavailable" };
     const tasks = [...taskRows.values()].map(task => {
       const project = projectMap.get(task.project);
       const workItem = getWorkItem(task.name);
@@ -310,14 +315,15 @@ export function createSupportAssignmentCatalog({
       for (const [key, entry] of entries) if (entry.erpUser === erpUser) entries.delete(key);
     }
   };
-  const read = async (identity, { fresh = true, allowStale = true } = {}) => {
+  const read = async (identity, { fresh = true, allowStale = true, includeOwnTime = true } = {}) => {
     let scope;
     try { scope = verifiedScope(identity, erpSite); }
     catch (error) {
       if (canonical(identity?.erpUser)) invalidate(identity.erpUser);
       throw error;
     }
-    const existing = entries.get(scope.key);
+    const cacheKey = scope.key + (includeOwnTime ? ":time" : ":assignments");
+    const existing = entries.get(cacheKey);
     if (existing?.pending) {
       const value = await existing.pending;
       return !allowStale && value.freshness === "stale" ? errorResult(scope,
@@ -325,25 +331,25 @@ export function createSupportAssignmentCatalog({
     }
     const snapshot = existing?.snapshot;
     if (!fresh && snapshot && now() - snapshot.verifiedAt < ttlMs) return readonly(snapshot, "cached");
-    if (entries.size >= maxEntries && !entries.has(scope.key)) {
+    if (entries.size >= maxEntries && !entries.has(cacheKey)) {
       generation++;
       entries.clear();
     }
     const epoch = generation;
     const entry = { erpUser: scope.erpUser, snapshot, pending: null };
-    entries.set(scope.key, entry);
-    const pending = load(identity, scope).then(value => {
-      if (generation !== epoch || entries.get(scope.key) !== entry) {
+    entries.set(cacheKey, entry);
+    const pending = load(identity, scope, includeOwnTime).then(value => {
+      if (generation !== epoch || entries.get(cacheKey) !== entry) {
         return errorResult(scope, "Assignments changed while loading. Refresh before continuing.");
       }
       entry.snapshot = value;
       return value;
     }).catch(error => {
       if (error?.status === 401 || error?.status === 403) {
-        entries.delete(scope.key);
+        entries.delete(cacheKey);
         throw failure("ERP denied access to verify the assignment catalog.", error.status);
       }
-      if (generation !== epoch || entries.get(scope.key) !== entry) {
+      if (generation !== epoch || entries.get(cacheKey) !== entry) {
         return errorResult(scope, "Assignments changed while loading. Refresh before continuing.");
       }
       if (allowStale && snapshot && now() - snapshot.verifiedAt <= staleMs) {
@@ -352,7 +358,7 @@ export function createSupportAssignmentCatalog({
       return errorResult(scope, error?.code === "SUPPORT_CATALOG_UNAVAILABLE" ? error.message :
         "ERP assignments could not be verified. Refresh before continuing.");
     }).finally(() => {
-      if (entries.get(scope.key) === entry) entry.pending = null;
+      if (entries.get(cacheKey) === entry) entry.pending = null;
     });
     entry.pending = pending;
     return pending;

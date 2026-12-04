@@ -56,6 +56,10 @@ export function supportTaskAssignmentAction(task, { isAdmin = false, actionable 
   const taskId = task?.erpTaskId || task?.id;
   if (isAdmin !== true || actionable !== true || task?.available === false ||
       typeof taskId !== "string" || !taskId.trim() || taskId.length > 200 || /[\u0000-\u001f\u007f]/u.test(taskId)) return null;
+  // Match known native assignment exclusions before offering the row action.
+  // The server still rechecks the current Task, Project and recipient authority.
+  if ([task.stage, task.status].some(value =>
+    /^(completed|closed|resolved|done|cancelled|canceled|hold|on hold|on-hold)$/i.test(String(value || "").trim()))) return null;
   const assignedTo = typeof task.assignedTo === "string" ? task.assignedTo.trim() : "";
   const assigned = knownAssigned === true || Array.isArray(task.assignedUsers) &&
     task.assignedUsers.some(value => typeof value === "string" && value.trim()) ||
@@ -95,11 +99,17 @@ export function renderSupportAdminDashboard(overview, user, personal = null) {
   let x=0;
   const gradient=names.map((k,i)=>{const next=x+(tasks.length?n[k]*100/tasks.length:0);
     const stop=colors[i]+" "+x.toFixed(2)+"% "+next.toFixed(2)+"%";x=next;return stop;}).join(",");
+  // Use the same status grouping as the summary instead of the legacy
+  // server aggregate, which classifies Overdue and Pending Review differently.
+  const openByCompany = new Map();
+  tasks.forEach(task => {
+    if (taskState(task.stage) === "open") openByCompany.set(task.company, (openByCompany.get(task.company) || 0) + 1);
+  });
   const rows=companies.map(c=>{
     const progress=percent(c.completedTasks,c.totalTasks);
-    return '<tr data-admin-company-row="'+esc(c.name)+'"><td><button type="button" class="sp-company-btn" data-select-company="'+esc(c.name)+'">'+
+    return '<tr data-admin-company-row="'+esc(c.name)+'" data-support-company-search="'+esc([c.name,c.id].filter(Boolean).join(" "))+'"><td><button type="button" class="sp-company-btn" data-select-company="'+esc(c.name)+'">'+
        avatar(c.name)+'<span>'+esc(c.name)+'</span></button></td><td>'+c.projectCount+'</td><td>'+c.totalTasks+'</td>'+
-       '<td><div class="sp-progress-cell">'+bar(progress)+'<span>'+progress+'%</span></div></td><td>'+c.openTasks+
+       '<td><div class="sp-progress-cell">'+bar(progress)+'<span>'+progress+'%</span></div></td><td>'+(openByCompany.get(c.name) || 0)+
        '</td><td>'+c.completedTasks+'</td><td><span class="sp-status sp-status--completed">Support enabled</span></td></tr>';
   }).join("");
   const companyTable='<div class="sp-scroll"><table class="sp-table"><thead><tr><th>Company</th><th>Projects</th><th>Tasks</th><th>Progress</th><th>Open</th><th>Done</th><th>Status</th></tr></thead>'+

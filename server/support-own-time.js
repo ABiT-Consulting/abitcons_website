@@ -1,3 +1,4 @@
+import { mapSupportReads } from "./support-read-concurrency.js";
 import {supportReadIdentityPolicy,supportTimeEmployeeMap,supportReadTimesheetOwner,
   supportNativeTimeRowFingerprint,supportEmployeeFingerprint,supportOwnershipCoverageOptions,
   verifySupportOwnershipCoverage,verifySupportLegacyReadStability,
@@ -73,8 +74,13 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
     const values=new Map(scope.taskIds.map(id=>[id,0]));
     const legacyChronologyProofs=[];
     let drafts=0,submitted=0,cancelledDuringRead=0,verifiedLegacyDocuments=0;
-    for(const row of records.values()) {
-      const doc=await providers.readTimesheet(scope,row.name);
+    const ordered = [...records.values()];
+    const documents = typeof providers.readTimesheets === "function"
+      ? await providers.readTimesheets(scope, ordered.map(row => row.name))
+      : await mapSupportReads(ordered, row => providers.readTimesheet(scope, row.name));
+    if (!Array.isArray(documents) || documents.length !== ordered.length) fail("Native own-time batch is incomplete.");
+    for (let index = 0; index < ordered.length; index++) {
+      const row = ordered[index], doc = documents[index];
       if(doc?.name!==row.name||emptyLink(doc.employee)!==emptyLink(row.employee)||emptyLink(doc.user)!==emptyLink(row.user)||
           doc.company!==row.company||![0,1,2].includes(docstatus(doc.docstatus))||!Array.isArray(doc.time_logs)) {
         fail("Native own-time record could not be verified.");

@@ -1,4 +1,5 @@
 import { assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
+import { supportTimerStartConflict } from "./support-devpulse-timer.js";
 import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./support-time-identity.js";
 import { createHash } from "node:crypto";
 import { SharedTimeService, allocateSharedTime } from "./vendor/devpulse/shared-time.mjs";
@@ -363,6 +364,25 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     await writer.assertOwnership(scope);
     if (manualIntake(scope, input.requestId)) fail(409, "This request ID already belongs to a manual time intake.");
     const details = await validateSelection(scope, input, "start");
+    const rejectActive = () => {
+      if (store.actives(scope.erpUser).length || shared.activeRow(scope.erpUser)) {
+        throw supportTimerStartConflict(scope, input, "SHARED",
+          "Finish or reconcile the existing timer before starting a shared timer.");
+      }
+    };
+    // Check again after asynchronous validation. The matching request always
+    // wins over an active-clock conflict, including a concurrent same-ID Start.
+    const concurrent = store.transaction(() => {
+      assertLocalMutation(scope);
+      const found = findRequest(scope, input.requestId);
+      if (found) {
+        if (found.mode !== "SHARED" || found.payload_hash !== sha(input)) fail(409, "This time request has different frozen details.");
+        return found;
+      }
+      rejectActive();
+      return null;
+    });
+    if (concurrent) return dto(scope, concurrent);
     const target = facade(), current = engine(target);
     current.validate = async () => ({
       tasks: input.tasks.map(task => ({ task: task.taskId, project: task.projectId, weight: task.weight })),
@@ -376,6 +396,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         return current.row(existing.session_id, scope.erpUser);
       }
       for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
+      rejectActive();
       const result = callback();
       insertBinding(scope, result.id, "SHARED", input, details);
       return result;

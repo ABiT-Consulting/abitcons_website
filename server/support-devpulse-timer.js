@@ -8,6 +8,17 @@ export { verifySupportTimesheet } from "./support-time-writer.js";
 // Adapt the existing DevPulse state machine, not a second timesheet ledger.
 // This module never opens a database, changes DevPulse, or starts a worker.
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+// Use only after exact request lookup and before any clock/intent is created.
+// This is a rejection of this attempt, not permission to discard a prior unknown
+// response. Consumers must preserve uncertainty from any earlier dispatch.
+export function supportTimerStartConflict(scope, input, mode, message) {
+  return Object.assign(new Error(message), { status: 409, timer: {
+    schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+    erpSite: scope.erpSite, erpUser: scope.erpUser, requestId: input.requestId, mode,
+    ...(mode === "SHARED" ? { tasks: input.tasks.map(task => ({ ...task })) }
+      : { taskId: input.taskId, applicationId: input.applicationId }),
+  } });
+}
 const sha = value => createHash("sha256").update(value).digest("hex");
 const exact = (value, label, max = 180) => {
   if (typeof value !== "string" || !value || value !== value.trim() || value.length > max || /[\u0000-\u001f\u007f]/u.test(value)) {
@@ -408,15 +419,18 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       }
       assertAssignmentEligibility(scope, input.taskId, proof.assignment);
       const active = store.actives(scope.erpUser);
-      if (input.mode === "SINGLE" && active.length) fail(409, "Finish the existing timer before starting a single timer.");
+      if (input.mode === "SINGLE" && active.length) throw supportTimerStartConflict(scope, input, input.mode,
+        "Finish the existing timer before starting a single timer.");
       if (input.mode === "INDEPENDENT" && (active.length >= 8 || active.some(row => {
         const known = db.prepare("SELECT mode FROM support_timer_bindings WHERE session_id=? AND erp_site=? AND erp_user=?")
           .get(row.id, erpSite, scope.erpUser);
         return !known || known.mode !== "INDEPENDENT";
-      }))) fail(409, "Independent mode permits up to eight clocks and cannot mix with Single or legacy timers.");
+      }))) throw supportTimerStartConflict(scope, input, input.mode,
+        "Independent mode permits up to eight clocks and cannot mix with Single or legacy timers.");
       const sharedExists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_sessions'").get();
       if (sharedExists && db.prepare("SELECT 1 FROM shared_sessions WHERE user=? AND status IN ('running','paused','syncing','needs_review') LIMIT 1")
-        .get(scope.erpUser)) fail(409, "Finish the shared timer before starting a single timer.");
+        .get(scope.erpUser)) throw supportTimerStartConflict(scope, input, input.mode,
+          "Finish the shared timer before starting an individual timer.");
       const result = callback();
       if (result.conflict) fail(409, "An unsettled timer already exists.");
       db.prepare("INSERT INTO support_timer_bindings(session_id,erp_site,erp_user,company,task_id,project_id,application_id,application_json,employee,activity,description,assignment_json,created_ms,mode,native_schema_json,identity_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(

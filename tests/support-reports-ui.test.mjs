@@ -71,3 +71,52 @@ test("report UI escapes native user/application labels and renders distinct fina
   assert.ok(!html.includes("<script>")); assert.ok(!html.includes("<img "));
   assert.match(html, /Needs Review/); assert.match(html, /Export CSV/); assert.ok(!html.includes('value="TEAM"'));
 });
+
+test("invalid and reversed report dates show local correction guidance without requesting a report", async () => {
+  const f=fixture();f.controller.setIdentity(identity(),"session");await f.controller.load();
+  for (const change of [
+    {from:"",to:"2026-12-04"},{from:"2026-12-04",to:""},
+    {from:"2026-02-30",to:"2026-03-01"},{from:"2026-13-01",to:"2026-12-04"},
+    {from:"2026-12-05",to:"2026-12-04"},
+  ]) {
+    const result=await f.controller.query({...filters,...change,taskIds:"TASK-B, TASK-A"});
+    assert.equal(result,null);
+    assert.equal(f.calls.length,1,"invalid dates must not reach the server");
+    const state=f.controller.getState();
+    assert.equal(state.report,null);
+    assert.equal(state.filters.from,change.from);
+    assert.equal(state.filters.to,change.to);
+    assert.deepEqual(state.filters.taskIds,["TASK-A","TASK-B"]);
+    assert.equal(state.error,"","validation must not be disguised as an upstream error");
+    assert.ok(state.validationError.message);
+    const html=renderSupportReports(state);
+    assert.match(html,/role="alert" id="support-report-validation"/);
+    assert.match(html,/aria-invalid="true" aria-describedby="support-report-validation"/);
+    assert.doesNotMatch(html,/Error details|data-time-report-export/);
+  }
+  assert.match(f.controller.getState().validationError.message,/From date must be on or before To date/);
+});
+
+test("corrected dates clear the validation state and accept leap days and multi-month report periods", async () => {
+  const f=fixture();f.controller.setIdentity(identity(),"session");await f.controller.load();
+  await f.controller.query({...filters,from:"2028-02-30",to:"2028-03-01"});
+  for(const range of [{from:"2028-02-29",to:"2028-02-29"},{from:"2026-01-01",to:"2026-12-04"}]) {
+    const result=await f.controller.query({...filters,...range});
+    assert.equal(result.complete,true);
+    assert.equal(f.controller.getState().validationError,null);
+    assert.doesNotMatch(renderSupportReports(f.controller.getState()),/aria-invalid/);
+  }
+  assert.equal(f.calls.length,3);
+});
+
+test("an invalid new date range invalidates the previous export and identity changes discard entered validation", async () => {
+  const f=fixture();f.controller.setIdentity(identity(),"session");await f.controller.load();await f.controller.query(filters);
+  assert.ok(f.controller.getState().report);
+  await f.controller.query({...filters,from:"2026-12-05",to:"2026-12-04"});
+  await f.controller.exportReport("CSV");
+  assert.equal(f.downloads.length,0);
+  assert.equal(f.controller.getState().report,null);
+  f.controller.setIdentity(client,"client-session");
+  assert.equal(f.controller.getState().filters,null);
+  assert.equal(f.controller.getState().validationError,null);
+});

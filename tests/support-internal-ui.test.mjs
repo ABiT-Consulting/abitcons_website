@@ -374,3 +374,31 @@ test("A pending Start cannot be retried after the verified timer becomes unavail
   assert.match(html, /data-internal-retry="start" disabled/);
   assert.match(html, /task and request reference are retained/);
 });
+
+
+test("known unstarted Create and Start outcome offers explicit new task without losing the existing Task result", async () => {
+  const timer = { status: "PENDING", outcome: "NOT_STARTED", verified: true,
+    error: "The Task was created and assigned. Another timer is active." };
+  const { controller } = await ready({ options: internalOptions(staff, { timerAvailable: true }),
+    newRequestId: () => requestId, request: async () => outcome({ timer, retryActions: ["start"] }) });
+  assert.equal(await controller.submit(draftValues(), true), true);
+  const state = controller.getState(); assert.equal(state.knownTaskId, "TASK-CREATED");
+  assert.equal(internalOutcomeFinished(state.outcome), true);
+  const html = renderSupportInternalTask(state);
+  assert.match(html, /not started/); assert.match(html, /data-internal-new/);
+  assert.match(html, /data-internal-retry="start"/); assert.match(html, /TASK-CREATED/);
+  assert.equal(controller.newDraft(), true);
+});
+
+test("uncertain or unsupported no-start claims never permit Create another", async () => {
+  for (const timer of [{ status: "UNCERTAIN" }, { status: "PENDING" },
+    { status: "UNCERTAIN", outcome: "NOT_STARTED", verified: true },
+    { status: "PENDING", outcome: "NOT_STARTED", verified: false },
+    { status: "PENDING", outcome: "NOT_STARTED", verified: true, id: "CONFLICTING-TIMER" }]) {
+    const { controller } = await ready({ options: internalOptions(staff, { timerAvailable: true }),
+      request: async () => outcome({ timer, retryActions: ["start"] }) });
+    await controller.submit(draftValues(), true);
+    assert.equal(controller.newDraft(), false);
+    assert.doesNotMatch(renderSupportInternalTask(controller.getState()), /data-internal-new/);
+  }
+});

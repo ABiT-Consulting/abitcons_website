@@ -4,6 +4,8 @@ import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportProductionRuntime } from "./support-production-runtime.js";
 import { createExternalDevPulseFactory, EXTERNAL_DEVPULSE_MODE } from "./support-external-devpulse.js";
 import { supportDevPulseTransitionResponse } from "./support-devpulse-transition.js";
+import { parseSupportRequestUrl, serveSupportStatic, supportPublicBuildInfo,
+  supportPublicHttpsRedirect, supportSigninCredentials } from "./support-http-boundary.js";
 import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
 import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
 import { configuredSupportAssignmentHistory } from "./support-assignment-history-config.js";
@@ -12,9 +14,9 @@ import { configuredSupportMessagingFactory } from "./support-messaging-config.js
 import { readSupportSpeechConfiguration } from "./support-speech.js";
 import { readSupportPlatformConfiguration } from "./support-platform-config.js";
 import { configuredSupportRelayFactory } from "./support-relay-config.js";
-import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -492,7 +494,8 @@ const readJsonBody = (request) =>
       try {
         resolveJson(JSON.parse(raw));
       } catch {
-        reject(new Error("Request body must be valid JSON."));
+        reject(Object.assign(new Error("Request body must be valid JSON."),
+          { status: 400, code: "SUPPORT_REQUEST_JSON_INVALID" }));
       }
     });
 
@@ -1260,13 +1263,7 @@ const handleRegister = async (request, response) => {
 
 const handleSignin = async (request, response) => {
   const body = await readJsonBody(request);
-  const login = trim(body?.login ?? body?.username ?? body?.email);
-  const password = typeof body?.password === "string" ? body.password : "";
-
-  if (!login || !password) {
-    sendJson(response, 422, { error: "Username and password are required." });
-    return;
-  }
+  const { login, password } = supportSigninCredentials(body);
 
   if (erpSupport.enabled) {
     try {
@@ -1427,51 +1424,10 @@ const handleSupportForgotPassword = async (request, response) => {
   sendJson(response, 200, { message: supportRecoveryMessage });
 };
 
-const serveStatic = (request, response, requestUrl) => {
-  if (!["GET", "HEAD"].includes(request.method || "")) {
-    response.writeHead(405, { Allow: "GET, HEAD" });
-    response.end();
-    return;
-  }
-
-  let pathname = decodeURIComponent(requestUrl.pathname);
-  if (pathname === "/") {
-    pathname = "/index.html";
-  }
-
-  let filePath = resolve(publicDir, `.${pathname}`);
-  if (!filePath.startsWith(publicDir)) {
-    response.writeHead(403);
-    response.end("Forbidden");
-    return;
-  }
-
-  if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-    filePath = join(publicDir, "index.html");
-  }
-
-  if (!existsSync(filePath)) {
-    response.writeHead(404);
-    response.end("Build output not found. Run npm run build first.");
-    return;
-  }
-
-  const extension = extname(filePath);
-  const devIndex = supportRuntime && filePath === join(publicDir, "index.html")
-    ? supportRuntime.renderIndex(readFileSync(filePath, "utf8")) : null;
-  response.writeHead(200, {
-    "Content-Type": mimeTypes[extension] || "application/octet-stream",
-    ...(devIndex !== null ? { "Cache-Control": "no-store", "Content-Length": Buffer.byteLength(devIndex) } : {}),
-  });
-
-  if (request.method === "HEAD") {
-    response.end();
-    return;
-  }
-
-  if (devIndex !== null) response.end(devIndex);
-  else createReadStream(filePath).pipe(response);
-};
+const serveStatic = (request, response, requestUrl) => serveSupportStatic(request, response, requestUrl, {
+  publicDir, mimeTypes,
+  renderIndex: supportRuntime ? html => supportRuntime.renderIndex(html) : null,
+});
 
 const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
 
@@ -1482,7 +1438,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   try {
-    const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
+    const requestUrl = parseSupportRequestUrl(request);
     const transition = supportDevPulseTransitionResponse(request, {
       enabled: productionRuntime?.timerIntegration.mode === "PRODUCTION_HANDOFF" &&
         productionRuntime.timerIntegration.ownsTimerWriter === true,
@@ -1497,6 +1453,16 @@ const server = createServer(async (request, response) => {
     }
     const devRestriction = supportRuntime?.checkRequest(request, requestUrl.pathname);
     if (devRestriction) {
+      const redirect = productionRuntime && supportPublicHttpsRedirect(request, requestUrl, {
+        publicOrigin: productionRuntime.publicOrigin, port: productionRuntime.port, restriction: devRestriction,
+      });
+      if (redirect) {
+        // checkRequest has already verified the current runtime. This response
+        // performs no API dispatch or native mutation and preserves its denials.
+        response.writeHead(redirect.status, redirect.headers);
+        response.end();
+        return;
+      }
       sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });
       return;
     }
@@ -1506,6 +1472,16 @@ const server = createServer(async (request, response) => {
     }
     if (requestUrl.pathname === "/api/health" && request.method === "GET") {
       sendJson(response, 200, { ok: true, ...(productionRuntime ? { runtime: productionRuntime.publicIdentity } : {}) });
+      return;
+    }
+    if (requestUrl.pathname === "/build-info.json" && ["GET", "HEAD"].includes(request.method)) {
+      const metadata = supportPublicBuildInfo(supportRuntime?.publicIdentity);
+      const body = JSON.stringify(metadata || { error: "Build metadata is not available." });
+      response.writeHead(metadata ? 200 : 404, {
+        "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", "Content-Length": Buffer.byteLength(body),
+      });
+      response.end(request.method === "HEAD" ? undefined : body);
       return;
     }
 
@@ -1568,7 +1544,9 @@ const server = createServer(async (request, response) => {
     serveStatic(request, response, requestUrl);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected server error.";
-    sendJson(response, error.status || 500, { error: message });
+    sendJson(response, error.status || 500, { error: message,
+      ...(/^SUPPORT_(REQUEST|SIGNIN|STATIC)_/.test(error?.code || "") ? { code: error.code } : {}),
+    });
   } finally {
     runtimeLifecycle?.endRequest();
   }

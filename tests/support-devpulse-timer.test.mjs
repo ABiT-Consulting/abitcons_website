@@ -689,3 +689,25 @@ test("W07 cutoff proves an earlier pending SaveIntent without changing its body,
   assert.equal(proof.intervalEndMs, boundary.boundaryMs - 60000);
   assert.equal(f.state.posted.length, 0);
 });
+
+
+test("authoritative active-clock rejection proves exact unstarted request without altering the original session", async t => {
+  const f = fixture(t), original = await f.timer.start(INPUT);
+  const before = clone(f.store.get(original.id, USER));
+  for (const mode of ["SINGLE", "INDEPENDENT"]) {
+    const input = { ...INPUT, mode, requestId: "rejected-request-" + mode.toLowerCase() };
+    await assert.rejects(f.timer.start(input), error => {
+      assert.equal(error.status, 409);
+      assert.deepEqual(error.timer, { schemaVersion: 1, outcome: "NOT_STARTED", reason: "ACTIVE_TIMER_CONFLICT", verified: true,
+        ...CTX, requestId: input.requestId, mode, taskId: INPUT.taskId, applicationId: INPUT.applicationId });
+      return true;
+    });
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_requests WHERE request_id=?").get(input.requestId).n, 0);
+  }
+  assert.deepEqual(clone(f.store.get(original.id, USER)), before);
+  assert.equal(f.store.actives(USER).length, 1); assert.equal(f.state.posted.length, 0);
+  const replay = await f.timer.start(INPUT); assert.equal(replay.id, original.id);
+  await assert.rejects(f.timer.start({ ...INPUT, description: "Different payload same ID" }), error => {
+    assert.equal(error.status, 409); assert.equal(error.timer, undefined); return true;
+  });
+});

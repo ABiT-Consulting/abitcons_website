@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { supportPublicManifestExpectation, validateStatePreservingUpgradePlan } from "../scripts/support-state-preserving-upgrade.mjs";
+import { supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -197,4 +197,146 @@ test("public manifest verification rejects unexpected fields, routes and icons e
   const malformed = Buffer.from("{invalid");
   assert.throws(() => supportPublicManifestExpectation(manifestPublication(malformed), malformed),
     error => error.code === "PWA_MANIFEST_INVALID");
+});
+
+
+const RELAY_PATH = "/opt/abit-support/configuration/support-relay-master-20261204.json";
+const RELAY_SCOPE = { erpSite: "https://erp.abit.ai", namespace: "abit:support",
+  projectId: "g-p-6aeae0fee2148191a1c070d0bb8933dd", relayUrl: "http://127.0.0.1:8810/chatgpt-relay",
+  tokenReference: "/srv/abit-dev-linux/relay-runtime/secrets/relay.token" };
+function assistantFixture() {
+  const upgrade = plan();
+  const old = { sourceRevision: PRIOR, artifactDigest: HASH, releaseId: upgrade.prior.releaseId,
+    reviewId: "old-review", reviewedBy: "reviewer", expiresAt: "2027-12-03T09:00:00.000Z",
+    runtimeId: "same-runtime", stateRoot: "/var/lib/abit-support", host: { user: "mcpdev", serviceName: "abit-support-backend.service" },
+    nativeScope: { erpSite: RELAY_SCOPE.erpSite, approvedProjects: [{ projectId: "PROJ-0189", company: "ABIT LLC" }],
+      allowedOperations: ["DRAFT_TIME_CREATE"], clientScopeSha256: HASH },
+    configurationReferences: { environmentFile: "/opt/abit-support/configuration/support.env",
+      clientScopeFile: "/opt/abit-support/configuration/old-client.json", timerConfigurationFile: "/opt/abit-support/configuration/old-timer.json" },
+    approval: { approvedBy: "existing-reviewer", authority: "UNCHANGED" },
+    deployment: { allowNewService: false, expectedCurrentUnitSha256: HASH,
+      rollback: { action: "RESTORE_PRIOR_UNIT_STOPPED", evidenceSha256: HASH },
+      bridge: { frontendArtifactDigest: HASH, acceptanceEvidenceSha256: HASH } } };
+  const newer = structuredClone(old);
+  Object.assign(newer, { sourceRevision: SOURCE, releaseId: upgrade.releaseId, reviewId: "candidate-review" });
+  Object.assign(newer.configurationReferences, { clientScopeFile: upgrade.clientScopePath,
+    timerConfigurationFile: upgrade.timerConfigurationPath, relayConfigurationFile: RELAY_PATH });
+  const configuration = { version: 1, environment: "PRODUCTION", reviewed: true, ...RELAY_SCOPE,
+    reviewId: "support-assistant-master-20261204", expiresAt: newer.expiresAt };
+  const preflight = { version: 1, purpose: "SUPPORT_ASSISTANT_EXISTING_RELAY_PREFLIGHT", ...RELAY_SCOPE,
+    priorSourceRevision: PRIOR, capturedAt: "2026-12-04T09:30:00.000Z", runtimeUser: "mcpdev", runtimeUid: 999,
+    readOnly: true, credentialsCopied: false, credentialContentsOutput: false, servicesChanged: false, promptsSent: 0, messagesSent: 0,
+    accountHttpStatus: 200, accountEndpointVerified: true, projectsHttpStatus: 200, projectCatalogComplete: true,
+    approvedMasterProjectMatched: true, accountScopeMatches: true };
+  upgrade.assistantReferenceAmendment = { version: 1, purpose: "SUPPORT_ASSISTANT_REFERENCE_ADDITION",
+    referenceKey: "relayConfigurationFile", previousReference: null, nextReference: RELAY_PATH,
+    configurationSha256: HASH, preflightPath: "/opt/abit-support/evidence/support-relay-preflight-12002-aaaaaaaa.json", preflightSha256: HASH };
+  upgrade.referenceHashes = {}; upgrade.prior.referenceHashes = {};
+  const review = { approved: true, sourceRevision: SOURCE, buildId: upgrade.buildId, artifactId: upgrade.artifactId };
+  const f = { upgrade, review, old, newer, configuration, preflight,
+    configurationUid: 999, configurationMode: 0o600, preflightUid: 0, preflightMode: 0o600 };
+  f.seal = () => {
+    f.configurationBytes = Buffer.from(JSON.stringify(configuration) + "\n");
+    f.preflightBytes = Buffer.from(JSON.stringify(preflight) + "\n");
+    const amendment = upgrade.assistantReferenceAmendment;
+    amendment.configurationSha256 = createHash("sha256").update(f.configurationBytes).digest("hex");
+    amendment.preflightSha256 = createHash("sha256").update(f.preflightBytes).digest("hex");
+    upgrade.referenceHashes[RELAY_PATH] = amendment.configurationSha256;
+    review.assistantReferenceAmendment = structuredClone(amendment);
+  };
+  f.seal(); return f;
+}
+const assistantDenied = (change, code, reseal = false) => {
+  const f = assistantFixture(); change(f); if (reseal) f.seal();
+  assert.throws(() => validateSupportAssistantReferenceAmendment(f, NOW), error => error.code === code);
+};
+
+test("Assistant amendment admits only a sealed additive exact Master Project reference without mutating inputs", () => {
+  for (const absent of [undefined, null]) {
+    const f = assistantFixture();
+    if (absent === null) f.old.configurationReferences.relayConfigurationFile = null;
+    const original = JSON.stringify({ upgrade: f.upgrade, old: f.old, newer: f.newer, review: f.review });
+    const result = validateSupportAssistantReferenceAmendment(f, NOW);
+    assert.equal(result.nextReference, RELAY_PATH); assert.equal(result.projectId, RELAY_SCOPE.projectId);
+    assert.equal(Object.isFrozen(result), true);
+    assert.equal(JSON.stringify({ upgrade: f.upgrade, old: f.old, newer: f.newer, review: f.review }), original);
+    assert.equal(validateStatePreservingUpgradePlan(f.upgrade, NOW).buildId, 12002);
+  }
+});
+
+test("Assistant amendment denies replacement, wrong paths, wrong reference keys and extra activation flags", () => {
+  assistantDenied(f => { f.old.configurationReferences.relayConfigurationFile = "/opt/abit-support/configuration/existing.json"; }, "ASSISTANT_ADDITION_ONLY");
+  assistantDenied(f => { f.newer.configurationReferences.relayConfigurationFile = "/tmp/relay.json"; }, "ASSISTANT_ADDITION_ONLY");
+  for (const change of [f => { f.upgrade.assistantReferenceAmendment.previousReference = "/old.json"; },
+    f => { f.upgrade.assistantReferenceAmendment.nextReference = "/opt/abit-support/configuration/../relay.json"; },
+    f => { f.upgrade.assistantReferenceAmendment.referenceKey = "messagingConfigurationFile"; }]) {
+    assistantDenied(change, "ASSISTANT_REFERENCE_SCOPE_INVALID");
+  }
+  assistantDenied(f => { f.upgrade.assistantReferenceAmendment.activateWhatsApp = true; }, "ASSISTANT_AMENDMENT_INVALID");
+  assistantDenied(f => { f.upgrade.assistantReferenceAmendment.preflightPath = "/tmp/proof.json"; }, "ASSISTANT_PREFLIGHT_PATH_INVALID");
+});
+
+test("Assistant plan and exact candidate review must bind the same optional reference amendment", () => {
+  for (const change of [f => { delete f.review.assistantReferenceAmendment; },
+    f => { f.review.assistantReferenceAmendment.configurationSha256 = HASH; },
+    f => { f.review.sourceRevision = PRIOR; }, f => { f.review.buildId--; },
+    f => { f.review.artifactId++; }, f => { f.review.approved = false; }]) {
+    assistantDenied(change, "ASSISTANT_REVIEW_NOT_BOUND");
+  }
+});
+
+test("Assistant admission requires exact configuration/preflight bytes and owner identities", () => {
+  assistantDenied(f => { f.configurationBytes = Buffer.concat([f.configurationBytes, Buffer.from(" ")]); }, "ASSISTANT_CONFIGURATION_HASH_MISMATCH");
+  assistantDenied(f => { f.preflightBytes = Buffer.concat([f.preflightBytes, Buffer.from(" ")]); }, "ASSISTANT_PREFLIGHT_HASH_MISMATCH");
+  for (const change of [f => { f.configurationUid = 0; }, f => { f.configurationMode = 0o640; },
+    f => { f.preflightUid = 999; }, f => { f.preflightMode = 0o644; }]) {
+    assistantDenied(change, "ASSISTANT_EVIDENCE_OWNER_INVALID");
+  }
+  assistantDenied(f => { f.upgrade.referenceHashes[RELAY_PATH] = HASH; }, "ASSISTANT_REFERENCE_HASH_NOT_BOUND");
+  assistantDenied(f => { f.upgrade.prior.referenceHashes[RELAY_PATH] = f.upgrade.assistantReferenceAmendment.configurationSha256; }, "ASSISTANT_REFERENCE_HASH_NOT_BOUND");
+});
+
+test("Assistant config cannot change ERP, project, namespace, relay, credential or enable another provider", () => {
+  for (const change of [f => { f.configuration.erpSite = "https://other.example"; },
+    f => { f.configuration.projectId = "g-p-other-master-project"; }, f => { f.configuration.namespace = "another:tenant"; },
+    f => { f.configuration.relayUrl = "http://127.0.0.1:18789/tools/invoke"; },
+    f => { f.configuration.tokenReference = "/tmp/another-token"; }, f => { f.configuration.messagingEnabled = true; },
+    f => { f.configuration.reviewed = false; }, f => { f.configuration.environment = "DEV"; }]) {
+    assistantDenied(change, "ASSISTANT_CONFIGURATION_SCOPE_INVALID", true);
+  }
+  assistantDenied(f => { f.old.nativeScope.erpSite = "https://other.example"; }, "ASSISTANT_ERP_SCOPE_INVALID");
+});
+
+test("Assistant preflight must be fresh, passive, same account and exact Master Project with no sends", () => {
+  for (const capturedAt of ["invalid", "2026-12-04T10:00:00.001Z", "2026-12-03T09:59:59.999Z"]) {
+    assistantDenied(f => { f.preflight.capturedAt = capturedAt; }, "ASSISTANT_PREFLIGHT_STALE", true);
+  }
+  for (const change of [f => { f.preflight.priorSourceRevision = SOURCE; },
+    f => { f.preflight.accountScopeMatches = false; }, f => { f.preflight.projectCatalogComplete = false; },
+    f => { f.preflight.approvedMasterProjectMatched = false; }, f => { f.preflight.promptsSent = 1; },
+    f => { f.preflight.messagesSent = 1; }, f => { f.preflight.credentialsCopied = true; },
+    f => { f.preflight.servicesChanged = true; }, f => { f.preflight.runtimeUser = "root"; },
+    f => { f.preflight.gatewayHealthOnly = true; }]) {
+    assistantDenied(change, "ASSISTANT_PREFLIGHT_SCOPE_INVALID", true);
+  }
+});
+
+test("Assistant allowance does not weaken full reference, native capability, service, owner or state equality", () => {
+  for (const change of [f => { f.newer.configurationReferences.messagingConfigurationFile = "/opt/abit-support/configuration/mail.json"; },
+    f => { f.newer.configurationReferences.speechConfigurationFile = "/opt/abit-support/configuration/speech.json"; },
+    f => { f.newer.configurationReferences.environmentFile = "/opt/abit-support/configuration/other.env"; },
+    f => { f.newer.nativeScope.allowedOperations.push("ASSIGN_ADD"); },
+    f => { f.newer.nativeScope.approvedProjects.push({ projectId: "OTHER", company: "OTHER" }); },
+    f => { f.newer.host.user = "root"; }, f => { f.newer.host.serviceName = "other.service"; },
+    f => { f.newer.stateRoot = "/tmp/new-state"; }, f => { f.newer.runtimeId = "new-runtime"; },
+    f => { f.newer.deployment.allowNewService = true; }]) {
+    assistantDenied(change, "UNREVIEWED_CONFIGURATION_CHANGE");
+  }
+});
+
+test("invalid optional Assistant plan is rejected before the release can read private references", () => {
+  const f = assistantFixture(); f.upgrade.assistantReferenceAmendment.nextReference = "/tmp/untrusted.json";
+  assert.throws(() => validateStatePreservingUpgradePlan(f.upgrade, NOW), error => error.code === "ASSISTANT_REFERENCE_SCOPE_INVALID");
+  delete f.upgrade.assistantReferenceAmendment.configurationSha256;
+  assert.throws(() => validateStatePreservingUpgradePlan(f.upgrade, NOW), error => error.code === "ASSISTANT_AMENDMENT_INVALID");
 });
