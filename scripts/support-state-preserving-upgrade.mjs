@@ -175,6 +175,129 @@ export function validateSupportAssistantReferenceAmendment({upgrade,review,old,n
 }
 
 
+
+const WHATSAPP_REFERENCE="messagingConfigurationFile";
+const WHATSAPP_SITE="https://erp.abit.ai";
+const WHATSAPP_ENDPOINT="http://127.0.0.1:18789/tools/invoke";
+const WHATSAPP_CREDENTIAL=CONFIG+"/support-openclaw-gateway.token";
+const WHATSAPP_TEMPLATE_VERSION="support-admin-ticket-created-v1";
+const WHATSAPP_TEMPLATE_TEXT=["ABiT Support — New client ticket","Ticket: {{payload.taskId}}",
+ "Client: {{payload.customer}}","Project: {{payload.projectId}}","Subject: {{payload.subject}}",
+ "Priority: {{payload.priority}}","Review: https://support.abit.ai/#support-portal/ADMIN"].join("\n");
+const exactKeys=(value,keys)=>value&&typeof value==="object"&&!Array.isArray(value)&&
+ Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+function whatsappAmendmentShape(amendment,upgrade){
+ const keys=["version","purpose","referenceKey","previousReference","nextReference","configurationSha256",
+  "templatesPath","templatesSha256","preflightPath","preflightSha256"];
+ fail(exactKeys(amendment,keys),"WHATSAPP_AMENDMENT_INVALID");
+ fail(!Object.hasOwn(upgrade,"assistantReferenceAmendment"),"WHATSAPP_AMENDMENT_COMPOSITION_UNREVIEWED");
+ const key=upgrade.buildId+"-"+upgrade.sourceRevision.slice(0,8);
+ fail(amendment.version===1&&amendment.purpose==="SUPPORT_WHATSAPP_REFERENCE_ADDITION"&&
+  amendment.referenceKey===WHATSAPP_REFERENCE&&amendment.previousReference===null&&
+  amendment.nextReference===CONFIG+"/support-whatsapp-"+key+".json","WHATSAPP_REFERENCE_SCOPE_INVALID");
+ fail(amendment.templatesPath===CONFIG+"/support-whatsapp-templates-"+key+".json"&&
+  amendment.preflightPath===EVIDENCE+"/support-whatsapp-preflight-"+key+".json","WHATSAPP_EVIDENCE_PATH_INVALID");
+ for(const key of ["configurationSha256","templatesSha256","preflightSha256"])
+  fail(digest(amendment[key]),"WHATSAPP_EVIDENCE_HASH_REQUIRED");
+ return amendment;
+}
+
+/** Public fields only. Whole-row hash binds private settings metadata without echoing it. */
+export function validateSupportWhatsAppPausedSettings(value){
+ fail(exactKeys(value,["erpSite","revision","whatsappEnabled","emailEnabled","workerEnabled","rowSha256"])&&
+  value.erpSite===WHATSAPP_SITE&&Number.isSafeInteger(value.revision)&&value.revision>0&&
+  value.whatsappEnabled===false&&value.emailEnabled===false&&value.workerEnabled===false&&digest(value.rowSha256),
+  "WHATSAPP_SETTINGS_NOT_PAUSED");
+ return Object.freeze({...value});
+}
+
+/** Pure review of one outbound WhatsApp reference addition. No secret/network/state access.
+ * The sealed preflight is actual owner evidence, never proof inferred from account labels.
+ * Ordinary Admin switches remain off; this does not send or grant native role permissions.
+ */
+export function validateSupportWhatsAppReferenceAmendment({upgrade,review,old,newer,
+ configurationBytes,templatesBytes,preflightBytes,configurationUid,configurationMode,
+ templatesUid,templatesMode,preflightUid,preflightMode},now=Date.now()){
+ const amendment=whatsappAmendmentShape(upgrade?.messagingReferenceAmendment,upgrade);
+ equal(review?.messagingReferenceAmendment,amendment,"WHATSAPP_REVIEW_NOT_BOUND");
+ fail(review?.approved===true&&review.sourceRevision===upgrade.sourceRevision&&review.buildId===upgrade.buildId&&
+  review.artifactId===upgrade.artifactId,"WHATSAPP_REVIEW_NOT_BOUND");
+ fail((old?.configurationReferences?.[WHATSAPP_REFERENCE]??null)===null&&
+  newer?.configurationReferences?.[WHATSAPP_REFERENCE]===amendment.nextReference,"WHATSAPP_ADDITION_ONLY");
+ fail(old.nativeScope?.erpSite===WHATSAPP_SITE&&newer.nativeScope?.erpSite===WHATSAPP_SITE,"WHATSAPP_ERP_SCOPE_INVALID");
+ fail(configurationUid===999&&templatesUid===999&&preflightUid===0&&
+  [configurationMode,templatesMode,preflightMode].every(mode=>[0o400,0o600].includes(mode)),"WHATSAPP_EVIDENCE_OWNER_INVALID");
+ for(const [bytes,hash,code]of [[configurationBytes,amendment.configurationSha256,"WHATSAPP_CONFIGURATION_HASH_MISMATCH"],
+  [templatesBytes,amendment.templatesSha256,"WHATSAPP_TEMPLATES_HASH_MISMATCH"],
+  [preflightBytes,amendment.preflightSha256,"WHATSAPP_PREFLIGHT_HASH_MISMATCH"]])
+  fail(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=65536&&sha(bytes)===hash,code);
+ let configuration,templates,preflight;
+ try{
+  const decode=bytes=>JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes));
+  configuration=decode(configurationBytes);templates=decode(templatesBytes);preflight=decode(preflightBytes);
+ }catch{fail(false,"WHATSAPP_EVIDENCE_JSON_INVALID");}
+ const envelopeKeys=["version","application","environment","erpSite","reviewed","reviewId","reviewedBy","expiresAt"];
+ fail(exactKeys(configuration,[...envelopeKeys,"templatesRef","recipientSource","secretRefs","whatsapp",
+  "dispatchEnabled","dispatchApproval","worker"]),"WHATSAPP_CONFIGURATION_SCOPE_INVALID");
+ const envelope={version:1,application:"support",environment:"PRODUCTION",erpSite:WHATSAPP_SITE,reviewed:true,
+  reviewId:configuration.reviewId,reviewedBy:configuration.reviewedBy,expiresAt:configuration.expiresAt};
+ fail(exactIdentifier(envelope.reviewId)&&exactIdentifier(envelope.reviewedBy)&&
+  Number.isFinite(now)&&Number.isFinite(Date.parse(envelope.expiresAt))&&Date.parse(envelope.expiresAt)>now&&
+  Date.parse(envelope.expiresAt)<=Date.parse(newer.expiresAt),"WHATSAPP_CONFIGURATION_EXPIRED");
+ const wa=configuration.whatsapp,worker=configuration.worker,policy=worker?.dispatchPolicy;
+ fail(wa&&typeof wa.accountId==="string"&&wa.accountId.length<=128&&/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(wa.accountId)&&
+  typeof wa.agentId==="string"&&/^[a-z0-9][a-z0-9_-]{0,63}$/.test(wa.agentId)&&
+  typeof wa.sessionKey==="string"&&wa.sessionKey.startsWith("agent:"+wa.agentId+":")&&
+  /^[a-z0-9][a-z0-9._:-]{0,299}$/.test(wa.sessionKey.slice(("agent:"+wa.agentId+":").length))&&
+  !/^(main|global)(:|$)/.test(wa.sessionKey.slice(("agent:"+wa.agentId+":").length)),"WHATSAPP_ROUTING_INVALID");
+ fail(exactIdentifier(worker?.workerId),"WHATSAPP_WORKER_INVALID");
+ const expectedConfiguration={...envelope,templatesRef:amendment.templatesPath,
+  recipientSource:{provider:"ERP_USER_DIRECTORY",reviewed:true,erpSite:WHATSAPP_SITE},
+  secretRefs:{"support-openclaw-gateway":{path:WHATSAPP_CREDENTIAL}},
+  whatsapp:{provider:"OPENCLAW_GATEWAY_HTTP",reviewed:true,accountVerified:true,accountId:wa.accountId,
+   supportRoutingReviewed:true,agentId:wa.agentId,sessionKey:wa.sessionKey,endpoint:WHATSAPP_ENDPOINT,
+   gatewayTokenRef:"support-openclaw-gateway",timeoutMs:10000},
+  dispatchEnabled:true,dispatchApproval:{reviewed:true,reviewId:envelope.reviewId,expiresAt:envelope.expiresAt,allAuthorizedRecipients:true},
+  worker:{enabled:true,reviewed:true,ownershipReviewed:true,workerId:worker.workerId,expiresAt:envelope.expiresAt,
+   intervalMs:5000,leaseMs:120000,batchSize:20,dispatchPolicy:{
+    version:1,application:"support",environment:"PRODUCTION",erpSite:WHATSAPP_SITE,reviewed:true,
+    reviewId:envelope.reviewId,notBeforeMs:policy?.notBeforeMs,allowedKinds:["TICKET_CREATED"],channels:["whatsapp"]}}};
+ equal(configuration,expectedConfiguration,"WHATSAPP_CONFIGURATION_SCOPE_INVALID");
+ equal(templates,{...envelope,templates:{TICKET_CREATED:{whatsapp:{
+  version:WHATSAPP_TEMPLATE_VERSION,textBody:WHATSAPP_TEMPLATE_TEXT}}}},"WHATSAPP_TEMPLATE_SCOPE_INVALID");
+ const captured=Date.parse(preflight?.capturedAt),prepared=Date.parse(upgrade.preparedAt),cutoff=policy.notBeforeMs;
+ fail(Number.isFinite(captured)&&captured<=now&&now-captured<=15*60*1000&&captured>=prepared,"WHATSAPP_PREFLIGHT_STALE");
+ fail(Number.isSafeInteger(cutoff)&&cutoff>0&&cutoff>=captured&&cutoff>=prepared&&cutoff<=now&&
+  cutoff<Date.parse(envelope.expiresAt),"WHATSAPP_ACTIVATION_CUTOFF_INVALID");
+ const settings=validateSupportWhatsAppPausedSettings(preflight?.settings);
+ const credential=preflight?.credentialReference,ownership=preflight?.workerOwnership;
+ fail([0o400,0o600].includes(credential?.mode),"WHATSAPP_CREDENTIAL_CUSTODY_INVALID");
+ fail(ownership&&(ownership.priorWorkerId===null||ownership.priorWorkerId===worker.workerId),"WHATSAPP_WORKER_OWNER_CHANGED");
+ equal(preflight,{version:1,purpose:"SUPPORT_WHATSAPP_EXISTING_GATEWAY_PREFLIGHT",
+  application:"support",environment:"PRODUCTION",erpSite:WHATSAPP_SITE,
+  sourceRevision:upgrade.sourceRevision,buildId:upgrade.buildId,artifactId:upgrade.artifactId,
+  priorSourceRevision:upgrade.prior.sourceRevision,capturedAt:preflight.capturedAt,
+  configurationSha256:amendment.configurationSha256,templatesSha256:amendment.templatesSha256,
+  runtimeUser:"mcpdev",runtimeUid:999,readOnly:true,credentialsCopied:false,credentialContentsOutput:false,
+  servicesChanged:false,messagesSent:0,nativeWrites:0,endpoint:WHATSAPP_ENDPOINT,accountId:wa.accountId,
+  account:{enabled:true,configured:true,linked:true,running:true,connected:true,lastError:null},
+  routing:{reviewed:true,agentId:wa.agentId,sessionKey:wa.sessionKey,application:"support",supportOnly:true},
+  credentialReference:{path:WHATSAPP_CREDENTIAL,uid:999,mode:credential.mode,privateRegularFile:true,
+   runtimeReadable:true,approvedForSupport:true},
+  workerOwnership:{reviewed:true,workerId:worker.workerId,priorWorkerId:ownership.priorWorkerId,activeConsumers:0},
+  settings},"WHATSAPP_PREFLIGHT_SCOPE_INVALID");
+ const expected=expectedUpgradeConfiguration(old,newer,upgrade);
+ expected.configurationReferences[WHATSAPP_REFERENCE]=amendment.nextReference;
+ equal(expected,newer,"UNREVIEWED_CONFIGURATION_CHANGE");
+ fail(upgrade.referenceHashes?.[amendment.nextReference]===amendment.configurationSha256&&
+  !Object.hasOwn(upgrade.prior.referenceHashes||{},amendment.nextReference),"WHATSAPP_REFERENCE_HASH_NOT_BOUND");
+ return Object.freeze({referenceKey:WHATSAPP_REFERENCE,previousReference:null,nextReference:amendment.nextReference,
+  configurationSha256:amendment.configurationSha256,templatesPath:amendment.templatesPath,
+  templatesSha256:amendment.templatesSha256,preflightPath:amendment.preflightPath,preflightSha256:amendment.preflightSha256,
+  credentialMode:credential.mode,settings,notBeforeMs:cutoff,configurationStaged:true,dispatchEnabled:false,
+  nativeAcceptanceVerified:false});
+}
+
 const STOPPED_PRECISION_PURPOSE="SUPPORT_STOPPED_NATIVE_SAVE_PRECISION";
 const exactIdentifier=value=>typeof value==="string"&&value.length>0&&value.length<=180&&
  value===value.trim()&&!/[\u0000-\u001f\u007f]/u.test(value);
@@ -318,6 +441,7 @@ export function validateStatePreservingUpgradePlan(value,now=Date.now()){
   value.appRoot==="/opt/abit-support/releases/apps-"+pub.buildId+"-"+pub.sourceRevision.slice(0,8),"PRESERVED_PACKAGE_BINDING_INVALID");
  fail(value.ledger?.path===TIME+"/timelog.sqlite"&&value.ledger.initializeOwnerLock===false&&digest(value.ledger.fenceReceiptSha256),"LEDGER_SCOPE_INVALID");
  if(Object.hasOwn(value,"assistantReferenceAmendment"))assistantAmendmentShape(value.assistantReferenceAmendment,value);
+ if(Object.hasOwn(value,"messagingReferenceAmendment"))whatsappAmendmentShape(value.messagingReferenceAmendment,value);
  if(Object.hasOwn(value,"stoppedSavedPrecisionException"))stoppedPrecisionShape(value.stoppedSavedPrecisionException,value);
  return Object.freeze({sourceRevision:source,buildId:value.buildId,priorSourceRevision:prior.sourceRevision,priorBuildId:prior.buildId});
 }
@@ -355,6 +479,32 @@ async function health(origin,expected,attempts=1){let last;for(let n=0;n<attempt
  }catch(e){last=e;result.lastHealthProbe={origin,status,attempt:n+1,verified:false,
   errorCode:/^[A-Z0-9_]+$/.test(e.code||"")?e.code:"HEALTH_FETCH_FAILED",causeCodes:publicProbeCauseCodes(e)};
  (result.healthProbes??=[]).push(result.lastHealthProbe);persist();if(n+1<attempts)await new Promise(r=>setTimeout(r,1500));}}throw last;}
+
+/** Recheck sealed nonsecret inputs and secret-file metadata only; never open token bytes. */
+function whatsappReferenceProof(old=null,newer=null,review=null){
+ if(!Object.hasOwn(plan,"messagingReferenceAmendment")){
+  if(review)fail(!Object.hasOwn(review,"messagingReferenceAmendment"),"WHATSAPP_REVIEW_WITHOUT_PLAN");
+  return null;
+ }
+ const amendment=whatsappAmendmentShape(plan.messagingReferenceAmendment,plan);
+ exact(plan.reviewPath,plan.reviewSha256,0,true);
+ exact(plan.prior.configPath,plan.prior.configSha256,999,true);exact(plan.configPath,plan.configSha256,999,true);
+ old??=json(plan.prior.configPath,999);newer??=json(plan.configPath,999);review??=json(plan.reviewPath,0);
+ const files=[[amendment.nextReference,amendment.configurationSha256,999],
+  [amendment.templatesPath,amendment.templatesSha256,999],[amendment.preflightPath,amendment.preflightSha256,0]];
+ const stats=files.map(([path,hash,uid])=>{exact(path,hash,uid,true);return file(path,uid,true,65536);});
+ const verified=validateSupportWhatsAppReferenceAmendment({upgrade:plan,review,old,newer,
+  configurationBytes:readFileSync(amendment.nextReference),templatesBytes:readFileSync(amendment.templatesPath),
+  preflightBytes:readFileSync(amendment.preflightPath),
+  configurationUid:stats[0].uid,configurationMode:stats[0].mode&0o777,
+  templatesUid:stats[1].uid,templatesMode:stats[1].mode&0o777,
+  preflightUid:stats[2].uid,preflightMode:stats[2].mode&0o777});
+ const credentialStat=file(WHATSAPP_CREDENTIAL,999,true,65536);
+ fail((credentialStat.mode&0o777)===verified.credentialMode&&credentialStat.size>=16,
+  "WHATSAPP_CREDENTIAL_CUSTODY_INVALID");
+ return verified;
+}
+
 function reviewedConfiguration(old,newer,review){
  fail(!Object.hasOwn(old,"timerIntegration")&&!Object.hasOwn(newer,"timerIntegration"),"UNEXPECTED_TIMER_MODE_OVERRIDE");
  const expected=expectedUpgradeConfiguration(old,newer,plan);
@@ -369,6 +519,8 @@ function reviewedConfiguration(old,newer,review){
    preflightUid:preflightStat.uid,preflightMode:preflightStat.mode&0o777});
   expected.configurationReferences[ASSISTANT_REFERENCE]=amendment.nextReference;
  }else fail(!Object.hasOwn(review,"assistantReferenceAmendment"),"ASSISTANT_REVIEW_WITHOUT_PLAN");
+ const whatsapp=whatsappReferenceProof(old,newer,review);
+ if(whatsapp){result.messagingReferenceAmendment=whatsapp;expected.configurationReferences[WHATSAPP_REFERENCE]=whatsapp.nextReference;}
  equal(expected,newer,"UNREVIEWED_CONFIGURATION_CHANGE");
  const kept=clone(newer.approval);for(const k of ["releaseId","sourceRevision","artifactDigest","approvedAt","authorizationBasis","acceptanceEvidenceSha256","rollbackEvidenceSha256"])kept[k]=old.approval[k];
  equal(kept,old.approval,"UNREVIEWED_APPROVAL_SCOPE_CHANGE");
@@ -493,6 +645,49 @@ def portal(plan):
   require(actual==want,'PORTAL_IDENTITY_CHANGED');result[name]=actual
  marker=json_file(STATE/'.support-production-state.json',999)
  require(marker.get('stateId')==plan['expectedState']['stateId'],'STATE_MARKER_CHANGED');return result
+
+def paused_messaging_row(row,expected):
+ fields={'erp_site','revision','whatsapp_enabled','email_enabled','worker_enabled','updated_ms','updated_by'}
+ keys={'erpSite','revision','whatsappEnabled','emailEnabled','workerEnabled','rowSha256'}
+ require(isinstance(row,dict)and set(row)==fields and isinstance(expected,dict)and set(expected)==keys,'WHATSAPP_SETTINGS_SCHEMA_INVALID')
+ require(expected['erpSite']==SITE and type(expected['revision'])is int and expected['revision']>0 and
+  all(expected[k]is False for k in['whatsappEnabled','emailEnabled','workerEnabled'])and
+  isinstance(expected['rowSha256'],str)and re.fullmatch(r'[a-f0-9]{64}',expected['rowSha256']),'WHATSAPP_SETTINGS_NOT_PAUSED')
+ require(row['erp_site']==SITE and type(row['revision'])is int and row['revision']>0 and
+  all(type(row[k])is int and row[k]==0 for k in['whatsapp_enabled','email_enabled','worker_enabled'])and
+  type(row['updated_ms'])is int and row['updated_ms']>=0 and isinstance(row['updated_by'],str)and len(row['updated_by'])>0,'WHATSAPP_SETTINGS_NOT_PAUSED')
+ actual={'erpSite':SITE,'revision':row['revision'],'whatsappEnabled':False,'emailEnabled':False,'workerEnabled':False,'rowSha256':sha(canonical(row))}
+ require(actual==expected,'WHATSAPP_SETTINGS_CHANGED')
+ return actual
+def messaging_pause(plan):
+ amendment=plan.get('messagingReferenceAmendment')
+ if amendment is None:return None
+ key=str(plan['buildId'])+'-'+plan['sourceRevision'][:8]
+ require(amendment.get('preflightPath')==str(ROOT/'evidence'/('support-whatsapp-preflight-'+key+'.json')),'WHATSAPP_EVIDENCE_PATH_INVALID')
+ exact(amendment['preflightPath'],amendment['preflightSha256'],0)
+ preflight=json_file(amendment['preflightPath'],0)
+ captured=int(datetime.datetime.fromisoformat(preflight['capturedAt'].replace('Z','+00:00')).timestamp()*1000)
+ require(captured<=now() and now()-captured<=900000,'WHATSAPP_PREFLIGHT_STALE')
+ path=STATE/'portal.sqlite';before=identity(path)
+ db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None)
+ db.row_factory=sqlite3.Row
+ try:
+  db.execute('PRAGMA query_only=ON');db.execute('PRAGMA trusted_schema=OFF');db.execute('BEGIN')
+  columns={row['name']for row in db.execute('PRAGMA table_info(support_messaging_settings)')}
+  require(columns=={'erp_site','revision','whatsapp_enabled','email_enabled','worker_enabled','updated_ms','updated_by'},'WHATSAPP_SETTINGS_SCHEMA_INVALID')
+  rows=list(db.execute('SELECT * FROM support_messaging_settings WHERE erp_site=? LIMIT 2',(SITE,)))
+  require(len(rows)==1,'WHATSAPP_SETTINGS_ROW_REQUIRED')
+  result=paused_messaging_row(dict(rows[0]),preflight.get('settings'))
+  ownership=preflight['workerOwnership'];prior=ownership.get('priorWorkerId')
+  exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='support_messaging_worker_ownership'").fetchone()
+  workers=list(db.execute('SELECT worker_id,lease_until FROM support_messaging_worker_ownership WHERE erp_site=? LIMIT 2',(SITE,)))if exists else []
+  require(len(workers)<=1 and (workers[0]['worker_id']if workers else None)==prior,'WHATSAPP_WORKER_OWNER_CHANGED')
+  require(not workers or type(workers[0]['lease_until'])is int and workers[0]['lease_until']<=now(),'WHATSAPP_WORKER_ALREADY_ACTIVE')
+ finally:
+  if db.in_transaction:db.rollback()
+  db.close()
+ require(identity(path)==before,'WHATSAPP_SETTINGS_STORE_CHANGED')
+ return result
 def old_fence(plan):
  scope=plan['ledger'];exact(scope['fenceReceiptFile'],scope['fenceReceiptSha256'],999)
  fence=json_file(scope['fenceReceiptFile'],999)
@@ -633,6 +828,8 @@ def main():
  result={'version':1,'purpose':'SUPPORT_SAME_LEDGER_UPGRADE_PROOF','phase':args.phase,'sourceRevision':source,'buildId':plan['buildId'],
   'releaseId':plan['releaseId'],'planSha256':sha(PLAN.read_bytes()),'readOnly':True,'nativeWrites':0,'erpRequests':0,'servicesChanged':0,'ownerConnectionOpened':False,
   'ledgerIdentity':identity(LEDGER),'ownerIdentity':identity(OWNER),'portalStateIdentities':portal(plan),'originalFence':old_fence(plan),'initializeOwnerLock':False}
+ paused=messaging_pause(plan)
+ if paused is not None:result['messagingPaused']=paused
  oldroot=str(ROOT/'releases'/('build-'+str(prior['buildId'])+'-'+PRIOR_SOURCE[:8]));require(prior['releaseRoot']==oldroot,'PRIOR_RELEASE_PATH_CHANGED')
  if args.phase=='before':
   current=writer(oldroot);data,_=read_ledger(plan)
@@ -641,6 +838,7 @@ def main():
  else:
   result['stoppedTransports']={name:inactive(name)for name in TRANSPORTS}
   drained=baseline(plan,'drainedBeforeProof');initial=baseline(plan,'beforeProof')
+  require(drained.get('messagingPaused')==paused and initial.get('messagingPaused')==paused,'WHATSAPP_SETTINGS_CHANGED')
   require(drained['writer']['birth']==initial['writer']['birth']and drained['ledgerIdentity']==result['ledgerIdentity']and drained['ownerIdentity']==result['ownerIdentity'],'DRAIN_BASELINE_IDENTITY_CHANGED')
   require(drained.get('zeroActiveWork')is True and stopped(drained['writer']['birth']),'PRIOR_BACKEND_BIRTH_STILL_ALIVE')
   if args.phase=='stopped':
@@ -665,6 +863,7 @@ def main():
   result.update(ledger=data,observedAtMs=data['observedAtMs'],zeroActiveWork=True,zeroWork=data['zeroWork'],deferredReconciliation=data['deferredReconciliation'],shutdownQuiescenceVerified=True,
    shutdownQuiescence={'auditId':new_rows[0]['auditId'],'sha256':new_rows[0]['sha256'],'observedAtMs':shutdown['observedAtMs'],'pausedSingleIds':[],'pausedSharedIds':[],'unchangedUnsettledIds':unchanged},priorBackendBirthStopped=True)
  require(identity(LEDGER)==result['ledgerIdentity']and identity(OWNER)==result['ownerIdentity']and portal(plan)==result['portalStateIdentities'],'FINAL_STATE_IDENTITY_CHANGED')
+ require(messaging_pause(plan)==paused,'WHATSAPP_SETTINGS_CHANGED')
  result.update(verified=True,completedAtMs=now(),completedAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat())
  print(json.dumps(result,separators=(',',':')))
 try:main()
@@ -676,6 +875,7 @@ except Exception as error:
 function proof(phase){
  exact(plan.upgradeHelperPath,plan.upgradeHelperSha256,0,true);
  const deferred=stoppedPrecisionProof();if(deferred)result.deferredReconciliation=deferred;
+ const whatsapp=whatsappReferenceProof();if(whatsapp)result.messagingReferenceAmendment=whatsapp;
  let raw;try{raw=execFileSync("/usr/bin/python3",["-c",LEDGER_PROOF,"--phase",phase],{encoding:"utf8",timeout:30000,stdio:["ignore","pipe","pipe"]});}
  catch(e){let safe;try{safe=JSON.parse(String(e.stdout||"").trim());}catch{}const code=/^[A-Z0-9_]+$/.test(safe?.code||"")?safe.code:"LEDGER_PROOF_FAILED";result.ledgerProofFailure={phase,errorCode:code};persist();throw Object.assign(new Error(code),{code});}
  const value=JSON.parse(raw.trim());fail(value.verified===true&&value.phase===phase,"LEDGER_PROOF_NOT_VERIFIED");return value;
@@ -731,7 +931,8 @@ async function main(){
   config.sourceRevision===plan.sourceRevision&&config.releaseId===plan.releaseId&&config.artifactDigest===plan.artifactDigest,"CONFIG_RELEASE_BINDING_CHANGED");
  for(const [configuration,hashes]of [[old,plan.prior.referenceHashes],[config,plan.referenceHashes]]){
   const paths=Object.entries(configuration.configurationReferences).filter(([key,path])=>!["pwaArtifactRoot","platformDownloadsRoot"].includes(key)&&
-   !(configuration===old&&plan.assistantReferenceAmendment&&key===ASSISTANT_REFERENCE&&path===null)).map(([,path])=>path).sort();
+   !(configuration===old&&path===null&&(plan.assistantReferenceAmendment&&key===ASSISTANT_REFERENCE||
+    plan.messagingReferenceAmendment&&key===WHATSAPP_REFERENCE))).map(([,path])=>path).sort();
   equal(Object.keys(hashes).sort(),[...new Set(paths)],"PRIVATE_REFERENCE_HASH_SET_CHANGED");
   fail(paths.every(path=>typeof path==="string"&&path.startsWith(CONFIG+"/")&&!path.slice(CONFIG.length+1).includes("/")),"PRIVATE_REFERENCE_PATH_INVALID");
  }
@@ -771,12 +972,16 @@ async function main(){
  const {planSupportBackendInstall,applySupportBackendInstall}=await import(pathToFileURL(plan.releaseRoot+"/scripts/install-support-backend.mjs"));
  const installPlan=planSupportBackendInstall({releaseRoot:plan.releaseRoot,configurationPath:plan.configPath});
  fail(installPlan.serviceSha256===plan.proposedBackendUnitSha256&&installPlan.approvalReady===true&&installPlan.timerMode==="PRODUCTION_HANDOFF"&&installPlan.ownsTimerWriter===true&&installPlan.rollback.action==="RESTORE_PRIOR_UNIT_STOPPED","INSTALL_PLAN_CHANGED");
- stoppedPrecisionProof();
+ stoppedPrecisionProof();whatsappReferenceProof();
  result.stage="UPGRADING_SAME_LEDGER_SOURCE";persist();const installed=await applySupportBackendInstall(installPlan,{approvedReleaseId:plan.releaseId});
  result.installationReceiptPath=installed.receiptPath;result.newUnitSha256=installed.newUnitSha256;result.previousUnitBackupPath=installed.backupPath;result.backendIdentityVerified=true;persist();
  result.stateAfter=stateIdentity();equal(result.stateAfter,stateBefore,"PORTAL_STATE_IDENTITY_CHANGED");result.persistentStateIdentityVerified=true;
  result.localHealth=await health("http://127.0.0.1:18190",plan,3);result.stage="VERIFYING_PRESERVED_TIMER_OWNERSHIP";persist();
- result.afterProof=proof("after");result.sameLedgerVerified=true;result.ownerIdentityPreserved=true;persist();
+ result.afterProof=proof("after");result.sameLedgerVerified=true;result.ownerIdentityPreserved=true;
+ if(plan.messagingReferenceAmendment)result.messagingStaging={configurationInstalled:true,whatsappEnabled:false,
+  emailEnabled:false,workerEnabled:false,settingsRevision:result.afterProof.messagingPaused.revision,
+  observedAtMs:result.afterProof.completedAtMs,nativeAcceptanceVerified:false};
+ persist();
  result.stage="RESTORING_EXISTING_PUBLIC_TRANSPORTS";persist();ctl("start",TRANSPORT,RETIREMENT);
  for(const [u,h]of [[TRANSPORT,plan.prior.transportUnitSha256],[RETIREMENT,plan.prior.retirementUnitSha256]]){exact("/etc/systemd/system/"+u,h,0);fail(prop(u,"ActiveState")==="active"&&prop(u,"UnitFileState")==="enabled","PUBLIC_TRANSPORT_UNVERIFIED");}
  result.transportVerified=true;result.stage="VERIFYING_PUBLIC_HEALTH";persist();
@@ -789,7 +994,7 @@ async function main(){
  const keys=["version","evidenceKind","stage","releaseId","sourceRevision","buildId","artifactId","artifactDigest","configSha256","backendIdentityVerified",
  "persistentStateIdentityVerified","transportVerified","publicOriginVerified","productionVerified","verifiedAt","timerMode","ownsTimerWriter",
  "sameLedgerVerified","ownerIdentityPreserved","zeroActiveWorkGatePassed","zeroWorkGatePassed","deferredReconciliation","noUserTimerPaused","retirementVerified","packageAssetsVerified",
- "stateReimported","applicationsReseeded","capabilitiesExpanded","allowedOperationAdditions","nativePortalWorkflowAccepted","authenticatedClientUiAccepted","fullAcceptanceComplete"];
+ "stateReimported","applicationsReseeded","capabilitiesExpanded","allowedOperationAdditions","nativePortalWorkflowAccepted","authenticatedClientUiAccepted","fullAcceptanceComplete","messagingStaging"];
  const pub={...Object.fromEntries(keys.map(k=>[k,result[k]])),privateEvidenceSha256:sha(readFileSync(privatePath)),publicOrigin:"https://support.abit.ai"};
  save(PUBLIC,pub,0o644);console.log(JSON.stringify(pub));
 }

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { verifySupportTimesheet } from "../server/support-time-writer.js";
-import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
+import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportWhatsAppReferenceAmendment, validateSupportWhatsAppPausedSettings, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -706,7 +706,7 @@ function pythonLedgerGates(cases) {
   const source = readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs", import.meta.url), "utf8");
   const mark = "const LEDGER_PROOF=String.raw" + String.fromCharCode(96);
   const python = source.slice(source.indexOf(mark) + mark.length, source.indexOf("\ntry:main()", source.indexOf(mark)));
-  const harness = "\npayload=json.loads(sys.stdin.read())\noutputs=[]\nfor c in payload:\n try:\n  if c['kind']=='rows':value=settled_state_gate(c['table'],c['column'],set(c['allowed']),c['rows'],c.get('exception'))\n  elif c['kind']=='shutdown':value=shutdown_work_gate(c['receipt'],c.get('exception'))\n  elif c['kind']=='preservation':same_work(c['before'],c['after']);value=True\n  else:raise RuntimeError('TEST_CASE_INVALID')\n  outputs.append({'ok':True,'value':value})\n except Exception as e:outputs.append({'ok':False,'code':str(e)})\nprint(json.dumps(outputs))\n";
+  const harness = "\npayload=json.loads(sys.stdin.read())\noutputs=[]\nfor c in payload:\n try:\n  if c['kind']=='rows':value=settled_state_gate(c['table'],c['column'],set(c['allowed']),c['rows'],c.get('exception'))\n  elif c['kind']=='shutdown':value=shutdown_work_gate(c['receipt'],c.get('exception'))\n  elif c['kind']=='preservation':same_work(c['before'],c['after']);value=True\n  elif c['kind']=='messaging':value=paused_messaging_row(c['row'],c['expected'])\n  else:raise RuntimeError('TEST_CASE_INVALID')\n  outputs.append({'ok':True,'value':value})\n except Exception as e:outputs.append({'ok':False,'code':str(e)})\nprint(json.dumps(outputs))\n";
   return JSON.parse(execFileSync("python3", ["-c", python + harness], {
     input: JSON.stringify(cases), encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] }));
 }
@@ -818,4 +818,264 @@ test("Azure196 actual exception receipt requires zero active work and exact boun
     assert.throws(() => receiptWorkGate(modified, f.upgrade));
   }
   assert.throws(() => receiptWorkGate(receipt, f.upgrade, false, true));
+});
+
+
+const WA_KEY = "12002-aaaaaaaa";
+const WA_PATH = "/opt/abit-support/configuration/support-whatsapp-" + WA_KEY + ".json";
+const WA_TEMPLATES = "/opt/abit-support/configuration/support-whatsapp-templates-" + WA_KEY + ".json";
+const WA_PREFLIGHT = "/opt/abit-support/evidence/support-whatsapp-preflight-" + WA_KEY + ".json";
+const WA_SECRET_REF = "/opt/abit-support/configuration/support-openclaw-gateway.token";
+const WA_ENDPOINT = "http://127.0.0.1:18789/tools/invoke";
+function whatsappFixture() {
+  // Synthetic review documents only; never written to production/reference paths.
+  const base = assistantFixture(), { upgrade, old, newer } = base;
+  delete upgrade.assistantReferenceAmendment;
+  delete newer.configurationReferences.relayConfigurationFile;
+  newer.configurationReferences.messagingConfigurationFile = WA_PATH;
+  upgrade.referenceHashes = {}; upgrade.prior.referenceHashes = {};
+  const envelope = { version: 1, application: "support", environment: "PRODUCTION", erpSite: RELAY_SCOPE.erpSite,
+    reviewed: true, reviewId: "synthetic-whatsapp-review", reviewedBy: "synthetic-reviewer", expiresAt: newer.expiresAt };
+  const configuration = { ...envelope, templatesRef: WA_TEMPLATES,
+    recipientSource: { provider: "ERP_USER_DIRECTORY", reviewed: true, erpSite: RELAY_SCOPE.erpSite },
+    secretRefs: { "support-openclaw-gateway": { path: WA_SECRET_REF } },
+    whatsapp: { provider: "OPENCLAW_GATEWAY_HTTP", reviewed: true, accountVerified: true,
+      accountId: "synthetic-account", supportRoutingReviewed: true, agentId: "synthetic-support",
+      sessionKey: "agent:synthetic-support:ticket-notifications", endpoint: WA_ENDPOINT,
+      gatewayTokenRef: "support-openclaw-gateway", timeoutMs: 10000 },
+    dispatchEnabled: true, dispatchApproval: { reviewed: true, reviewId: envelope.reviewId,
+      expiresAt: envelope.expiresAt, allAuthorizedRecipients: true },
+    worker: { enabled: true, reviewed: true, ownershipReviewed: true, workerId: "synthetic-support-worker",
+      expiresAt: envelope.expiresAt, intervalMs: 5000, leaseMs: 120000, batchSize: 20,
+      dispatchPolicy: { version: 1, application: "support", environment: "PRODUCTION", erpSite: RELAY_SCOPE.erpSite,
+        reviewed: true, reviewId: envelope.reviewId, notBeforeMs: NOW - 60000,
+        allowedKinds: ["TICKET_CREATED"], channels: ["whatsapp"] } } };
+  const templates = { ...envelope, templates: { TICKET_CREATED: { whatsapp: {
+    version: "support-admin-ticket-created-v1",
+    textBody: ["ABiT Support — New client ticket", "Ticket: {{payload.taskId}}", "Client: {{payload.customer}}",
+      "Project: {{payload.projectId}}", "Subject: {{payload.subject}}", "Priority: {{payload.priority}}",
+      "Review: https://support.abit.ai/#support-portal/ADMIN"].join("\n"),
+  } } } };
+  const settingsRow = { erp_site: RELAY_SCOPE.erpSite, revision: 1, whatsapp_enabled: 0, email_enabled: 0,
+    worker_enabled: 0, updated_ms: NOW - 3600000, updated_by: "SYSTEM_DEFAULTS" };
+  const settings = { erpSite: RELAY_SCOPE.erpSite, revision: 1, whatsappEnabled: false, emailEnabled: false,
+    workerEnabled: false, rowSha256: supportStoppedSaveRowSha256(settingsRow) };
+  const preflight = { version: 1, purpose: "SUPPORT_WHATSAPP_EXISTING_GATEWAY_PREFLIGHT",
+    application: "support", environment: "PRODUCTION", erpSite: RELAY_SCOPE.erpSite,
+    sourceRevision: SOURCE, buildId: upgrade.buildId, artifactId: upgrade.artifactId, priorSourceRevision: PRIOR,
+    capturedAt: new Date(NOW - 120000).toISOString(), configurationSha256: HASH, templatesSha256: HASH,
+    runtimeUser: "mcpdev", runtimeUid: 999, readOnly: true, credentialsCopied: false, credentialContentsOutput: false,
+    servicesChanged: false, messagesSent: 0, nativeWrites: 0, endpoint: WA_ENDPOINT, accountId: "synthetic-account",
+    account: { enabled: true, configured: true, linked: true, running: true, connected: true, lastError: null },
+    routing: { reviewed: true, agentId: "synthetic-support", sessionKey: configuration.whatsapp.sessionKey,
+      application: "support", supportOnly: true },
+    credentialReference: { path: WA_SECRET_REF, uid: 999, mode: 0o600,
+      privateRegularFile: true, runtimeReadable: true, approvedForSupport: true },
+    workerOwnership: { reviewed: true, workerId: configuration.worker.workerId, priorWorkerId: null, activeConsumers: 0 },
+    settings };
+  upgrade.messagingReferenceAmendment = { version: 1, purpose: "SUPPORT_WHATSAPP_REFERENCE_ADDITION",
+    referenceKey: "messagingConfigurationFile", previousReference: null, nextReference: WA_PATH,
+    configurationSha256: HASH, templatesPath: WA_TEMPLATES, templatesSha256: HASH,
+    preflightPath: WA_PREFLIGHT, preflightSha256: HASH };
+  const review = { approved: true, sourceRevision: SOURCE, buildId: upgrade.buildId, artifactId: upgrade.artifactId };
+  const f = { upgrade, old, newer, review, configuration, templates, preflight, settingsRow,
+    configurationUid: 999, configurationMode: 0o600, templatesUid: 999, templatesMode: 0o400,
+    preflightUid: 0, preflightMode: 0o600 };
+  f.seal = () => {
+    f.configurationBytes = Buffer.from(JSON.stringify(configuration) + "\n");
+    f.templatesBytes = Buffer.from(JSON.stringify(templates) + "\n");
+    const a = upgrade.messagingReferenceAmendment;
+    a.configurationSha256 = digestBytes(f.configurationBytes); a.templatesSha256 = digestBytes(f.templatesBytes);
+    preflight.configurationSha256 = a.configurationSha256; preflight.templatesSha256 = a.templatesSha256;
+    f.preflightBytes = Buffer.from(JSON.stringify(preflight) + "\n"); a.preflightSha256 = digestBytes(f.preflightBytes);
+    upgrade.referenceHashes[WA_PATH] = a.configurationSha256;
+    review.messagingReferenceAmendment = structuredClone(a);
+  };
+  f.seal(); return f;
+}
+const whatsappDenied = (change, code, reseal = false) => {
+  const f = whatsappFixture(); change(f); if (reseal) f.seal();
+  assert.throws(() => validateSupportWhatsAppReferenceAmendment(f, NOW), error => error.code === code);
+};
+
+test("WhatsApp reference stages only the exact outbound configuration with all mutable switches off", () => {
+  for (const absent of [undefined, null]) {
+    const f = whatsappFixture();
+    if (absent === null) f.old.configurationReferences.messagingConfigurationFile = null;
+    const original = JSON.stringify({ upgrade: f.upgrade, review: f.review, old: f.old, newer: f.newer });
+    const result = validateSupportWhatsAppReferenceAmendment(f, NOW);
+    assert.equal(result.configurationStaged, true); assert.equal(result.dispatchEnabled, false);
+    assert.equal(result.nativeAcceptanceVerified, false); assert.equal(result.settings.workerEnabled, false);
+    assert.equal(result.nextReference, WA_PATH); assert.equal(Object.isFrozen(result), true);
+    assert.equal(Object.isFrozen(result.settings), true);
+    assert.equal(JSON.stringify({ upgrade: f.upgrade, review: f.review, old: f.old, newer: f.newer }), original);
+    assert.equal(validateStatePreservingUpgradePlan(f.upgrade, NOW).buildId, 12002);
+  }
+});
+
+test("WhatsApp addition cannot replace a reference, change paths or accept extra amendment keys", () => {
+  whatsappDenied(f => { f.old.configurationReferences.messagingConfigurationFile = WA_PATH; }, "WHATSAPP_ADDITION_ONLY");
+  whatsappDenied(f => { f.newer.configurationReferences.messagingConfigurationFile = "/tmp/new.json"; }, "WHATSAPP_ADDITION_ONLY");
+  for (const [field, value] of [["previousReference", "/old.json"], ["referenceKey", "relayConfigurationFile"],
+    ["nextReference", "/opt/abit-support/configuration/../other.json"]])
+    whatsappDenied(f => { f.upgrade.messagingReferenceAmendment[field] = value; }, "WHATSAPP_REFERENCE_SCOPE_INVALID");
+  for (const field of ["templatesPath", "preflightPath"])
+    whatsappDenied(f => { f.upgrade.messagingReferenceAmendment[field] = "/tmp/unsealed.json"; }, "WHATSAPP_EVIDENCE_PATH_INVALID");
+  whatsappDenied(f => { f.upgrade.messagingReferenceAmendment.enable = true; }, "WHATSAPP_AMENDMENT_INVALID");
+  whatsappDenied(f => { delete f.upgrade.messagingReferenceAmendment; }, "WHATSAPP_AMENDMENT_INVALID");
+});
+
+test("WhatsApp review binds exact approval, source, build, artifact and amendment", () => {
+  for (const edit of [f => { delete f.review.messagingReferenceAmendment; },
+    f => { f.review.approved = false; }, f => { f.review.sourceRevision = PRIOR; },
+    f => { f.review.buildId--; }, f => { f.review.artifactId++; },
+    f => { f.review.messagingReferenceAmendment.configurationSha256 = HASH; }])
+    whatsappDenied(edit, "WHATSAPP_REVIEW_NOT_BOUND");
+  whatsappDenied(f => { f.upgrade.referenceHashes[WA_PATH] = HASH; }, "WHATSAPP_REFERENCE_HASH_NOT_BOUND");
+  whatsappDenied(f => { f.upgrade.prior.referenceHashes[WA_PATH] = f.upgrade.messagingReferenceAmendment.configurationSha256; },
+    "WHATSAPP_REFERENCE_HASH_NOT_BOUND");
+});
+
+test("WhatsApp sealed input bytes and all three evidence custodians must match", () => {
+  for (const [field, code] of [["configurationBytes", "WHATSAPP_CONFIGURATION_HASH_MISMATCH"],
+    ["templatesBytes", "WHATSAPP_TEMPLATES_HASH_MISMATCH"], ["preflightBytes", "WHATSAPP_PREFLIGHT_HASH_MISMATCH"]])
+    whatsappDenied(f => { f[field] = Buffer.concat([f[field], Buffer.from(" ")]); }, code);
+  for (const field of ["configurationUid", "templatesUid", "preflightUid"])
+    whatsappDenied(f => { f[field] = 1234; }, "WHATSAPP_EVIDENCE_OWNER_INVALID");
+  for (const field of ["configurationMode", "templatesMode", "preflightMode"])
+    for (const mode of [0o644, 0o660, 0o700, 0o000])
+      whatsappDenied(f => { f[field] = mode; }, "WHATSAPP_EVIDENCE_OWNER_INVALID");
+  const f = whatsappFixture();
+  f.preflightBytes = Buffer.from("{bad-json"); f.upgrade.messagingReferenceAmendment.preflightSha256 = digestBytes(f.preflightBytes);
+  f.review.messagingReferenceAmendment = structuredClone(f.upgrade.messagingReferenceAmendment);
+  assert.throws(() => validateSupportWhatsAppReferenceAmendment(f, NOW), error => error.code === "WHATSAPP_EVIDENCE_JSON_INVALID");
+});
+
+test("WhatsApp configuration rejects other sites, static recipients, extra credentials and other message lanes", () => {
+  for (const edit of [
+    f => { f.configuration.erpSite = "https://other.example"; },
+    f => { f.configuration.environment = "DEV"; }, f => { f.configuration.application = "other"; },
+    f => { f.configuration.recipientMappingsRef = "/tmp/contacts.json"; },
+    f => { f.configuration.recipientSource.provider = "STATIC"; },
+    f => { f.configuration.secretRefs.extra = { path: "/tmp/other-secret" }; },
+    f => { f.configuration.secretRefs["support-openclaw-gateway"].path = "/home/other/.openclaw/token"; },
+    f => { f.configuration.secretRefs["support-openclaw-gateway"].key = "token"; },
+    f => { f.configuration.whatsapp.token = "must-never-be-an-inline-secret"; },
+    f => { f.configuration.email = {}; }, f => { f.configuration.whatsapp.webhook = {}; },
+    f => { f.configuration.whatsapp.relayInbox = {}; },
+    f => { f.configuration.worker.dispatchPolicy.allowedKinds.push("ACK"); },
+    f => { f.configuration.worker.dispatchPolicy.channels.push("email"); },
+    f => { f.configuration.dispatchApproval.approvedRecipientUserIds = ["synthetic@example.test"]; },
+    f => { f.configuration.whatsapp.endpoint = "https://other.example/tools/invoke"; },
+    f => { f.configuration.worker.batchSize = 1000; },
+    f => { f.configuration.whatsapp.timeoutMs = 60000; },
+  ]) whatsappDenied(edit, "WHATSAPP_CONFIGURATION_SCOPE_INVALID", true);
+  whatsappDenied(f => { f.old.nativeScope.erpSite = "https://other.example"; }, "WHATSAPP_ERP_SCOPE_INVALID");
+});
+
+test("WhatsApp requires exact dedicated account and agent-bound non-default session syntax", () => {
+  for (const edit of [f => { f.configuration.whatsapp.accountId = ""; },
+    f => { f.configuration.whatsapp.accountId = ["first", "second"]; },
+    f => { f.configuration.whatsapp.agentId = "support/other"; },
+    f => { f.configuration.whatsapp.sessionKey = "agent:other:notifications"; },
+    f => { f.configuration.whatsapp.sessionKey = "agent:synthetic-support:main"; },
+    f => { f.configuration.whatsapp.sessionKey = "agent:synthetic-support:global:notifications"; }])
+    whatsappDenied(edit, "WHATSAPP_ROUTING_INVALID", true);
+});
+
+test("WhatsApp template allows only the bounded reviewed new-ticket Admin alert", () => {
+  for (const edit of [f => { f.templates.templates.ACK = {}; },
+    f => { f.templates.templates.TICKET_CREATED.email = {}; },
+    f => { f.templates.templates.TICKET_CREATED.whatsapp.version = "different"; },
+    f => { f.templates.templates.TICKET_CREATED.whatsapp.textBody += "\n{{payload.description}}"; },
+    f => { f.templates.erpSite = "https://other.example"; }, f => { f.templates.reviewed = false; }])
+    whatsappDenied(edit, "WHATSAPP_TEMPLATE_SCOPE_INVALID", true);
+});
+
+test("WhatsApp freshness and fixed activation cutoff reject history replay, moving/future values and expiry", () => {
+  for (const capturedAt of [new Date(NOW + 1).toISOString(), new Date(NOW - 900001).toISOString(), "invalid"])
+    whatsappDenied(f => { f.preflight.capturedAt = capturedAt; }, "WHATSAPP_PREFLIGHT_STALE", true);
+  for (const cutoff of [0, 1.1, String(NOW), NOW + 1, NOW - 120001, Number.MAX_SAFE_INTEGER])
+    whatsappDenied(f => { f.configuration.worker.dispatchPolicy.notBeforeMs = cutoff; }, "WHATSAPP_ACTIVATION_CUTOFF_INVALID", true);
+  whatsappDenied(f => { f.configuration.expiresAt = new Date(NOW).toISOString(); }, "WHATSAPP_CONFIGURATION_EXPIRED", true);
+  whatsappDenied(f => { f.configuration.expiresAt = "2099-01-01T00:00:00Z"; }, "WHATSAPP_CONFIGURATION_EXPIRED", true);
+});
+
+test("WhatsApp preflight needs actual account connectivity, scoped routing and private runtime reference proof", () => {
+  for (const edit of [f => { f.preflight.account.connected = false; }, f => { f.preflight.account.linked = false; },
+    f => { f.preflight.account.running = false; }, f => { f.preflight.account.lastError = "DISCONNECTED"; },
+    f => { f.preflight.accountId = "different"; }, f => { f.preflight.routing.supportOnly = false; },
+    f => { f.preflight.routing.agentId = "other"; }, f => { f.preflight.runtimeUid = 1000; },
+    f => { f.preflight.messagesSent = 1; }, f => { f.preflight.credentialsCopied = true; },
+    f => { f.preflight.credentialContentsOutput = true; }, f => { f.preflight.credentialReference.runtimeReadable = false; },
+    f => { f.preflight.credentialReference.path = "/tmp/unreviewed"; },
+    f => { f.preflight.configurationSha256 = HASH; }, f => { f.preflight.templatesSha256 = HASH; }]) {
+    const f = whatsappFixture(); edit(f);
+    f.preflightBytes = Buffer.from(JSON.stringify(f.preflight) + "\n");
+    f.upgrade.messagingReferenceAmendment.preflightSha256 = digestBytes(f.preflightBytes);
+    f.review.messagingReferenceAmendment = structuredClone(f.upgrade.messagingReferenceAmendment);
+    assert.throws(() => validateSupportWhatsAppReferenceAmendment(f, NOW), error => error.code === "WHATSAPP_PREFLIGHT_SCOPE_INVALID");
+  }
+  whatsappDenied(f => { f.preflight.credentialReference.mode = 0o644; }, "WHATSAPP_CREDENTIAL_CUSTODY_INVALID", true);
+});
+
+test("WhatsApp proof cannot activate Admin switches or substitute worker ownership", () => {
+  for (const field of ["whatsappEnabled", "emailEnabled", "workerEnabled"])
+    whatsappDenied(f => { f.preflight.settings[field] = true; }, "WHATSAPP_SETTINGS_NOT_PAUSED", true);
+  for (const edit of [f => { f.preflight.settings.revision = 0; }, f => { f.preflight.settings.rowSha256 = ""; },
+    f => { f.preflight.settings.extra = true; }]) whatsappDenied(edit, "WHATSAPP_SETTINGS_NOT_PAUSED", true);
+  whatsappDenied(f => { f.preflight.workerOwnership.priorWorkerId = "other"; }, "WHATSAPP_WORKER_OWNER_CHANGED", true);
+  whatsappDenied(f => { f.preflight.workerOwnership.activeConsumers = 1; }, "WHATSAPP_PREFLIGHT_SCOPE_INVALID", true);
+  const f = whatsappFixture(); f.preflight.workerOwnership.priorWorkerId = f.configuration.worker.workerId; f.seal();
+  assert.equal(validateSupportWhatsAppReferenceAmendment(f, NOW).configurationStaged, true);
+});
+
+test("WhatsApp preserves an installed Assistant reference and refuses combined activation amendments", () => {
+  const f = whatsappFixture();
+  f.old.configurationReferences.relayConfigurationFile = RELAY_PATH;
+  f.newer.configurationReferences.relayConfigurationFile = RELAY_PATH;
+  assert.equal(validateSupportWhatsAppReferenceAmendment(f, NOW).configurationStaged, true);
+  f.newer.configurationReferences.relayConfigurationFile = "/tmp/other-relay.json";
+  assert.throws(() => validateSupportWhatsAppReferenceAmendment(f, NOW), error => error.code === "UNREVIEWED_CONFIGURATION_CHANGE");
+  const combined = whatsappFixture(); combined.upgrade.assistantReferenceAmendment = assistantFixture().upgrade.assistantReferenceAmendment;
+  assert.throws(() => validateSupportWhatsAppReferenceAmendment(combined, NOW), error => error.code === "WHATSAPP_AMENDMENT_COMPOSITION_UNREVIEWED");
+  assert.throws(() => validateStatePreservingUpgradePlan(combined.upgrade, NOW), error => error.code === "WHATSAPP_AMENDMENT_COMPOSITION_UNREVIEWED");
+});
+
+test("WhatsApp addition preserves native authority, state, services, timer owner and stopped-only rollback", () => {
+  for (const edit of [f => { f.newer.nativeScope.allowedOperations.push("CLIENT_TASK_CREATE"); },
+    f => { f.newer.nativeScope.approvedProjects.push({ projectId: "OTHER", company: "OTHER" }); },
+    f => { f.newer.runtimeId = "other"; }, f => { f.newer.stateRoot = "/tmp/state"; },
+    f => { f.newer.host.user = "root"; }, f => { f.newer.host.serviceName = "other.service"; },
+    f => { f.newer.deployment.allowNewService = true; },
+    f => { f.newer.deployment.rollback.action = "RESTORE_AND_START"; },
+    f => { f.newer.deployment.rollback.automaticDatabaseRestore = true; },
+    f => { f.newer.timerIntegration = { ownsTimerWriter: false }; },
+    f => { f.newer.configurationReferences.speechConfigurationFile = "/tmp/speech.json"; }])
+    whatsappDenied(edit, "UNREVIEWED_CONFIGURATION_CHANGE");
+  const f = whatsappFixture(); f.upgrade.sourceRevision = PRIOR;
+  assert.throws(() => validateStatePreservingUpgradePlan(f.upgrade, NOW), error => error.code === "UPGRADE_IDENTITIES_INVALID");
+  const unchangedBuild = whatsappFixture(); unchangedBuild.upgrade.buildId = unchangedBuild.upgrade.prior.buildId;
+  assert.throws(() => validateStatePreservingUpgradePlan(unchangedBuild.upgrade, NOW), error => error.code === "UPGRADE_IDENTITIES_INVALID");
+});
+
+test("actual read-only settings gate denies switch/revision/metadata races without changing its input", () => {
+  const f = whatsappFixture(), row = f.settingsRow, expected = f.preflight.settings;
+  const original = JSON.stringify({ row, expected });
+  const cases = [{ kind: "messaging", row, expected }];
+  for (const edit of [v => { v.whatsapp_enabled = 1; }, v => { v.email_enabled = 1; },
+    v => { v.worker_enabled = 1; }, v => { v.revision++; }, v => { v.updated_ms++; },
+    v => { v.updated_by = "different"; }, v => { v.erp_site = "https://other.example"; },
+    v => { v.worker_enabled = false; }, v => { v.extra = "unreviewed"; }]) {
+    const changed = structuredClone(row); edit(changed); cases.push({ kind: "messaging", row: changed, expected });
+  }
+  const results = pythonLedgerGates(cases);
+  assert.equal(results[0].ok, true); assert.deepEqual(results[0].value, expected);
+  assert.deepEqual(results.slice(1).map(value => value.code), [
+    "WHATSAPP_SETTINGS_NOT_PAUSED", "WHATSAPP_SETTINGS_NOT_PAUSED", "WHATSAPP_SETTINGS_NOT_PAUSED",
+    "WHATSAPP_SETTINGS_CHANGED", "WHATSAPP_SETTINGS_CHANGED", "WHATSAPP_SETTINGS_CHANGED",
+    "WHATSAPP_SETTINGS_NOT_PAUSED", "WHATSAPP_SETTINGS_NOT_PAUSED", "WHATSAPP_SETTINGS_SCHEMA_INVALID",
+  ]);
+  assert.equal(JSON.stringify({ row, expected }), original);
+  assert.equal(validateSupportWhatsAppPausedSettings(expected).workerEnabled, false);
 });
