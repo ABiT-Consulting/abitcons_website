@@ -137,37 +137,62 @@ export function supportTabFor(access, requested) {
 const identityError = (message, status = 403, code = "") =>
   Object.assign(new Error(message), { status, code });
 
-export async function loadVerifiedSupportWorkspace(request) {
+const workspaceIdentity = value => JSON.stringify([value?.erpSite || "", value?.erpUser || "",
+  value?.accountKind || "", [...new Set(value?.roles || [])].sort(), [...new Set(value?.capabilities || [])].sort()]);
+
+// An Assignee overview is already the native personal-catalog response. Reuse
+// only its exact scoped, versioned proof; an older response still takes the
+// normal personal endpoint path.
+const reusablePersonalOverview = (overview, access) => access.kind === "Assignee" &&
+  typeof overview.erpSite === "string" && Boolean(overview.erpSite) &&
+  typeof overview.erpUser === "string" && Boolean(overview.erpUser) &&
+  overview.catalog?.schemaVersion === "support-personal-catalog-v1" &&
+  overview.catalog.erpSite === overview.erpSite && overview.catalog.erpUser === overview.erpUser &&
+  supportMyTaskCatalog(overview) === overview.catalog;
+
+export async function loadSupportWorkspaceOverview(request) {
   const overview = await request("/api/support/overview");
   const access = supportWorkspaceAccess(overview);
   if (access.kind === "Denied") throw identityError("Your current Support permissions could not be verified.");
-  if (!access.isStaff) return { overview, access, myTasks: null, myTasksError: "" };
+  const reuse = access.isStaff && reusablePersonalOverview(overview, access);
+  return { overview, access, myTasks: reuse ? overview : null, myTasksError: "",
+    myTasksLoading: access.isStaff && !reuse };
+}
+
+export async function loadSupportPersonalCatalog(request, workspace) {
+  const { overview, access } = workspace;
+  if (!workspace.myTasksLoading) return workspace;
   try {
     const myTasks = await request("/api/support/my-tasks");
     const personalAccess = supportWorkspaceAccess(myTasks);
     if (personalAccess.kind === "Denied") throw identityError("Your current Support permissions could not be verified.");
     if (personalAccess.kind !== access.kind || !overview.erpUser ||
-        myTasks.erpUser !== overview.erpUser) {
+        workspaceIdentity(myTasks) !== workspaceIdentity(overview)) {
       throw identityError("Your Support permissions changed. Refreshing your workspace.", 409, "SUPPORT_ROLE_CHANGED");
     }
-    if (myTasks.catalog && myTasks.catalog.erpUser !== overview.erpUser) {
+    if (myTasks.catalog && (myTasks.catalog.erpUser !== overview.erpUser ||
+        myTasks.catalog.erpSite !== undefined && myTasks.catalog.erpSite !== overview.erpSite)) {
       throw identityError("Your assigned-task catalog identity changed. Refreshing your workspace.", 409, "SUPPORT_ROLE_CHANGED");
     }
-    return { overview, access, myTasks, myTasksError: "" };
+    return { overview, access, myTasks, myTasksError: "", myTasksLoading: false };
   } catch (error) {
-    if ([401, 403, 409].includes(error?.status)) throw error;
-    // Clear old personal results on a failed refresh; an unavailable assignment
-    // source must not be presented as an empty, successfully synced task list.
-    return { overview, access, myTasks: null,
+    if (error?.name === "AbortError" || [401, 403, 409].includes(error?.status)) throw error;
+    return { overview, access, myTasks: null, myTasksLoading: false,
       myTasksError: error?.message || "Assigned tasks could not be loaded. Please retry." };
   }
+}
+
+// Existing callers retain the fully verified combined result. The browser can
+// render the verified overview first and call the personal loader separately.
+export async function loadVerifiedSupportWorkspace(request) {
+  return loadSupportPersonalCatalog(request, await loadSupportWorkspaceOverview(request));
 }
 
 export function supportMyTaskCatalog(overview) {
   if (overview?.catalog) {
     const catalog = overview.catalog;
     if (Array.isArray(catalog.tasks) && ["complete", "partial", "incomplete", "error"].includes(catalog.status) &&
-        ["fresh", "cached", "stale"].includes(catalog.freshness) && typeof catalog.readOnly === "boolean" &&
+        ["fresh", "cached", "stale", "unavailable"].includes(catalog.freshness) && typeof catalog.readOnly === "boolean" &&
         (catalog.status !== "partial" || catalog.complete === false)) return catalog;
     return { tasks: [], status: "error", freshness: "stale", readOnly: true, revision: null,
       errors: ["The assigned-task catalog response could not be verified. Refresh your workspace."] };
@@ -221,10 +246,13 @@ const filterOptions = (rows, getValue, getLabel, selected, emptyLabel) => {
       '<option value="' + escapeHtml(value) + '"' + (selected === value ? " selected" : "") + ">" + escapeHtml(label) + "</option>").join("");
 };
 
-export function renderSupportMyTasks(overview, user, error = "", filters = {}) {
+export function renderSupportMyTasks(overview, user, error = "", filters = {}, loading = false) {
   const refresh = '<button type="button" class="sp-plain-btn" data-staff-refresh>' + icon("refresh") + ' Refresh</button>';
   const heading = { id: "my-tasks", title: "My Tasks", description: "Tasks assigned to " +
     (user?.name || user?.login || "your ERP user") + ".", iconName: "tasks", actions: refresh };
+  if (loading) return renderSupportStaffPage({ ...heading,
+    body: '<section class="sp-panel" data-support-personal-loading role="status" aria-busy="true">' +
+      '<h2>Loading your assigned tasks</h2><p>Your workspace is ready. Current assignments and recorded time are still loading.</p></section>' });
   if (error) return renderSupportStaffPage({ ...heading,
     body: renderSupportStaffError(error, "Your assigned tasks couldn't be loaded.") });
   const catalog = supportMyTaskCatalog(overview), tasks = catalog.tasks;

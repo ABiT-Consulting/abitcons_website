@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
 import { readSupportAssignmentContract } from "./support-assignment-config.js";
 import { configuredDevPulseFactory } from "./support-devpulse-config.js";
-import { createSupportV2Routes } from "./support-v2-routes.js";
+import { createSupportV2Routes, supportWorkspaceErrorFields } from "./support-v2-routes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -1275,6 +1275,7 @@ const handleSignin = async (request, response) => {
     } catch (error) {
       sendJson(response, error.status || 502, {
         error: error instanceof Error ? error.message : "Invalid ERP username or password.",
+        ...supportWorkspaceErrorFields(error),
       });
     }
     return;
@@ -1364,6 +1365,7 @@ const handleSupportOverview = async (request, response) => {
     } catch (error) {
       sendJson(response, error.status || 500, {
         error: error instanceof Error ? error.message : "ERP support overview could not be loaded.",
+        ...supportWorkspaceErrorFields(error),
       });
     }
     return;

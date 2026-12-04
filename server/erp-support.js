@@ -341,6 +341,14 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     try {
       return (await erpRequest("GET", resource)).data;
     } catch (error) {
+      // This request used the server's bridge credential, not the caller's
+      // Support bearer or password. Its rejection cannot expire that session.
+      // Keep this classification at the exact trusted User-read boundary.
+      if (error?.status === 401) {
+        throw Object.assign(new Error("ERPNext account verification is temporarily unavailable. Please retry or contact your ERP administrator."), {
+          status: 503, code: "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE",
+        });
+      }
       if (erpUser !== "Administrator" && error?.status === 403) {
         const denied = new Error("ERPNext denied permission to verify this account's support access. Ask your ERP administrator to check the support bridge API user's User read permission.");
         denied.status = 403;

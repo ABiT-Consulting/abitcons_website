@@ -1,0 +1,222 @@
+// Azure-only regression of the actual bundled portal. Every account/API is synthetic.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
+import { validateCandidateCi } from "./package-support-candidate.mjs";
+
+const ci = validateCandidateCi(process.env);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const dist = join(root, "dist");
+const output = resolve(process.argv[2] || "");
+assert.ok(process.argv[2] && lstatSync(output).isDirectory());
+assert.equal(realpathSync(output), output);
+assert.ok(output.startsWith(resolve(process.env.BUILD_ARTIFACTSTAGINGDIRECTORY) + sep));
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const record = { schemaVersion: "support-login-browser-v1", sourceCommit: process.env.BUILD_SOURCEVERSION,
+  buildId: process.env.BUILD_BUILDID, synthetic: true, actualBundledApplication: true,
+  nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], screenshots: [], passed: false };
+const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
+const site = "https://login-fixture.example.test";
+const sessions = new Map();
+const calls = [];
+const state = { signInGate: null, overviewGate: null, personalGate: null, overviewStatus: 200 };
+let tokenSequence = 0, navigationSequence = 0;
+const identity = role => {
+  const staff = role !== "Client", admin = role === "Admin";
+  return { erpSite: site, erpUser: role.toLowerCase() + "@login-fixture.example.test",
+    login: "fixture-" + role.toLowerCase(), name: "Fixture " + role, accountKind: staff ? "Staff" : "Client",
+    roles: admin ? ["Admin", "Assignee"] : [role],
+    capabilities: staff ? ["staff:tasks:read", "staff:task:create", "staff:time:record",
+      ...(admin ? ["admin:manage"] : [])] : ["client:portal", "client:task:create"],
+    company: { name: "Synthetic Company", code: admin ? "ADMIN" : role.toUpperCase() },
+    companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
+    clientCode: admin ? "ADMIN" : role.toUpperCase(), externalTimeTracking: null };
+};
+const catalog = user => ({ schemaVersion: "support-personal-catalog-v1",
+  erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
+  freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(), revision: "synthetic-login-revision",
+  counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 }, errors: [], notices: [],
+  missingTaskIds: [], missingProjectIds: [], tasks: [{ id: "FIXTURE-LOGIN-TASK", erpTaskId: "FIXTURE-LOGIN-TASK",
+    title: "Synthetic login regression task", company: "Synthetic Company", projectId: "FIXTURE-PROJECT",
+    projectName: "Synthetic project", application: { id: "fixture-app", name: "Fixture application" },
+    source: "INTERNAL", origin: "INTERNAL", status: "Open", stage: "Open", priority: "Medium",
+    available: true, canStart: true, ownTimeSeconds: 0, ownTimeStatus: "verified" }] });
+const overview = user => ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
+  summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
+  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? { catalog: catalog(user), tasks: catalog(user).tasks } : {}) });
+const send = (res, status, body) => {
+  if (!res.destroyed) { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(body)); }
+};
+const server = createServer(async (req, res) => {
+  try {
+    const path = new URL(req.url, "http://127.0.0.1").pathname;
+    if (path.startsWith("/api/")) {
+      const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
+      calls.push({ path, method: req.method, token });
+      if (path === "/api/health") return send(res, 200, { ok: true });
+      if (path === "/api/signin" && req.method === "POST") {
+        let raw = ""; for await (const bytes of req) { raw += bytes; assert.ok(raw.length < 4096); }
+        const body = JSON.parse(raw);
+        if (state.signInGate) await state.signInGate.promise;
+        if (body.password !== "synthetic-password")
+          return send(res, 401, { error: "Synthetic credentials rejected." });
+        const role = body.login === "fixture-assignee" ? "Assignee" : body.login === "fixture-client" ? "Client" : "Admin";
+        const user = identity(role), sessionToken = "synthetic-token-" + (++tokenSequence);
+        sessions.set(sessionToken, user); return send(res, 200, { user: { ...user, sessionToken } });
+      }
+      const user = sessions.get(token);
+      if (!user) return send(res, 401, { error: "Synthetic session expired." });
+      if (path === "/api/support/overview") {
+        if (state.overviewGate) await state.overviewGate.promise;
+        if (state.overviewStatus !== 200)
+          return send(res, state.overviewStatus, { error: "The identity service is temporarily unavailable.",
+            code: "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE" });
+        return send(res, 200, overview(user));
+      }
+      if (path === "/api/support/my-tasks") {
+        if (state.personalGate) await state.personalGate.promise;
+        return send(res, 200, { ...overview(user), catalog: catalog(user), tasks: catalog(user).tasks });
+      }
+      if (path === "/api/support/time")
+        return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true, externalTimeTracking: null,
+          serverNow: new Date().toISOString(), active: [], history: [], catalog: catalog(user),
+          activities: [{ name: "Development" }], multi: { available: false, active: [], history: [] } });
+      return send(res, 404, { error: "No such synthetic API." });
+    }
+    const file = path === "/" || path === "/index.html" ? join(dist, "index.html") : resolve(dist, "." + path);
+    if (!file.startsWith(dist + sep) || !existsSync(file) || !lstatSync(file).isFile()) {
+      res.writeHead(404); return res.end();
+    }
+    let bytes = readFileSync(file);
+    if (file === join(dist, "index.html")) bytes = Buffer.from(bytes.toString().replace("<head>",
+      '<head><meta name="abit-support-dev-runtime" content="verified-loopback">' +
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'self\' data:; script-src \'self\' \'unsafe-inline\'; style-src \'self\' \'unsafe-inline\'; connect-src \'self\'; img-src \'self\' data:; font-src \'self\' data:; frame-src \'none\'">'));
+    const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+      ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" }[extname(file)] || "application/octet-stream";
+    res.writeHead(200, { "content-type": type, "cache-control": "no-store" }); res.end(bytes);
+  } catch (error) { send(res, 500, { error: "Synthetic fixture failed: " + error.message }); }
+});
+await new Promise(done => server.listen(0, "127.0.0.1", done));
+const baseUrl = "http://127.0.0.1:" + server.address().port;
+const directory = mkdtempSync(join(tmpdir(), "support-login-browser-"));
+const count = path => calls.filter(item => item.path === path).length;
+try {
+  await withSupportSyntheticChrome({ baseUrl, directory }, async ({ call }) => {
+    const evaluate = async expression => {
+      const response = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      assert.equal(response.error, undefined); assert.equal(response.result?.exceptionDetails, undefined, "Browser script failed: " + expression.slice(0, 120));
+      return response.result?.result?.value;
+    };
+    const inspect = () => evaluate('(()=>{const visible=e=>!!e&&!e.hidden&&getComputedStyle(e).display!=="none"&&getComputedStyle(e).visibility!=="hidden"&&e.getBoundingClientRect().height>0;return{ready:document.readyState,href:location.href,state:document.querySelector("[data-support-portal]")?.dataset.supportAuthState,guest:visible(document.querySelector("[data-support-signed-out]")),form:visible(document.querySelector("[data-support-login-form]")),pending:visible(document.querySelector("[data-support-auth-pending]")),retry:visible(document.querySelector("[data-support-auth-retry]")),workspace:visible(document.querySelector("[data-support-signed-in]")),active:[...document.querySelectorAll("[data-support-view]")].filter(visible).map(e=>e.dataset.supportView),personalLoading:!!document.querySelector("[data-support-personal-loading]"),username:document.querySelector("[data-support-login-form] [name=login]")?.value,feedback:document.querySelector("[data-auth-feedback]")?.textContent,stored:!!localStorage.getItem("abit-auth-user"),guestFlashes:window.__loginGuestFlashes||0}})()');
+    const wait = async (predicate, label) => {
+      const deadline = Date.now() + 15000; let result;
+      while (Date.now() < deadline) { result = await inspect(); if (predicate(result)) return result; await delay(50); }
+      throw new Error(label + ": " + JSON.stringify(result));
+    };
+    const check = (label, detail = {}) => record.checks.push({ label, passed: true, ...detail });
+    const watchGuest = () => evaluate('(()=>{window.__loginGuestFlashes=0;const check=()=>{const e=document.querySelector("[data-support-signed-out]");if(localStorage.getItem("abit-auth-user")&&e&&!e.hidden&&e.getBoundingClientRect().height>0)window.__loginGuestFlashes++};new MutationObserver(check).observe(document.querySelector("[data-support-portal]"),{subtree:true,attributes:true,childList:true});return true})()');
+    const submit = (login, password = "synthetic-password") => evaluate('(()=>{const f=document.querySelector("[data-support-login-form]");f.elements.login.value=' + JSON.stringify(login) + ';f.elements.password.value=' + JSON.stringify(password) + ';f.requestSubmit();return true})()');
+    const capture = async name => {
+      const response = await call("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      assert.equal(response.error, undefined); const bytes = Buffer.from(response.result.data, "base64");
+      const fileName = "support-login-" + name + ".png"; writeFileSync(join(output, fileName), bytes);
+      record.screenshots.push({ fileName, sha256: digest(bytes), bytes: bytes.length, synthetic: true });
+    };
+    const freshLogin = async () => {
+      state.overviewGate = null; state.personalGate = null; state.signInGate = null; state.overviewStatus = 200;
+      await evaluate('localStorage.removeItem("abit-auth-user");true');
+      const target = baseUrl + "/?fixture-case=" + (++navigationSequence) + "#support-portal";
+      await call("Page.navigate", { url: target });
+      await wait(value => value.href === target && value.ready === "complete" && value.state === "signed-out" && value.form, "Fresh login");
+      await watchGuest();
+    };
+    await call("Page.enable", {});
+    await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await wait(value => value.ready === "complete" && value.state === "signed-out" && value.form, "Initial login");
+    await watchGuest(); await capture("desktop-signed-out"); check("Initial login form remains visible and usable");
+
+    state.signInGate = barrier(); state.overviewGate = barrier(); state.personalGate = barrier();
+    const beforeSignIn = count("/api/signin"); await submit("fixture-admin");
+    await wait(value => value.state === "signing-in", "Signing in");
+    await evaluate('document.querySelector("[data-support-login-form]").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));true');
+    for (let n = 0; n < 100 && count("/api/signin") === beforeSignIn; n++) await delay(25);
+    assert.equal(count("/api/signin"), beforeSignIn + 1, "Duplicate login must not dispatch another password POST");
+    state.signInGate.release(); state.signInGate = null;
+    await wait(value => value.state === "checking" && value.pending && !value.form, "Verified credentials, pending workspace");
+    assert.equal(count("/api/signin"), beforeSignIn + 1);
+    assert.equal((await inspect()).guestFlashes, 0); await capture("desktop-checking");
+    check("One credential POST; no login-form flash after credentials succeed");
+
+    state.overviewGate.release(); state.overviewGate = null;
+    await wait(value => value.workspace && value.active.includes("dashboard"), "Admin dashboard before personal catalog");
+    for (let n = 0; n < 100 && count("/api/support/my-tasks") === 0; n++) await delay(25);
+    const beforePersonal = count("/api/support/my-tasks");
+    assert.ok(beforePersonal > 0, "Personal catalog should be loading independently");
+    assert.equal((await inspect()).personalLoading, true);
+    check("Verified Admin dashboard opens while personal tasks are deliberately delayed");
+    await evaluate('document.querySelector("[data-support-devpulse-nav]").open=true;document.querySelector(\'[data-support-tab="time"]\').click();true');
+    await wait(value => value.active.includes("time"), "Time tab");
+    for (let n = 0; n < 100; n++) {
+      if (await evaluate('!!document.querySelector("[data-time-start] [name=description]:not(:disabled)")')) break;
+      await delay(50);
+    }
+    await evaluate('document.querySelector("[data-time-start] [name=description]").value="Preserve unsaved timer description";true');
+    state.personalGate.release(); state.personalGate = null;
+    await wait(value => !value.personalLoading, "Personal catalog completed");
+    assert.ok((await inspect()).active.includes("time"));
+    assert.equal(await evaluate('document.querySelector("[data-time-start] [name=description]").value'), "Preserve unsaved timer description");
+    assert.equal((await inspect()).guestFlashes, 0);
+    check("Late personal catalog keeps current Time tab and unsaved timer form");
+
+    const signInsBeforeReload = count("/api/signin"); state.overviewGate = barrier();
+    await call("Page.reload", { ignoreCache: true });
+    await wait(value => value.state === "checking" && value.pending && !value.form, "Stored-session refresh");
+    await watchGuest();
+    check("Refresh restores session through stable checking screen without asking for credentials");
+    state.overviewStatus = 503; state.overviewGate.release(); state.overviewGate = null;
+    await wait(value => value.state === "retry" && value.retry && !value.form, "Transient service failure");
+    assert.equal((await inspect()).stored, true); assert.equal(count("/api/signin"), signInsBeforeReload);
+    await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await capture("mobile-retry");
+    check("Temporary identity service failure retains session and offers retry");
+    state.overviewStatus = 200;
+    await evaluate('document.querySelector("[data-support-auth-retry]").click();true');
+    await wait(value => value.workspace && value.state === "authenticated", "Recovered session");
+    assert.equal(count("/api/signin"), signInsBeforeReload); assert.equal((await inspect()).guestFlashes, 0);
+    await capture("mobile-recovered"); check("Retry recovers without another credential POST");
+
+    await freshLogin(); const beforeInvalid = count("/api/signin"); await submit("fixture-admin", "wrong-synthetic-password");
+    await wait(value => value.state === "signed-out" && value.form && value.feedback?.includes("rejected"), "Invalid password feedback");
+    assert.equal((await inspect()).username, "fixture-admin"); assert.equal(count("/api/signin"), beforeInvalid + 1);
+    check("Invalid password preserves username and gives stable feedback without replay");
+
+    await freshLogin(); const personalBeforeAssignee = count("/api/support/my-tasks"); await submit("fixture-assignee");
+    await wait(value => value.workspace && value.active.includes("my-tasks") && !value.personalLoading, "Assignee dashboard");
+    assert.equal(count("/api/support/my-tasks"), personalBeforeAssignee);
+    check("Assignee reuses exact scoped overview catalog without duplicate personal request");
+    await capture("mobile-assignee");
+
+    await freshLogin(); const personalBeforeClient = count("/api/support/my-tasks"); await submit("fixture-client");
+    await wait(value => value.workspace && value.active.includes("dashboard"), "Client dashboard");
+    assert.equal(count("/api/support/my-tasks"), personalBeforeClient);
+    assert.equal(await evaluate('document.querySelector("[data-support-devpulse-nav]").hidden'), true);
+    check("Existing Client dashboard remains isolated from Staff personal endpoints and navigation");
+
+    record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
+    record.passed = true;
+  });
+} catch (error) {
+  record.error = error.stack || error.message; throw error;
+} finally {
+  for (const gate of [state.signInGate, state.overviewGate, state.personalGate]) gate?.release();
+  server.closeAllConnections(); await new Promise(done => server.close(done));
+  rmSync(directory, { recursive: true, force: true });
+  writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, synthetic: true }));
+}

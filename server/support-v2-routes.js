@@ -8,6 +8,17 @@ import { createSupportAssignmentRoutes } from "./support-assignment-routes.js";
 import { createSupportClientIntakeRoutes } from "./support-client-intake-routes.js";
 import { createSupportInternalRoutes } from "./support-internal-routes.js";
 import { createSupportApplicationRoutes } from "./support-application-routes.js";
+// Only these server-classified workspace outcomes are part of the browser
+// recovery contract. Never expose arbitrary upstream codes or error metadata.
+const workspaceErrorStatuses = new Map([
+  ["SUPPORT_ROLE_CHANGED", 409],
+  ["SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE", 503],
+]);
+export function supportWorkspaceErrorFields(error) {
+  return workspaceErrorStatuses.has(error?.code) && workspaceErrorStatuses.get(error.code) === error.status
+    ? { code: error.code } : {};
+}
+
 // All route responses pass through the same authenticated service policy.
 // No file-system path, ERP credential or upstream File URL is sent to the client.
 export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
@@ -80,7 +91,8 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
     } catch (error) {
       const status = error instanceof URIError ? 400 : error.status || 500;
       sendJson(response, status, { error: status >= 500 ? "Support service is temporarily unavailable."
-        : error instanceof URIError ? "Invalid request path." : error.message });
+        : error instanceof URIError ? "Invalid request path." : error.message,
+        ...supportWorkspaceErrorFields(error) });
     }
     return true;
   };

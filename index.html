@@ -47,6 +47,15 @@
       href="https://fonts.googleapis.com/css2?family=Archivo:wght@300;400;500;600&family=Sora:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // A stored token selects only the loading shell; access still requires server verification.
+      try {
+        const saved = JSON.parse(localStorage.getItem("abit-auth-user") || "null");
+        if (typeof saved?.sessionToken === "string" && saved.sessionToken) {
+          document.documentElement.dataset.supportAuthBootstrap = "checking";
+        }
+      } catch {}
+    </script>
     <link rel="stylesheet" href="/src/style.css" />
     <link rel="stylesheet" href="/src/support-dashboard-ui.css" />
     <script type="application/ld+json">
@@ -1022,7 +1031,17 @@
             </p>
           </div>
 
-          <div class="support-shell support-shell--guest" data-support-signed-out data-reveal>
+          <div class="support-auth-pending" data-support-auth-pending role="status" aria-live="polite" hidden>
+            <p class="eyebrow">Secure sign-in</p>
+            <h3 data-support-auth-title>Checking your saved session</h3>
+            <p data-support-auth-message>Please wait while your access is verified.</p>
+            <div class="support-auth-actions">
+              <button type="button" class="btn primary" data-support-auth-retry hidden>Retry loading workspace</button>
+              <button type="button" class="support-link-button" data-support-auth-signout>Use another account</button>
+            </div>
+          </div>
+
+          <div class="support-shell support-shell--guest" data-support-signed-out>
             <aside class="support-panel support-summary-panel">
               <div>
                 <p class="eyebrow">Secure access</p>
@@ -1067,7 +1086,7 @@
             </div>
           </div>
 
-          <div class="support-shell support-app-shell" data-support-signed-in data-reveal hidden>
+          <div class="support-shell support-app-shell" data-support-signed-in hidden>
             <aside class="support-panel support-app-sidebar">
               <div class="support-app-identity">
                 <p class="eyebrow">Customer workspace</p>

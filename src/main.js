@@ -9,10 +9,11 @@ import { createSupportCommandController, createSupportSpeechCapture, renderSuppo
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignments, renderSupportTime } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon } from "./support-dashboard-ui.js";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
+import { createSupportSessionGate } from "./support-session-gate.js";
 const isDedicatedSupportHost = isSupportPortalHost(window.location.hostname, document);
 if (isDedicatedSupportHost) {
   document.documentElement.classList.add("support-host");
@@ -79,10 +80,10 @@ const shouldTryPhpApiFallback = (path, response, rawBody) => {
   return !rawBody.trim().startsWith("{");
 };
 
-const apiJsonRequest = async (path, { method = "GET", payload = null, auth = false, withResponseMeta = false, allowPhpFallback = true } = {}) => {
+const apiJsonRequest = async (path, { method = "GET", payload = null, auth = false, withResponseMeta = false, allowPhpFallback = true, sessionToken, signal } = {}) => {
   const headers = { "Content-Type": "application/json" };
   if (auth) {
-    const token = getStoredAuthToken();
+    const token = sessionToken ?? getStoredAuthToken();
     if (!token) {
       throw new Error("Please sign in to continue.");
     }
@@ -92,6 +93,7 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
   const requestOptions = {
     method,
     headers,
+    ...(signal ? { signal } : {}),
     ...(payload ? { body: JSON.stringify(payload) } : {}),
   };
 
@@ -120,6 +122,8 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
             : "Request was rejected (HTTP " + response.status + ").");
     const error = new Error(message);
     error.status = response.status;
+    if ((response.status === 409 && data.code === "SUPPORT_ROLE_CHANGED") ||
+        (response.status === 503 && data.code === "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE")) error.code = data.code;
     if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
       error.result = data.result;
     }
@@ -727,6 +731,11 @@ if (supportPortal) {
   const signedOutShell = supportPortal.querySelector("[data-support-signed-out]");
   const signedInShell = supportPortal.querySelector("[data-support-signed-in]");
   const loginForm = supportPortal.querySelector("[data-support-login-form]");
+  const authPending = supportPortal.querySelector("[data-support-auth-pending]");
+  const authPendingTitle = supportPortal.querySelector("[data-support-auth-title]");
+  const authPendingMessage = supportPortal.querySelector("[data-support-auth-message]");
+  const authRetryButton = supportPortal.querySelector("[data-support-auth-retry]");
+  const authSignoutButton = supportPortal.querySelector("[data-support-auth-signout]");
   const forgotPasswordButton = supportPortal.querySelector("[data-support-forgot-password]");
   const accessRequestForm = supportPortal.querySelector("[data-support-signup-form]");
   const accessRequestFeedback = supportPortal.querySelector("[data-support-signup-feedback]");
@@ -807,8 +816,7 @@ if (supportPortal) {
   const supportRefreshMs = 60_000;
   let lastWorkspaceSyncAt = null;
   let supportRefreshTimer = null;
-  let isSupportLoading = false;
-  let queuedSupportRefresh = false;
+  const sessionGate = createSupportSessionGate({ readToken: getStoredAuthToken });
   let supportTasks = [];
   let activeTaskStatus = "all";
   let verifiedSupportAccess = supportWorkspaceAccess(null);
@@ -829,6 +837,7 @@ if (supportPortal) {
   let personalTaskOverview = null;
   let personalTaskFilters = {};
   let personalTaskError = "";
+  let personalTaskLoading = false;
   let roleRefreshRetries = 0;
   const staffView = document.createElement("section");
   staffView.className = "support-view";
@@ -858,10 +867,7 @@ if (supportPortal) {
       applicationsView.innerHTML = renderSupportApplications(state);
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Application access changed. Refreshing your workspace.", true, "workspace");
-      if (error?.status === 401) persistSupportUser(null);
-      else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Application access changed. Refreshing your workspace.");
     },
   });
   const syncApplicationIdentity = () => applicationsController.setIdentity(
@@ -926,10 +932,7 @@ if (supportPortal) {
       internalView.innerHTML = renderSupportInternalTask(state);
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error?.status === 401 ? "Your session expired. Sign in again." : "Internal task access changed. Refreshing your workspace.", true, "workspace");
-      if (error?.status === 401) persistSupportUser(null);
-      else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Internal task access changed. Refreshing your workspace.");
     },
     onOutcome: outcome => {
       if (outcome.creation.status === "CREATED" && outcome.assignment.status === "CONFIRMED") loadSupportOverview({ silent: true });
@@ -1008,9 +1011,7 @@ if (supportPortal) {
       if (!allowed) { operationViews.assignments.hidden = true; operationViews.time.hidden = true; }
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Your staff permissions changed. Refreshing your workspace.", true, "workspace");
-      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Your staff permissions changed. Refreshing your workspace.");
     },
     onVerified: () => loadSupportOverview({ silent: true }),
   });
@@ -1075,9 +1076,7 @@ if (supportPortal) {
       if (!allowed) reportsView.hidden = true;
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Report permissions changed. Refreshing your workspace.", true, "workspace");
-      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Report permissions changed. Refreshing your workspace.");
     },
     onDownload: (blob, fileName) => {
       const url = URL.createObjectURL(blob), anchor = document.createElement("a");
@@ -1111,9 +1110,7 @@ if (supportPortal) {
       if (!allowed) commandView.hidden = true;
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error.status === 401 ? "Your session expired. Sign in again." : "Assistant permissions changed. Refreshing your workspace.", true, "workspace");
-      if (error.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Assistant permissions changed. Refreshing your workspace.");
     },
     onResult: receipt => {
       if (receipt.plan?.action === "REPORT") {
@@ -1266,9 +1263,7 @@ if (supportPortal) {
     } catch (failure) {
       if (generation !== platformGeneration || session !== platformSession || getStoredAuthToken() !== token) return;
       if ([401, 403].includes(failure.status)) {
-        renderSignedOut();
-        setAlert(failure.status === 401 ? "Your session expired. Sign in again." : "App download access changed. Refreshing your workspace.", true, "workspace");
-        if (failure.status === 401) persistSupportUser(null); else loadSupportOverview({ silent: true });
+        handleSupportAccessLost(failure, "App download access changed. Refreshing your workspace.");
         return;
       }
       if (status()) status().textContent = failure.message || "The app could not be verified. Please try again.";
@@ -1310,11 +1305,7 @@ if (supportPortal) {
       messagingView.innerHTML = renderSupportMessaging(state);
     },
     onAccessLost: error => {
-      renderSignedOut();
-      setAlert(error?.status === 401 ? "Your session expired. Sign in again." :
-        "Messaging Admin access changed. Refreshing your workspace.", true, "workspace");
-      if (error?.status === 401) persistSupportUser(null);
-      else loadSupportOverview({ silent: true });
+      handleSupportAccessLost(error, "Messaging Admin access changed. Refreshing your workspace.");
     },
   });
   const syncMessagingIdentity = () => {
@@ -1465,6 +1456,31 @@ if (supportPortal) {
     if (signedOutShell) signedOutShell.hidden = isSignedIn;
     if (signedInShell) signedInShell.hidden = !isSignedIn;
     document.documentElement.classList.toggle("support-authenticated", isSignedIn);
+  };
+
+
+  const setSupportAuthState = (phase, message = "") => {
+    supportPortal.dataset.supportAuthState = phase;
+    delete document.documentElement.dataset.supportAuthBootstrap;
+    const pending = ["checking", "signing-in", "retry"].includes(phase);
+    if (authPending) {
+      authPending.hidden = !pending;
+      authPending.setAttribute("aria-busy", phase === "retry" ? "false" : "true");
+    }
+    if (pending) {
+      if (signedOutShell) signedOutShell.hidden = true;
+      if (signedInShell) signedInShell.hidden = true;
+      document.documentElement.classList.remove("support-authenticated");
+    } else setSupportVisibility(phase === "authenticated");
+    if (authPendingTitle) authPendingTitle.textContent = phase === "signing-in" ? "Signing in securely" :
+      phase === "retry" ? "Your workspace could not be loaded" : "Checking your saved session";
+    if (authPendingMessage) authPendingMessage.textContent = message || (phase === "signing-in"
+      ? "Please wait while your account is verified." : phase === "retry"
+        ? "Your saved session has been retained. Retry loading your workspace."
+        : "Please wait while your current access is verified.");
+    if (authRetryButton) authRetryButton.hidden = phase !== "retry";
+    const submit = loginForm?.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = phase === "signing-in" || phase === "checking";
   };
 
   const supportWorkspaceHash = (clientCode) =>
@@ -1894,6 +1910,23 @@ if (supportPortal) {
   const dashboardView = supportPortal.querySelector('[data-support-view="dashboard"]');
   dashboardView?.append(adminPanel);
 
+  const markPersonalLoading = (root, loading) => {
+    const card = root.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
+    const status = card?.querySelector('[role="status"]');
+    if (status && loading) {
+      status.dataset.supportPersonalLoading = "";
+      status.setAttribute("aria-busy", "true");
+    }
+  };
+  const renderAdminPersonal = (overview, personal) => {
+    if (!verifiedSupportAccess.isAdmin) return;
+    const template = document.createElement("template");
+    template.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal);
+    markPersonalLoading(template.content, personal.loading);
+    const current = adminPanel.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
+    const next = template.content.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
+    if (current && next) current.replaceWith(next);
+  };
   const renderAdminOverview = (overview, personal) => {
     if (!verifiedSupportAccess.isAdmin) {
       adminPanel.innerHTML = "";
@@ -1909,6 +1942,7 @@ if (supportPortal) {
     adminPanel.hidden = false;
     dashboardView?.classList.add("is-admin-dashboard");
     adminPanel.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal);
+    markPersonalLoading(adminPanel, personal.loading);
     if (incoming.length) {
       const message = incoming.length + " new support task(s): " +
         incoming.slice(0,3).map(t => (t.company||"") + " - " + t.title).join("; ");
@@ -1975,7 +2009,7 @@ if (supportPortal) {
   });
   const renderPersonalTasks = () => {
     staffView.innerHTML = verifiedSupportAccess.isStaff
-      ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters) : "";
+      ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters, personalTaskLoading) : "";
   };
   const applyStaffFilters = event => {
     if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
@@ -2025,7 +2059,7 @@ if (supportPortal) {
     if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
     if (event.target.closest("[data-staff-refresh]")) loadSupportOverview();
   });
-  const renderSignedOut = () => {
+  const renderSignedOut = ({ showLogin = true } = {}) => {
     verifiedSupportAccess = supportWorkspaceAccess(null);
     verifiedSupportUser = null;
     verifiedSessionToken = "";
@@ -2033,6 +2067,7 @@ if (supportPortal) {
     personalTaskOverview = null;
     personalTaskFilters = {};
     personalTaskError = "";
+    personalTaskLoading = false;
     lastWorkspaceSyncAt = null;
     setStaffRefreshStatus(null);
     internalController.setIdentity(null, "");
@@ -2055,7 +2090,12 @@ if (supportPortal) {
     clientOverviewPanel.hidden=true;
     sidebarLinks.innerHTML="";
     adminTaskIds = null;
-    setSupportVisibility(false);
+    if (showLogin) setSupportAuthState("signed-out");
+    else {
+      if (signedOutShell) signedOutShell.hidden = true;
+      if (signedInShell) signedInShell.hidden = true;
+      document.documentElement.classList.remove("support-authenticated");
+    }
     if (userHeading) userHeading.textContent = "Sign in to view your workspace.";
     if (userCopy) {
       userCopy.textContent =
@@ -2066,8 +2106,10 @@ if (supportPortal) {
     renderProjects([]);
     renderTasks([]);
     setFormDisabled(true);
-    setAlert("Sign in to load your support workspace.");
-    setAuthStatus("Not signed in.");
+    if (showLogin) {
+      setAlert("Sign in to load your support workspace.");
+      setAuthStatus("Not signed in.");
+    }
   };
 
   const clearSupportRefresh = () => {
@@ -2091,175 +2133,209 @@ if (supportPortal) {
     }, supportRefreshMs);
   };
 
-  const loadSupportOverview = async ({ silent = false } = {}) => {
+  const applyWorkspaceOverview = (result, user, requestedToken, silent) => {
+    const { overview, access, myTasks, myTasksError, myTasksLoading } = result;
+    const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
+    verifiedSupportAccess = access;
+    verifiedSessionToken = requestedToken;
+    verifiedSupportUser = { ...user, erpUser: overview.erpUser, erpSite: overview.erpSite, customer: overview.customer,
+      login: overview.login || user.login,
+      accountKind: overview.accountKind, roles: overview.roles, capabilities: overview.capabilities,
+      externalTimeTracking: overview.externalTimeTracking || null,
+      isSupportAdmin: access.isAdmin, clientCode: overview.clientCode || user.clientCode,
+      company: { ...user.company, name: overview.companyName || user.company?.name,
+        code: overview.clientCode || user.company?.code } };
+    lastWorkspaceSyncAt = new Date().toISOString();
+    setStaffRefreshStatus(null);
+    const currentUser = verifiedSupportUser;
+    syncApplicationIdentity();
+    syncMessagingIdentity();
+    syncInternalIdentity();
+    syncOperationsIdentity();
+  syncReportIdentity();
+  syncCommandIdentity();
+    syncSupportWorkspaceRoute(currentUser);
+    setSupportAuthState("authenticated");
+    topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
+      ? "Support Admin Center" : access.isStaff ? "My Tasks" : "Client Support Portal";
+    const profile = topToolbar.querySelector(".sp-top-name");
+    const avatar = topToolbar.querySelector(".sp-top-avatar");
+    if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
+    if (avatar) avatar.textContent = (currentUser.name || currentUser.login || "AB").trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||"").join("");
+    supportTabButtons.forEach(button => { button.hidden = button.dataset.supportTab === "applications" ? !hasFreshApplicationAccess() :
+      !access.tabs.includes(button.dataset.supportTab) || (access.kind === "Assignee" && button.dataset.supportTab === "tasks"); });
+    const eyebrow = supportPortal.querySelector(".support-app-identity .eyebrow");
+    if (eyebrow) eyebrow.textContent = access.isAdmin ? "SUPPORT OPERATIONS" : access.isStaff ? "MY WORK" : "CLIENT WORKSPACE";
+    if (accountEyebrow) accountEyebrow.textContent = access.isStaff ? "Staff workspace" : originalAccountEyebrow;
+    const taskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3');
+    if (taskHeading) taskHeading.textContent = access.kind === "Assignee" ? "My Tasks" : originalTaskHeading;
+    const requestButton = sidebarFooter?.querySelector("[data-sidebar-request]");
+    if (requestButton) requestButton.textContent = access.isStaff ? "My Tasks" : "Request support";
+    const workspaceName = currentUser.company?.name || currentUser.name || "Customer";
+    const signedInName = currentUser.login || currentUser.email || currentUser.name || "Customer";
+    if (userHeading) userHeading.textContent = workspaceName + " workspace";
+    if (userCopy) userCopy.textContent = "Signed in as " + signedInName + ". Your updates are synced securely.";
+    if (sidebarCompany) sidebarCompany.textContent = workspaceName;
+    if (sidebarUser) sidebarUser.textContent = "Signed in as " + signedInName;
+    setAuthStatus("Signed in as " + signedInName + ".");
+    setFormDisabled(!access.canCreateClientTask);
+    personalTasks = Array.isArray(myTasks?.tasks) ? myTasks.tasks : [];
+    personalTaskOverview = myTasks;
+    personalTaskError = myTasksError;
+    personalTaskLoading = Boolean(myTasksLoading);
+    if (needsLanding) personalTaskFilters = {};
+    renderPersonalTasks();
+    const assignmentNotice = myTasksLoading ? "Loading your assigned tasks…" :
+      myTasksError || (access.isStaff ? supportMyTasksNotice(myTasks) : "");
+    renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice, loading: personalTaskLoading });
+    renderClientOverview(overview);
+    sidebarLinks.innerHTML = renderSupportSidebar(overview, access.isAdmin);
+    renderMetrics(overview.summary);
+    renderTickets(overview.tickets);
+    renderProjects(overview.projects);
+    renderProjectOptions(overview.projects);
+    renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
+    if (needsLanding) devPulseNav.open = false;
+    activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName,
+      { preserveMenuExpansion: !needsLanding });
+    const updated = formatSyncTime(overview.summary?.lastUpdated);
+    // Personal assignment notices stay in My Tasks and its dashboard card.
+    // Other Staff views must not inherit a fatal banner from that partial list.
+    if (canReplaceSupportActionAlert({ silent, currentSource: alertBox?.dataset.supportAlertSource,
+        currentIsError: alertBox?.classList.contains("is-error") })) {
+      setAlert("Workspace synced" + (updated ? " " + updated : "") + ".", false, "workspace");
+    }
+  };
+
+  const applyPersonalCatalog = (result) => {
+    personalTaskOverview = result.myTasks;
+    personalTasks = Array.isArray(result.myTasks?.tasks) ? result.myTasks.tasks : [];
+    personalTaskError = result.myTasksError;
+    personalTaskLoading = false;
+    roleRefreshRetries = 0;
+    renderPersonalTasks();
+    renderAdminPersonal(result.overview, { tasks: personalTasks,
+      error: personalTaskError || supportMyTasksNotice(result.myTasks), loading: false });
+    // Background catalog completion must not activate a tab or rerender Time/forms.
+  };
+
+  const handleWorkspaceFailure = (error, context, silent) => {
+    if (!context.isCurrent() || error?.name === "AbortError") return { state: "superseded" };
+    const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";
+    if (error?.status === 401 || error?.status === 403) {
+      sessionGate.reset("");
+      persistSupportUser(null);
+      renderSignedOut();
+      setAuthFeedback(error.status === 401 ? "Your session expired. Sign in again." : message, true);
+      return { state: "denied" };
+    }
+    if (error?.status === 409) {
+      renderSignedOut({ showLogin: false });
+      if (error.code === "SUPPORT_ROLE_CHANGED" && roleRefreshRetries < 1) {
+        roleRefreshRetries += 1;
+        setSupportAuthState("checking", "Your access changed. Verifying your current workspace.");
+        return loadSupportOverview({ silent: true, force: true });
+      }
+      setSupportAuthState("retry", "Your access changed while the workspace was loading. Retry to verify your current permissions.");
+      return { state: "retry" };
+    }
+    if (verifiedSessionToken === context.token && verifiedSupportUser) {
+      const feedback = verifiedSupportAccess.isStaff && lastWorkspaceSyncAt
+        ? supportWorkspaceRefreshFeedback(error, formatSyncTime(lastWorkspaceSyncAt)) : null;
+      if (feedback) {
+        setStaffRefreshStatus(feedback);
+        if (alertBox?.dataset.supportAlertSource === "workspace") setAlert("", false, "workspace");
+      } else if (canReplaceSupportActionAlert({ silent,
+          currentSource: alertBox?.dataset.supportAlertSource,
+          currentIsError: alertBox?.classList.contains("is-error") })) setAlert(message, true, "workspace");
+    } else setSupportAuthState("retry", message + " Your saved session has been retained.");
+    return { state: "retry" };
+  };
+
+  const loadSupportOverview = ({ silent = false, force = false } = {}) => {
+    sessionGate.observeToken();
     const user = readStoredAuthUser();
     if (!user?.sessionToken) {
       clearSupportRefresh();
+      if (!sessionGate.signInPending()) renderSignedOut();
+      return Promise.resolve({ state: sessionGate.signInPending() ? "signing-in" : "signed-out" });
+    }
+    return sessionGate.runWorkspace(user.sessionToken, async context => {
+      if (!context.isCurrent()) return { state: "superseded" };
+      if (verifiedSessionToken !== context.token) {
+        renderSignedOut({ showLogin: false });
+        setSupportAuthState("checking");
+      }
+      if (!silent) setAlert("Loading support workspace...", false, "workspace");
+      const request = path => apiJsonRequest(path, {
+        auth: true, sessionToken: context.token, signal: context.signal,
+      });
+      try {
+        const result = await loadSupportWorkspaceOverview(request);
+        if (!context.isCurrent()) return { state: "superseded" };
+        applyWorkspaceOverview(result, user, context.token, silent);
+        if (result.myTasksLoading) {
+          const personal = loadSupportPersonalCatalog(request, result).then(updated => {
+            if (!context.isCurrent()) return { state: "superseded" };
+            applyPersonalCatalog(updated);
+            return { state: "authenticated" };
+          }).catch(error => handleWorkspaceFailure(error, context, true));
+          context.hold(personal);
+        } else roleRefreshRetries = 0;
+        return { state: "authenticated" };
+      } catch (error) {
+        return handleWorkspaceFailure(error, context, silent);
+      }
+    }, { replace: force });
+  };
+
+  const handleSupportAccessLost = (error, message) => {
+    if (error?.status === 401) {
+      sessionGate.reset("");
+      persistSupportUser(null);
       renderSignedOut();
+      setAuthFeedback("Your session expired. Sign in again.", true);
       return;
     }
-
-    if (isSupportLoading) {
-      queuedSupportRefresh = true;
-      return;
-    }
-
-    isSupportLoading = true;
-    const requestedToken = user.sessionToken;
-    if (verifiedSessionToken !== requestedToken) {
-      verifiedSupportAccess = supportWorkspaceAccess(null);
-      verifiedSupportUser = null;
-      lastWorkspaceSyncAt = null;
-      setStaffRefreshStatus(null);
-      applicationsController.setIdentity(null, "");
-      internalController.setIdentity(null, "");
-    operationsController.setIdentity(null, "");
-    reportsController.clear();
-    commandController.clear(); commandSpeech.abort();
-    clearPlatform();
-    messagingController.setIdentity(null, "");
-      setSupportVisibility(false);
-      setFormDisabled(true);
-    }
-    if (!silent) setAlert("Loading support workspace...", false, "workspace");
-
-    try {
-      const { overview, access, myTasks, myTasksError } = await loadVerifiedSupportWorkspace(
-        path => apiJsonRequest(path, { auth: true })
-      );
-      // A previous user's in-flight response must never replace a new login.
-      if (getStoredAuthToken() !== requestedToken) return;
-      const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
-      verifiedSupportAccess = access;
-      verifiedSessionToken = requestedToken;
-      verifiedSupportUser = { ...user, erpUser: overview.erpUser, erpSite: overview.erpSite, customer: overview.customer,
-        login: overview.login || user.login,
-        accountKind: overview.accountKind, roles: overview.roles, capabilities: overview.capabilities,
-        externalTimeTracking: overview.externalTimeTracking || null,
-        isSupportAdmin: access.isAdmin, clientCode: overview.clientCode || user.clientCode,
-        company: { ...user.company, name: overview.companyName || user.company?.name,
-          code: overview.clientCode || user.company?.code } };
-      roleRefreshRetries = 0;
-      lastWorkspaceSyncAt = new Date().toISOString();
-      setStaffRefreshStatus(null);
-      const currentUser = verifiedSupportUser;
-      syncApplicationIdentity();
-      syncMessagingIdentity();
-      syncInternalIdentity();
-      syncOperationsIdentity();
-    syncReportIdentity();
-    syncCommandIdentity();
-      syncSupportWorkspaceRoute(currentUser);
-      setSupportVisibility(true);
-      topToolbar.querySelector(".support-premium-toolbar__title strong").textContent = access.isAdmin
-        ? "Support Admin Center" : access.isStaff ? "My Tasks" : "Client Support Portal";
-      const profile = topToolbar.querySelector(".sp-top-name");
-      const avatar = topToolbar.querySelector(".sp-top-avatar");
-      if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
-      if (avatar) avatar.textContent = (currentUser.name || currentUser.login || "AB").trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||"").join("");
-      supportTabButtons.forEach(button => { button.hidden = button.dataset.supportTab === "applications" ? !hasFreshApplicationAccess() :
-        !access.tabs.includes(button.dataset.supportTab) || (access.kind === "Assignee" && button.dataset.supportTab === "tasks"); });
-      const eyebrow = supportPortal.querySelector(".support-app-identity .eyebrow");
-      if (eyebrow) eyebrow.textContent = access.isAdmin ? "SUPPORT OPERATIONS" : access.isStaff ? "MY WORK" : "CLIENT WORKSPACE";
-      if (accountEyebrow) accountEyebrow.textContent = access.isStaff ? "Staff workspace" : originalAccountEyebrow;
-      const taskHeading = supportPortal.querySelector('[data-support-view="tasks"] h3');
-      if (taskHeading) taskHeading.textContent = access.kind === "Assignee" ? "My Tasks" : originalTaskHeading;
-      const requestButton = sidebarFooter?.querySelector("[data-sidebar-request]");
-      if (requestButton) requestButton.textContent = access.isStaff ? "My Tasks" : "Request support";
-      const workspaceName = currentUser.company?.name || currentUser.name || "Customer";
-      const signedInName = currentUser.login || currentUser.email || currentUser.name || "Customer";
-      if (userHeading) userHeading.textContent = workspaceName + " workspace";
-      if (userCopy) userCopy.textContent = "Signed in as " + signedInName + ". Your updates are synced securely.";
-      if (sidebarCompany) sidebarCompany.textContent = workspaceName;
-      if (sidebarUser) sidebarUser.textContent = "Signed in as " + signedInName;
-      setAuthStatus("Signed in as " + signedInName + ".");
-      setFormDisabled(!access.canCreateClientTask);
-      personalTasks = Array.isArray(myTasks?.tasks) ? myTasks.tasks : [];
-      personalTaskOverview = myTasks;
-      personalTaskError = myTasksError;
-      if (needsLanding) personalTaskFilters = {};
-      renderPersonalTasks();
-      const assignmentNotice = myTasksError || (access.isStaff ? supportMyTasksNotice(myTasks) : "");
-      renderAdminOverview(overview, { tasks: personalTasks, error: assignmentNotice });
-      renderClientOverview(overview);
-      sidebarLinks.innerHTML = renderSupportSidebar(overview, access.isAdmin);
-      renderMetrics(overview.summary);
-      renderTickets(overview.tickets);
-      renderProjects(overview.projects);
-      renderProjectOptions(overview.projects);
-      renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
-      if (needsLanding) devPulseNav.open = false;
-      activateSupportTab(needsLanding ? access.defaultTab : activeSupportTabName,
-        { preserveMenuExpansion: !needsLanding });
-      const updated = formatSyncTime(overview.summary?.lastUpdated);
-      // Personal assignment notices stay in My Tasks and its dashboard card.
-      // Other Staff views must not inherit a fatal banner from that partial list.
-      if (canReplaceSupportActionAlert({ silent, currentSource: alertBox?.dataset.supportAlertSource,
-          currentIsError: alertBox?.classList.contains("is-error") })) {
-        setAlert("Workspace synced" + (updated ? " " + updated : "") + ".", false, "workspace");
-      }
-    } catch (error) {
-      if (getStoredAuthToken() !== requestedToken) return;
-      const message = error instanceof Error ? error.message : "Support workspace could not be loaded.";
-      if ([401, 403, 409].includes(error?.status)) {
-        renderSignedOut();
-        if (error?.status === 409 && error?.code === "SUPPORT_ROLE_CHANGED" && roleRefreshRetries < 1) {
-          roleRefreshRetries += 1;
-          queuedSupportRefresh = true;
-        } else if (error?.status === 401 || error?.status === 403) {
-          persistSupportUser(null);
-          setAuthFeedback(error?.status === 401 ? "Your session expired. Sign in again." : message, true);
-        }
-      }
-      const refreshFeedback = verifiedSupportAccess.isStaff && verifiedSessionToken === requestedToken && lastWorkspaceSyncAt
-        ? supportWorkspaceRefreshFeedback(error, formatSyncTime(lastWorkspaceSyncAt)) : null;
-      if (refreshFeedback) {
-        setStaffRefreshStatus(refreshFeedback);
-        // Keep the failed refresh visible without replacing an unrelated action failure.
-        if (alertBox?.dataset.supportAlertSource === "workspace") setAlert("", false, "workspace");
-      } else setAlert(message, true, "workspace");
-    } finally {
-      isSupportLoading = false;
-      if (queuedSupportRefresh) {
-        queuedSupportRefresh = false;
-        loadSupportOverview({ silent: true });
-      }
-    }
+    renderSignedOut({ showLogin: false });
+    setSupportAuthState("checking", message);
+    loadSupportOverview({ silent: true, force: true });
   };
 
   loginForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const login = loginForm.elements.login?.value?.trim() || "";
     const password = loginForm.elements.password?.value || "";
-    const submitButton = loginForm.querySelector('button[type="submit"]');
-
     if (!login || !password) {
       setAuthFeedback("Username and password are required.", true);
       return;
     }
-
+    const attempt = sessionGate.beginSignIn();
+    if (!attempt) return;
     try {
-      if (submitButton) submitButton.disabled = true;
       setAuthFeedback("");
       setAuthStatus("Signing in...");
+      setSupportAuthState("signing-in");
       const { user } = await apiJsonRequest("/api/signin", {
-        method: "POST",
-        payload: { login, password },
+        method: "POST", payload: { login, password }, signal: attempt.signal,
       });
-      if (!user?.sessionToken) {
-        throw new Error("Sign-in response was invalid. Please contact ABiT support.");
-      }
-      persistSupportUser(user);
-      loginForm.reset();
-      setAuthStatus(`Signed in as ${user.login || user.email || user.name}.`);
+      if (!attempt.isCurrent()) return;
+      if (!user?.sessionToken) throw new Error("Sign-in response was invalid. Please contact ABiT support.");
+      if (!sessionGate.commitSignIn(attempt, user.sessionToken, () => persistSupportUser(user))) return;
+      if (loginForm.elements.password) loginForm.elements.password.value = "";
+      setAuthStatus("Verifying your workspace...");
+      await loadSupportOverview();
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Sign-in could not be completed. Please try again.";
+      if (!attempt.isCurrent() || error?.name === "AbortError") return;
+      renderSignedOut();
       setAuthStatus("Not signed in.", true);
-      setAuthFeedback(message, true);
-      persistSupportUser(null);
+      setAuthFeedback(error instanceof Error ? error.message :
+        "Sign-in could not be completed. Please try again.", true);
     } finally {
-      if (submitButton) submitButton.disabled = false;
+      if (sessionGate.finishSignIn(attempt)) {
+        const submit = loginForm.querySelector('button[type="submit"]');
+        if (submit) submit.disabled = ["checking", "signing-in"].includes(supportPortal.dataset.supportAuthState);
+      }
     }
   });
 
@@ -2470,23 +2546,33 @@ forgotPasswordButton?.addEventListener("click", async () => {
     }
   });
 
-  logoutButton?.addEventListener("click", () => {
+  const signOutSupport = () => {
+    sessionGate.reset("");
+    roleRefreshRetries = 0;
     persistSupportUser(null);
     clearSupportRefresh();
     renderSignedOut();
+    if (loginForm?.elements.password) loginForm.elements.password.value = "";
     setAuthFeedback("You have been signed out.");
+  };
+  logoutButton?.addEventListener("click", signOutSupport);
+  authSignoutButton?.addEventListener("click", signOutSupport);
+  authRetryButton?.addEventListener("click", () => {
+    roleRefreshRetries = 0;
+    setSupportAuthState("checking");
+    loadSupportOverview({ force: true });
   });
 
   window.addEventListener("abit-auth-change", () => {
-    if (verifiedSessionToken !== getStoredAuthToken()) {
-      applicationsController.setIdentity(null, "");
-      internalController.setIdentity(null, "");
-    operationsController.setIdentity(null, "");
-    reportsController.clear();
-    commandController.clear(); commandSpeech.abort();
-    clearPlatform();
-    messagingController.setIdentity(null, "");
-    }
+    sessionGate.observeToken();
+    loadSupportOverview();
+    startSupportRefresh();
+  });
+  window.addEventListener("storage", event => {
+    if (event.key !== authStorageKey && event.key !== null) return;
+    // Queued storage events can describe A → B → A: always invalidate old work.
+    sessionGate.observeToken({ force: true });
+    renderSignedOut({ showLogin: false });
     loadSupportOverview();
     startSupportRefresh();
   });

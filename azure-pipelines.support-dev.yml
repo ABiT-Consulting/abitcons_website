@@ -282,6 +282,15 @@ jobs:
 
       - bash: |
           set -eu
+          node scripts/verify-support-login-browser.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Verify actual portal login recovery with isolated synthetic browser APIs
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
           node platforms/support-dev/scripts/assert-platform-ci.mjs
           node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
           destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
