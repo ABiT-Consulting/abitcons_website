@@ -20,7 +20,12 @@ assert.ok(output.startsWith(resolve(process.env.BUILD_ARTIFACTSTAGINGDIRECTORY) 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const record = { schemaVersion: "support-login-browser-v1", sourceCommit: process.env.BUILD_SOURCEVERSION,
   buildId: process.env.BUILD_BUILDID, synthetic: true, actualBundledApplication: true,
-  nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], screenshots: [], passed: false };
+  nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], screenshots: [], passed: false,
+  immediateLoginUx: { schemaVersion: "support-immediate-login-ux-v1", synthetic: true,
+    actualBundledApplication: true, nativeErpAcceptance: false, realCredentialsUsed: false,
+    thresholds: { shellVisibleWithinMs: 250, controlledDashboardWithinMs: 5000, slowStatusAfterMs: 5000 },
+    checks: [], timings: {}, screenshots: [], passed: false } };
+const immediateLoginUx = record.immediateLoginUx;
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
@@ -113,20 +118,66 @@ try {
       assert.equal(response.error, undefined); assert.equal(response.result?.exceptionDetails, undefined, "Browser script failed: " + expression.slice(0, 120));
       return response.result?.result?.value;
     };
-    const inspect = () => evaluate('(()=>{const visible=e=>!!e&&!e.hidden&&getComputedStyle(e).display!=="none"&&getComputedStyle(e).visibility!=="hidden"&&e.getBoundingClientRect().height>0;return{ready:document.readyState,href:location.href,state:document.querySelector("[data-support-portal]")?.dataset.supportAuthState,guest:visible(document.querySelector("[data-support-signed-out]")),form:visible(document.querySelector("[data-support-login-form]")),pending:visible(document.querySelector("[data-support-auth-pending]")),retry:visible(document.querySelector("[data-support-auth-retry]")),workspace:visible(document.querySelector("[data-support-signed-in]")),active:[...document.querySelectorAll("[data-support-view]")].filter(visible).map(e=>e.dataset.supportView),personalLoading:!!document.querySelector("[data-support-personal-loading]"),username:document.querySelector("[data-support-login-form] [name=login]")?.value,feedback:document.querySelector("[data-auth-feedback]")?.textContent,stored:!!localStorage.getItem("abit-auth-user"),guestFlashes:window.__loginGuestFlashes||0}})()');
+    const inspect = () => evaluate(`(()=>{
+      const visible=e=>{
+        if(!e||e.getBoundingClientRect().height<=0)return false;
+        for(let n=e;n;n=n.parentElement){
+          const style=getComputedStyle(n);
+          if(n.hidden||style.display==="none"||style.visibility==="hidden")return false;
+        }
+        return true;
+      };
+      const portal=document.querySelector("[data-support-portal]");
+      const shell=portal?.querySelector("[data-support-auth-shell]");
+      const message=portal?.querySelector("[data-support-auth-message]");
+      const pending=portal?.querySelector("[data-support-auth-pending]");
+      const workspace=portal?.querySelector("[data-support-signed-in]");
+      const dashboard=portal?.querySelector('[data-support-view="dashboard"]');
+      return{
+        ready:document.readyState,href:location.href,state:portal?.dataset.supportAuthState,
+        guest:visible(portal?.querySelector("[data-support-signed-out]")),
+        form:visible(portal?.querySelector("[data-support-login-form]")),
+        pending:visible(pending),shell:visible(shell),retry:visible(portal?.querySelector("[data-support-auth-retry]")),
+        workspace:visible(workspace),
+        active:[...document.querySelectorAll("[data-support-view]")].filter(visible).map(e=>e.dataset.supportView),
+        personalLoading:!!document.querySelector("[data-support-personal-loading]"),
+        username:document.querySelector("[data-support-login-form] [name=login]")?.value,
+        feedback:document.querySelector("[data-auth-feedback]")?.textContent,
+        stored:!!localStorage.getItem("abit-auth-user"),guestFlashes:window.__loginGuestFlashes||0,
+        shellText:shell?.textContent?.trim()||"",
+        shellControls:shell?[...shell.querySelectorAll("a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)")].filter(visible).length:0,
+        slow:portal?.dataset.supportAuthSlow==="true"||!!portal?.querySelector('[data-support-auth-slow="true"]'),
+        message:message?.textContent?.trim()||"",
+        statusAnnounced:!!message?.closest('[role="status"],[aria-live="polite"],[aria-live="assertive"]'),
+        sinceSubmitMs:typeof window.__loginSubmitStarted==="number"?performance.now()-window.__loginSubmitStarted:null,
+        shellFrameMs:window.__loginShellFrameMs??null,
+        dashboardVisibleTextLength:visible(dashboard)?dashboard.innerText.trim().length:0
+      };
+    })()`);
     const wait = async (predicate, label) => {
       const deadline = Date.now() + 15000; let result;
       while (Date.now() < deadline) { result = await inspect(); if (predicate(result)) return result; await delay(50); }
       throw new Error(label + ": " + JSON.stringify(result));
     };
     const check = (label, detail = {}) => record.checks.push({ label, passed: true, ...detail });
+    const checkImmediate = (label, detail = {}) => immediateLoginUx.checks.push({ label, passed: true, ...detail });
+    const assertNeutralPending = (value, stored) => {
+      assert.equal(value.form, false, "Login form must disappear while the request is pending");
+      assert.equal(value.guest, false, "The signed-out section must not flash while verification is pending");
+      assert.equal(value.workspace, false, "Unverified users must not see the authenticated workspace");
+      assert.equal(value.pending, true); assert.equal(value.shell, true);
+      assert.equal(value.shellText, "", "The neutral skeleton must not contain User, company or task data");
+      assert.equal(value.shellControls, 0, "The neutral skeleton must not expose enabled actions or links");
+      assert.equal(value.statusAnnounced, true, "Pending status must be announced accessibly");
+      assert.ok(value.message.length > 0); assert.equal(value.stored, stored);
+    };
     const watchGuest = () => evaluate('(()=>{window.__loginGuestFlashes=0;const check=()=>{const e=document.querySelector("[data-support-signed-out]");if(localStorage.getItem("abit-auth-user")&&e&&!e.hidden&&e.getBoundingClientRect().height>0)window.__loginGuestFlashes++};new MutationObserver(check).observe(document.querySelector("[data-support-portal]"),{subtree:true,attributes:true,childList:true});return true})()');
-    const submit = (login, password = "synthetic-password") => evaluate('(()=>{const f=document.querySelector("[data-support-login-form]");f.elements.login.value=' + JSON.stringify(login) + ';f.elements.password.value=' + JSON.stringify(password) + ';f.requestSubmit();return true})()');
-    const capture = async name => {
+    const submit = (login, password = "synthetic-password") => evaluate('(async()=>{const f=document.querySelector("[data-support-login-form]");f.elements.login.value=' + JSON.stringify(login) + ';f.elements.password.value=' + JSON.stringify(password) + ';window.__loginSubmitStarted=performance.now();f.requestSubmit();await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));window.__loginShellFrameMs=performance.now()-window.__loginSubmitStarted;return true})()');
+    const capture = async (name, collection = record.screenshots) => {
       const response = await call("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       assert.equal(response.error, undefined); const bytes = Buffer.from(response.result.data, "base64");
       const fileName = "support-login-" + name + ".png"; writeFileSync(join(output, fileName), bytes);
-      record.screenshots.push({ fileName, sha256: digest(bytes), bytes: bytes.length, synthetic: true });
+      collection.push({ fileName, sha256: digest(bytes), bytes: bytes.length, synthetic: true });
     };
     const freshLogin = async () => {
       state.overviewGate = null; state.personalGate = null; state.signInGate = null; state.overviewStatus = 200;
@@ -142,24 +193,44 @@ try {
     await watchGuest(); await capture("desktop-signed-out"); check("Initial login form remains visible and usable");
 
     state.signInGate = barrier(); state.overviewGate = barrier(); state.personalGate = barrier();
-    const beforeSignIn = count("/api/signin"); await submit("fixture-admin");
-    await wait(value => value.state === "signing-in", "Signing in");
+    const beforeSignIn = count("/api/signin"), beforeOverview = count("/api/support/overview");
+    await submit("fixture-admin");
+    const firstPending = await wait(value => value.state === "signing-in", "Signing in");
+    assertNeutralPending(firstPending, false);
+    assert.ok(firstPending.shellFrameMs >= 0 && firstPending.shellFrameMs <= immediateLoginUx.thresholds.shellVisibleWithinMs,
+      "Neutral shell should be rendered within 250ms under the controlled fixture");
+    assert.equal(count("/api/support/overview"), beforeOverview, "Identity reads must wait for the credential response");
+    immediateLoginUx.timings.shellFrameMs = firstPending.shellFrameMs;
+    await capture("desktop-immediate-shell", immediateLoginUx.screenshots);
     await evaluate('document.querySelector("[data-support-login-form]").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));true');
     for (let n = 0; n < 100 && count("/api/signin") === beforeSignIn; n++) await delay(25);
     assert.equal(count("/api/signin"), beforeSignIn + 1, "Duplicate login must not dispatch another password POST");
+    assertNeutralPending(await inspect(), false);
+    checkImmediate("Submitting credentials immediately hides the form and paints a neutral shell without duplicate credential POSTs",
+      { shellVisibleWithinMs: firstPending.shellFrameMs, credentialPosts: 1 });
+    immediateLoginUx.timings.controlledCredentialsReleasedMs = (await inspect()).sinceSubmitMs;
     state.signInGate.release(); state.signInGate = null;
-    await wait(value => value.state === "checking" && value.pending && !value.form, "Verified credentials, pending workspace");
+    const checking = await wait(value => value.state === "checking" && value.pending && !value.form, "Verified credentials, pending workspace");
+    assertNeutralPending(checking, true);
     assert.equal(count("/api/signin"), beforeSignIn + 1);
     assert.equal((await inspect()).guestFlashes, 0); await capture("desktop-checking");
     check("One credential POST; no login-form flash after credentials succeed");
 
+    immediateLoginUx.timings.controlledOverviewReleasedMs = (await inspect()).sinceSubmitMs;
     state.overviewGate.release(); state.overviewGate = null;
-    await wait(value => value.workspace && value.active.includes("dashboard"), "Admin dashboard before personal catalog");
+    const firstDashboard = await wait(value => value.workspace && value.state === "authenticated" && value.active.includes("dashboard"), "Admin dashboard before personal catalog");
+    assert.ok(firstDashboard.sinceSubmitMs <= immediateLoginUx.thresholds.controlledDashboardWithinMs,
+      "Controlled credential and identity responses should open the verified dashboard within 5 seconds");
+    assert.ok(firstDashboard.dashboardVisibleTextLength > 50, "Verified dashboard should contain useful visible content");
+    assert.equal(firstDashboard.form, false); assert.equal(firstDashboard.pending, false);
+    immediateLoginUx.timings.controlledDashboardMs = firstDashboard.sinceSubmitMs;
     for (let n = 0; n < 100 && count("/api/support/my-tasks") === 0; n++) await delay(25);
     const beforePersonal = count("/api/support/my-tasks");
     assert.ok(beforePersonal > 0, "Personal catalog should be loading independently");
     assert.equal((await inspect()).personalLoading, true);
     check("Verified Admin dashboard opens while personal tasks are deliberately delayed");
+    checkImmediate("The verified Admin dashboard opens within 5 seconds under controlled responses while personal data continues loading",
+      { dashboardWithinMs: firstDashboard.sinceSubmitMs, personalDataHeld: true });
     await evaluate('document.querySelector("[data-support-devpulse-nav]").open=true;document.querySelector(\'[data-support-tab="time"]\').click();true');
     await wait(value => value.active.includes("time"), "Time tab");
     for (let n = 0; n < 100; n++) {
@@ -191,10 +262,16 @@ try {
     assert.equal(count("/api/signin"), signInsBeforeReload); assert.equal((await inspect()).guestFlashes, 0);
     await capture("mobile-recovered"); check("Retry recovers without another credential POST");
 
-    await freshLogin(); const beforeInvalid = count("/api/signin"); await submit("fixture-admin", "wrong-synthetic-password");
+    await freshLogin(); const beforeInvalid = count("/api/signin"); state.signInGate = barrier();
+    await submit("fixture-admin", "wrong-synthetic-password");
+    const invalidPending = await wait(value => value.state === "signing-in", "Invalid credentials pending");
+    assertNeutralPending(invalidPending, false);
+    state.signInGate.release(); state.signInGate = null;
     await wait(value => value.state === "signed-out" && value.form && value.feedback?.includes("rejected"), "Invalid password feedback");
     assert.equal((await inspect()).username, "fixture-admin"); assert.equal(count("/api/signin"), beforeInvalid + 1);
     check("Invalid password preserves username and gives stable feedback without replay");
+    assert.equal((await inspect()).shell, false);
+    checkImmediate("Rejected credentials restore the form and username after the neutral pending shell");
 
     await freshLogin(); const personalBeforeAssignee = count("/api/support/my-tasks"); await submit("fixture-assignee");
     await wait(value => value.workspace && value.active.includes("my-tasks") && !value.personalLoading, "Assignee dashboard");
@@ -208,6 +285,37 @@ try {
     assert.equal(await evaluate('document.querySelector("[data-support-devpulse-nav]").hidden'), true);
     check("Existing Client dashboard remains isolated from Staff personal endpoints and navigation");
 
+    // Deliberately exceed the soft deadline separately from the controlled <=5s dashboard case.
+    await freshLogin(); state.signInGate = barrier(); state.overviewGate = barrier();
+    const beforeSlowSignIn = count("/api/signin"), beforeSlowOverview = count("/api/support/overview");
+    await submit("fixture-admin");
+    assertNeutralPending(await wait(value => value.state === "signing-in", "Slow credentials pending"), false);
+    const slowSignIn = await wait(value => value.state === "signing-in" && value.slow, "Soft slow-service feedback after 5 seconds");
+    assertNeutralPending(slowSignIn, false);
+    assert.ok(slowSignIn.sinceSubmitMs >= immediateLoginUx.thresholds.slowStatusAfterMs,
+      "Soft delay feedback must not claim a slow request before its 5-second threshold");
+    assert.match(slowSignIn.message, /taking longer than usual/i);
+    assert.match(slowSignIn.message, /automatically/i);
+    assert.equal(count("/api/signin"), beforeSlowSignIn + 1);
+    assert.equal(count("/api/support/overview"), beforeSlowOverview);
+    immediateLoginUx.timings.slowStatusVisibleMs = slowSignIn.sinceSubmitMs;
+    await capture("mobile-slow-shell", immediateLoginUx.screenshots);
+    checkImmediate("A credential response delayed beyond 5 seconds keeps a neutral shell and explains the wait without replaying credentials",
+      { slowStatusAfterMs: slowSignIn.sinceSubmitMs, credentialPosts: 1 });
+    state.signInGate.release(); state.signInGate = null;
+    const slowChecking = await wait(value => value.state === "checking" && value.pending, "Delayed credentials advance to identity verification");
+    assertNeutralPending(slowChecking, true); assert.equal(slowChecking.slow, true,
+      "Signing-in to checking must preserve elapsed time and the slow-service status");
+    assert.match(slowChecking.message, /taking longer than usual/i);
+    state.overviewStatus = 503; state.overviewGate.release(); state.overviewGate = null;
+    const slowFailure = await wait(value => value.state === "retry" && value.retry && !value.form, "Delayed identity service failure");
+    assert.equal(slowFailure.stored, true); assert.equal(slowFailure.workspace, false);
+    assert.equal(count("/api/signin"), beforeSlowSignIn + 1); assert.ok(slowFailure.message.length > 0);
+    checkImmediate("Slow status survives the credential-to-identity transition and a failed identity service offers recovery without another credential POST");
+    assert.equal(immediateLoginUx.checks.length, 5);
+    assert.equal(immediateLoginUx.screenshots.length, 2);
+    immediateLoginUx.passed = true;
+
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;
   });
@@ -218,5 +326,5 @@ try {
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, synthetic: true }));
 }

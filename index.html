@@ -1032,12 +1032,49 @@
           </div>
 
           <div class="support-auth-pending" data-support-auth-pending role="status" aria-live="polite" hidden>
-            <p class="eyebrow">Secure sign-in</p>
-            <h3 data-support-auth-title>Checking your saved session</h3>
-            <p data-support-auth-message>Please wait while your access is verified.</p>
-            <div class="support-auth-actions">
-              <button type="button" class="btn primary" data-support-auth-retry hidden>Retry loading workspace</button>
-              <button type="button" class="support-link-button" data-support-auth-signout>Use another account</button>
+            <div class="support-auth-status">
+              <div class="support-auth-status__copy">
+                <p class="eyebrow">Secure sign-in</p>
+                <h3 data-support-auth-title tabindex="-1">Loading your dashboard</h3>
+                <p data-support-auth-message>Verifying your access and loading your dashboard.</p>
+              </div>
+              <div class="support-auth-actions">
+                <button type="button" class="btn primary" data-support-auth-retry hidden>Retry loading workspace</button>
+                <button type="button" class="support-link-button" data-support-auth-signout>Use another account</button>
+              </div>
+            </div>
+            <div class="support-auth-shell" data-support-auth-shell data-support-auth-skeleton aria-hidden="true">
+              <div class="support-auth-shell__sidebar">
+                <div class="support-auth-shell__brand">
+                  <span class="support-auth-shape support-auth-shape--circle"></span>
+                  <span class="support-auth-shape support-auth-shape--brand"></span>
+                </div>
+                <div class="support-auth-shell__rail">
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                </div>
+              </div>
+              <div class="support-auth-shell__workspace">
+                <div class="support-auth-shell__heading">
+                  <span class="support-auth-shape support-auth-shape--heading"></span>
+                  <span class="support-auth-shape support-auth-shape--subtitle"></span>
+                </div>
+                <div class="support-auth-shell__cards">
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                </div>
+                <div class="support-auth-shell__list">
+                  <span class="support-auth-shape support-auth-shape--list-title"></span>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                </div>
+              </div>
             </div>
           </div>
 

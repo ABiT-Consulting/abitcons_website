@@ -210,17 +210,75 @@ html.support-host .support-staff-screen[data-support-staff-screen="install"] .su
 }
 
 /* Authentication shell only: saved-session verification must not flash the login form. */
-html[data-support-auth-bootstrap="checking"] [data-support-signed-out] { display: none !important; }
+[data-support-auth-pending][hidden], [data-support-auth-shell][hidden] { display: none !important; }
+html[data-support-auth-bootstrap="checking"] [data-support-signed-out],
+[data-support-portal][data-support-auth-state="signing-in"] [data-support-signed-out],
+[data-support-portal][data-support-auth-state="checking"] [data-support-signed-out],
+[data-support-portal][data-support-auth-state="retry"] [data-support-signed-out] { display: none !important; }
 html[data-support-auth-bootstrap="checking"] [data-support-auth-pending][hidden] { display: block !important; }
 .support-auth-pending {
-  max-width: 640px; margin: 36px auto; padding: 32px;
-  border: 1px solid var(--sp-line, #d7e1ef); border-radius: 18px;
+  box-sizing: border-box; width: calc(100% - 48px); max-width: 1320px; margin: 24px auto;
+  border: 1px solid var(--sp-line, #d7e1ef); border-radius: 18px; overflow: hidden;
   background: var(--sp-card, #fff); color: var(--sp-ink, #12223d);
   box-shadow: var(--sp-shadow, 0 4px 24px #1a325d0e);
 }
-.support-auth-pending h3 { margin: 12px 0; color: inherit; }
-.support-auth-pending p { color: var(--sp-muted, #61728d); line-height: 1.6; }
-.support-auth-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 24px; }
+.support-auth-status { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 26px 28px; }
+.support-auth-status__copy { min-width: 0; }
+.support-auth-pending .eyebrow { margin: 0; color: var(--sp-accent, #2563eb); font-size: .72rem; font-weight: 750; letter-spacing: .1em; }
+.support-auth-pending h3 { margin: 8px 0; color: inherit; font-size: clamp(1.15rem, 2vw, 1.45rem); line-height: 1.35; overflow-wrap: anywhere; }
+.support-auth-pending p[data-support-auth-message] { margin: 0; color: var(--sp-muted, #61728d); line-height: 1.6; font-size: .9rem; overflow-wrap: anywhere; }
+.support-auth-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; flex: 0 1 auto; }
+.support-auth-actions > button { min-height: 44px; max-width: 100%; white-space: normal; }
+.support-auth-actions .support-link-button { color: var(--sp-accent, #2563eb); }
+.support-auth-pending :is(button, [tabindex]):focus-visible { outline: 3px solid var(--sp-accent, #2563eb); outline-offset: 3px; }
+.support-auth-shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); border-top: 1px solid var(--sp-line, #d7e1ef); background: var(--sp-bg, #f3f6fc); }
+.support-auth-shell, .support-auth-shell * { box-sizing: border-box; }
+.support-auth-shell__sidebar { min-width: 0; padding: 28px 24px; border-right: 1px solid var(--sp-line, #d7e1ef); background: var(--sp-card, #fff); }
+.support-auth-shell__brand { display: flex; align-items: center; gap: 12px; }
+.support-auth-shell__rail { display: grid; gap: 24px; margin-top: 42px; }
+.support-auth-shell__rail .support-auth-shape { height: 14px; width: 85%; }
+.support-auth-shell__rail .support-auth-shape:nth-child(even) { width: 68%; }
+.support-auth-shell__workspace { min-width: 0; padding: 28px; }
+.support-auth-shell__heading { display: grid; gap: 12px; margin-bottom: 24px; }
+.support-auth-shape { display: block; width: 100%; height: 12px; flex-shrink: 0; border-radius: 5px; background: var(--sp-line, #d7e1ef); animation: support-auth-pulse 1.8s ease-in-out infinite; }
+.support-auth-shape--circle { width: 32px; height: 32px; border-radius: 50%; }
+.support-auth-shape--brand { width: 72px; height: 15px; }
+.support-auth-shape--heading { width: min(240px, 64%); height: 24px; }
+.support-auth-shape--subtitle { width: min(360px, 86%); }
+.support-auth-shell__cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
+.support-auth-shell__card { display: grid; gap: 22px; min-width: 0; padding: 20px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 12px; background: var(--sp-card, #fff); }
+.support-auth-shell__card > .support-auth-shape:first-child { width: 70%; }
+.support-auth-shape--value { width: 44px; max-width: 100%; height: 26px; }
+.support-auth-shell__list { padding: 22px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 12px; background: var(--sp-card, #fff); }
+.support-auth-shape--list-title { width: min(160px, 70%); height: 16px; margin-bottom: 18px; }
+.support-auth-shell__row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 72px; gap: 16px; align-items: center; padding: 16px 0; border-top: 1px solid var(--sp-line, #d7e1ef); }
+.support-auth-shell__row > .support-auth-shape:nth-child(2) { width: 76%; }
+.support-auth-shell__row:nth-child(odd) > .support-auth-shape:nth-child(2) { width: 92%; }
+.support-auth-shape--badge { height: 22px; border-radius: 12px; }
+[data-support-auth-state="retry"] .support-auth-shape,
+[data-support-auth-slow="true"] .support-auth-shape { animation: none; opacity: .7; }
+@keyframes support-auth-pulse { 0%, 100% { opacity: .55; } 50% { opacity: .9; } }
+@media (max-width: 900px) {
+  .support-auth-shell { grid-template-columns: 150px minmax(0, 1fr); }
+  .support-auth-shell__sidebar { padding-inline: 20px; }
+  .support-auth-shell__cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .support-auth-pending { width: calc(100% - 24px); margin: 16px auto; border-radius: 14px; }
+  .support-auth-status { flex-direction: column; align-items: stretch; gap: 14px; padding: 20px; }
+  .support-auth-actions { justify-content: flex-start; gap: 10px; }
+  .support-auth-shell { grid-template-columns: minmax(0, 1fr); }
+  .support-auth-shell__sidebar { display: none; }
+  .support-auth-shell__workspace { padding: 20px; }
+  .support-auth-shell__cards { gap: 12px; margin-bottom: 18px; }
+  .support-auth-shell__card { padding: 16px; gap: 18px; }
+  .support-auth-shell__list { padding: 16px; }
+  .support-auth-shell__row { grid-template-columns: 28px minmax(0, 1fr) 48px; gap: 10px; }
+  .support-auth-shell__row .support-auth-shape--circle { width: 28px; height: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .support-auth-shape { animation: none; opacity: .7; }
+}
 
 /* Task assignment stays in the selected row's context. */
 html.support-host .support-task-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

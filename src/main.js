@@ -823,6 +823,8 @@ if (supportPortal) {
   let verifiedSupportAccess = supportWorkspaceAccess(null);
   let verifiedSupportUser = null;
   let verifiedSessionToken = "";
+  let authProgressStartedAt = null;
+  let authProgressTimer = null;
   let activeSupportTabName = "dashboard";
   const syncDevPulseNavigation = ({ revealActive = false } = {}) => {
     const state = supportDevPulseMenuState({
@@ -1551,25 +1553,46 @@ if (supportPortal) {
   const setSupportAuthState = (phase, message = "") => {
     supportPortal.dataset.supportAuthState = phase;
     delete document.documentElement.dataset.supportAuthBootstrap;
-    const pending = ["checking", "signing-in", "retry"].includes(phase);
+    const loading = phase === "checking" || phase === "signing-in";
+    const pending = loading || phase === "retry";
+    if (authProgressTimer !== null) window.clearTimeout(authProgressTimer);
+    authProgressTimer = null;
+    if (!loading) authProgressStartedAt = null;
+    else if (authProgressStartedAt === null) authProgressStartedAt = performance.now();
     if (authPending) {
       authPending.hidden = !pending;
-      authPending.setAttribute("aria-busy", phase === "retry" ? "false" : "true");
+      authPending.setAttribute("aria-busy", loading ? "true" : "false");
+      delete authPending.dataset.supportAuthSlow;
     }
     if (pending) {
+      // A neutral dashboard skeleton is painted immediately, before credentials
+      // return. Real data, roles and actions remain hidden until server verification.
       if (signedOutShell) signedOutShell.hidden = true;
       if (signedInShell) signedInShell.hidden = true;
       document.documentElement.classList.remove("support-authenticated");
     } else setSupportVisibility(phase === "authenticated");
-    if (authPendingTitle) authPendingTitle.textContent = phase === "signing-in" ? "Signing in securely" :
-      phase === "retry" ? "Your workspace could not be loaded" : "Checking your saved session";
+    if (authPendingTitle) authPendingTitle.textContent = phase === "retry"
+      ? "Your dashboard could not be loaded" : "Loading your dashboard";
     if (authPendingMessage) authPendingMessage.textContent = message || (phase === "signing-in"
-      ? "Please wait while your account is verified." : phase === "retry"
-        ? "Your saved session has been retained. Retry loading your workspace."
-        : "Please wait while your current access is verified.");
+      ? "Signing you in securely. Your dashboard will appear here."
+      : phase === "retry" ? "Your saved session has been retained. Retry loading your dashboard."
+        : "Verifying your access and loading your dashboard.");
+    if (loading) {
+      const markSlow = () => {
+        if (!["checking", "signing-in"].includes(supportPortal.dataset.supportAuthState)) return;
+        if (authPending) authPending.dataset.supportAuthSlow = "true";
+        if (authPendingMessage) authPendingMessage.textContent =
+          "This is taking longer than usual. Your dashboard will appear automatically when verification finishes.";
+        authProgressTimer = null;
+      };
+      const remaining = 5_000 - (performance.now() - authProgressStartedAt);
+      if (remaining <= 0) markSlow();
+      else authProgressTimer = window.setTimeout(markSlow, remaining);
+    }
     if (authRetryButton) authRetryButton.hidden = phase !== "retry";
     const submit = loginForm?.querySelector('button[type="submit"]');
-    if (submit) submit.disabled = phase === "signing-in" || phase === "checking";
+    if (submit) submit.disabled = loading;
+    if (phase === "signing-in") authPendingTitle?.focus({ preventScroll: true });
   };
 
   const supportWorkspaceHash = (clientCode) =>
