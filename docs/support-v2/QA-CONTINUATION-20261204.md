@@ -304,3 +304,93 @@ privileged release preparation and deployment process. No deployment, native
 User/permission change, timer action or message send occurred in this feature
 work. The general Assignee-checkbox and WhatsApp activation dependencies remain
 separate. Later documentation-only commits do not change tested source 5ccb5ece.
+
+
+### Owner-approved release preparation — 5 December 2026
+
+The owner explicitly requested **live kro** for the tested Assignee Dashboard and
+Reports candidate. Production approval is recorded; it is not the remaining
+blocker. The current MCP connection is jimran@abitcons.com with no advertised
+sudo capability and cannot write the root-owned release inputs. No deployment
+was started and no successful release is claimed.
+
+#### Complete candidate bytes verified
+
+At **00:24:31 Asia/Dubai**, a reviewed, bounded candidate-only download completed
+for exact Azure 194 build **10976**, artifact **6196**, source
+**5ccb5ece927480a80cb292e9864f605b5bd7554e**. Fresh Azure build/artifact/seal
+metadata matched the existing approved identity. This closes the earlier
+HTTP-range retrieval limitation for this candidate; the earlier failed range
+observation and review remain preserved.
+
+- Archive: **31,956,652 bytes**, SHA-256
+  **9de7f6b5b754e96d3ec9814e6f4e66836f7fae7a272f05b2bb9d9eb4dc203869**.
+- All **3,493 manifest files / 3,495 ZIP entries** passed exact member-set,
+  per-file length/SHA-256, CRC and safe-path checks.
+- Exact manifest SHA-256:
+  **144eb3d10d0552e50ff054d5819b4ab983bc6c5f33ffb2bee966f5aeb2fa69b0**.
+- Canonical content digest:
+  **14909bb24f3ac2db36494c4c5cd2b0090be1a65026f3d33918cdb23ebc62848b**.
+  The complete SHA256SUMS file matched the packaging contract.
+- Exclusive mode0600 archive and receipt were written in the existing
+  operational logs directory. No extraction, candidate execution, local build
+  or test, root sealing, credential copy or service mutation occurred.
+- Independent helper review resolved guarded receipt reread, raw ZIP-name
+  validation and published archive identity checks before execution.
+  The bounded background job completed with **exit 0**. These owner-writable
+  verification files do not establish privileged custody.
+
+The existing Azure results remain **1,359/1,359 source tests**, workspace 24/24,
+login 10/10 plus immediate-login 5/5, assignment 5/5, installed preview 10/10,
+44 automated component captures and 16 visually reviewed PNGs. No application
+code changed during release preparation.
+
+#### Fresh production and timer preflight
+
+At **00:20:40 Asia/Dubai**, the existing normal Support browser returned HTTP 200
+for health, identifying healthy production **10933 / 7acd033e**. Its authenticated
+Ruman context returned complete available single/multi time state with empty
+active arrays, empty recent unsettled histories, and both ledger-conflict flags
+false. This is one user's normal scoped observation, **not global zero-work
+proof**. No timers or native records were modified; the original tab/session
+was preserved and the temporary read-only tab was closed.
+
+At **00:21:51 Asia/Dubai**, both Support services were active/running with
+NRestarts=0. The public root-owned control plan still bound **10933 / artifact 6162 /
+7acd033e**, SHA-256
+**a9a4bd48f713226cb632e8f22ebdd7337c268c9a256f0bb77581aac8db2c9056**.
+Its historical approved flag does not authorize or identify candidate 10976.
+The current connection cannot write control/configuration/evidence/release
+paths or read the root-only installed upgrade helper.
+
+#### Exact remaining release handoff
+
+The existing privileged release process must obtain a fresh 10933 private
+configuration/reference/unit/helper/state/ledger/writer baseline and **global**
+readiness, then seal the candidate 10976 validation/review/rollback/configuration
+and control plan. Historical 10922-bound preparation scripts cannot be rerun
+unchanged or have their evidence relabelled. Once those gates pass, use the
+existing Azure 196 statePreservingUpgrade with exact source 5ccb5ece, then verify
+the deployed receipt, public runtime/frontend and ordinary Assignee screens.
+Do not queue Azure 196 while its installed plan still points to 10933.
+
+This release preserves existing authorization mode and integration settings.
+General Assignee-checkbox enforcement and WhatsApp activation remain pending.
+No privilege/permission change, live release, timer action or message send
+occurred.
+
+All files below are in /srv/abit-dev-linux/support-portal-dev/logs:
+
+| Evidence | SHA-256 |
+| --- | --- |
+| support-assignee-candidate-10976-byte-verification.json | 20abd582b0e057ea389d19ac60bc90fd111a4f220bf5d2362985ebd23e6721d1 |
+| support-assignee-dashboard-approved-release-capability-20261204T202151Z.json | c648c8dbc67ec427c0684c3573b04e0b5048242d29a17ecccc29cc577d6c11cd |
+| support-assignee-10976-privileged-preparation-handoff.md | 52f525cb06845907e384eeffdfdec58e5ccbe2063493da7ea9e51f7be9f8aa7f |
+| support-assignee-candidate-10976-download-verify.py | c14dfc042e698a16f1c1c42baf29f583b817b044358213b839ae0a6ab76cc470 |
+
+Normal scoped timer/health read:
+support-assignee-dashboard-release-preflight-2026-12-04T20-20-43-296Z.json.
+The immutable prior completed review retains SHA-256
+36f92992e839dcaf3589a68800b2d8ccf2bfc22d45880ceb8d0bd684532206f0;
+this later checkpoint supplies the full byte verification and explicit owner
+release approval without rewriting its historical observations.
