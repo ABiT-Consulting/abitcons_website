@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestSupportApiResponse, withSupportPersonalReadDeadline, SUPPORT_PERSONAL_READ_TIMEOUT_MS, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "../src/support-api-request.js";
+import { requestSupportApiResponse, withSupportPersonalReadDeadline, SUPPORT_PERSONAL_READ_TIMEOUT_MS, SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS, supportApiFallbackRouteKey, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "../src/support-api-request.js";
 
 test("read-only workspace fetch recovers one interrupted connection without changing URL or identity", async () => {
   const calls = [], waits = [], options = { method: "GET", headers: { Authorization: "Bearer synthetic-only" } };
@@ -198,4 +198,28 @@ test("a real personal authorization denial wins before the deadline and keeps it
       async () => { throw denied; }, clock), error => error === denied && error.code === undefined);
     assert.equal(clock.pending.size, 0); assert.equal(caller.signal.aborted, false);
   }
+});
+
+test("only explicit full personal totals receive the bounded 45-second proof budget", async () => {
+  for(const [path,milliseconds] of [["/api/support/my-tasks?include_time=1",45000],
+    ["/api/support/my-tasks?include_time=0",15000],["/api/support/my-tasks",15000],
+    ["/api/support/my-tasks?include_time=1&unexpected=1",15000]]){
+    const clock=readDeadlineClock(),never=deferredRead(),caller=new AbortController();
+    const pending=withSupportPersonalReadDeadline(path,{signal:caller.signal},()=>never.promise,clock);
+    const rejected=assert.rejects(pending,error=>error.code==="SUPPORT_READ_TIMEOUT"&&error.deadlineMs===milliseconds);
+    clock.expire();await rejected;assert.deepEqual(clock.delays,[milliseconds]);assert.equal(caller.signal.aborted,false);
+    never.resolve({});
+  }
+  assert.equal(SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS,45000);
+});
+
+test("PHP overview fallback normalizes only the documented GET time option", () => {
+  assert.equal(supportApiFallbackRouteKey("/api/support/overview?include_time=0"),"/api/support/overview");
+  assert.equal(supportApiFallbackRouteKey("/api/support/overview?include_time=1","GET"),"/api/support/overview");
+  for(const path of ["/api/support/overview?unknown=0","/api/support/overview?include_time=0&extra=1",
+    "/api/support/overview?include_time=0&include_time=0","/api/support/my-tasks?include_time=0"]){
+    assert.equal(supportApiFallbackRouteKey(path),path);
+  }
+  const path="/api/support/overview?include_time=0";
+  assert.equal(supportApiFallbackRouteKey(path,"POST"),path);
 });

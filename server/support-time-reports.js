@@ -89,7 +89,7 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
     if (users.some(user => !allowed.has(user))) fail("Another user's report is not authorized.", 403, "REPORT_DENIED");
     return { proof, users: [...users].sort() };
   };
-  const read = async (scope, input = {}) => {
+  const readScoped = async (scope, input = {}) => {
     const today = new Date(clock()).toLocaleDateString("en-CA", { timeZone: "Asia/Dubai" });
     const filters = filtersOf(input, today), auth = await authorize(scope, filters);
     const [nativeSchema, employeeResult] = await Promise.all([
@@ -305,6 +305,16 @@ export function createSupportTimeReports({ erpSite, providers, clock = Date.now,
       secondsSource: "Verified UTC intervals; ERP decimal hours are separately reconciled presentation values" };
     report.reportHash = hash(report);
     return report;
+  };
+  const read = async (suppliedScope, input = {}) => {
+    // Only this invocation reuses documents; all final native checks stay fresh.
+    const scope = { ...suppliedScope };
+    try {
+      providers.beginReadContext?.(scope);
+      return await readScoped(scope, input);
+    } finally {
+      providers.releaseReadContext?.(scope);
+    }
   };
   return Object.freeze({ read, csv: renderSupportReportCsv, pdf: renderSupportReportPdf });
 }

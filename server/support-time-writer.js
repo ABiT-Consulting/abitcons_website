@@ -45,6 +45,10 @@ export function verifySupportTimesheet(doc, intent, expectedId) {
       nativeDate(line.from_time) === wanted.from_time && nativeDate(line.to_time) === wanted.to_time &&
       line.description === wanted.description && Number.isFinite(num(line.hours)) &&
       (Math.abs(num(line.hours) * 3600 - wanted.hours * 3600) <= 0.001 ||
+       // Native Float serialization may retain six decimal hours even when the
+       // reviewed display precision is lower. Accept only that exact quantized
+       // value; keep the frozen seconds/UTC evidence and every identity check.
+       num(line.hours) === Number(wanted.hours.toFixed(6)) ||
        Number.isInteger(intent.nativeSchema?.hoursPrecision) &&
        Math.abs(num(line.hours) - Number(wanted.hours.toFixed(intent.nativeSchema.hoursPrecision))) < 1e-10));
     if (candidates.length !== 1) return false;

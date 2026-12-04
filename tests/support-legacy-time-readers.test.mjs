@@ -177,3 +177,33 @@ test("reports include single, shared and manual original records once with conse
   assert.equal(own.native.verifiedLegacyDocuments,3);
   assert.ok(Math.abs(own.entries.reduce((sum,row)=>sum+row.seconds,0)-report.totals.erpStoredSeconds)<1e-8);
 });
+
+test("own-time and report invocations isolate concurrent reused input scopes and release every context",async t=>{
+  for(const report of [false,true]){
+    const f=readers(t),providers=report?f.reportProviders:f.ownProviders,active=new Set(),begun=[],released=[];
+    providers.beginReadContext=scope=>{assert.notEqual(scope,f.scope);assert.equal(active.has(scope),false);active.add(scope);begun.push(scope);};
+    providers.releaseReadContext=scope=>{assert.equal(active.delete(scope),true);released.push(scope);};
+    const run=()=>report?f.readReport():f.own(f.scope);
+    const result=await Promise.all([run(),run()]);
+    assert.ok(result.every(row=>row.complete===true));
+    assert.equal(begun.length,2);assert.notEqual(begun[0],begun[1]);
+    assert.equal(released.length,2);assert.equal(active.size,0);
+    await run();assert.equal(begun.length,3);assert.notEqual(begun[2],begun[0]);
+    assert.equal(active.size,0);
+  }
+});
+
+test("own-time and report read contexts are released when fresh final coverage rejects the result",async t=>{
+  for(const report of [false,true]){
+    const f=readers(t),providers=report?f.reportProviders:f.ownProviders,active=new Set(),original=providers.readOwnershipCoverage;
+    let coverageReads=0,releases=0;
+    providers.beginReadContext=scope=>active.add(scope);
+    providers.releaseReadContext=scope=>{assert.equal(active.delete(scope),true);releases++;};
+    providers.readOwnershipCoverage=async(...args)=>{
+      const proof=await original(...args);coverageReads++;
+      return coverageReads===2?{...proof,revision:"changed-final-native-snapshot"}:proof;
+    };
+    await assert.rejects(()=>report?f.readReport():f.own(f.scope),{status:503,complete:false});
+    assert.equal(coverageReads,2);assert.equal(active.size,0);assert.equal(releases,1);
+  }
+});

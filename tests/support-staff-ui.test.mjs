@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, renderSupportMyTasks, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "../src/support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadVerifiedSupportWorkspace, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, createSupportPersonalTotalsCoordinator, mergeSupportPersonalTotals, supportPersonalTimeMessage, ownTaskTime, renderSupportMyTasks, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "../src/support-staff-ui.js";
 import { renderSupportAdminDashboard } from "../src/support-dashboard-ui.js";
 
 const client = { accountKind: "Client", roles: ["Client"], capabilities: ["client:portal", "client:task:create"], erpUser: "client@example.test" };
@@ -163,5 +163,156 @@ test("Client, ordinary Assignee and conflicting row identities cannot show assig
   for (const [overviewIdentity, user] of [[staff, staff], [client, client], [staff, admin], [admin, staff],
     [admin, { isSupportAdmin: true, clientCode: "ADMIN" }]]) {
     assert.doesNotMatch(renderSupportMyTasks(assignmentCatalog(overviewIdentity), user), /data-support-assign-task/);
+  }
+});
+
+const progressiveTaskResponse = (options = {}) => {
+  const row = { id: "TASK-PROGRESSIVE", erpTaskId: "TASK-PROGRESSIVE", title: "Fresh task title", status: "Open",
+    available: true, canStart: true, projectId: "PROJECT-P", application: { id: "APP-P", name: "Progressive app" },
+    ownTimeStatus: options.full ? "verified" : "unavailable", ownTimeSeconds: options.full ? options.seconds ?? 42 : null };
+  return { ...admin, erpSite: "https://progressive.test", ownTimeScopeRevision: options.scope || "a".repeat(64),
+    ownTimeDeferred: !options.full, tasks: [row], catalog: {
+      schemaVersion: "support-personal-catalog-v1", erpSite: "https://progressive.test", erpUser: admin.erpUser,
+      status: "complete", complete: true, freshness: "fresh", readOnly: false, revision: options.full ? "full" : "fast",
+      ownTimeStatus: options.full ? "verified" : "unavailable", verifiedAt: 1700000000000,
+      tasks: [row], projects: [], errors: [], notices: [] } };
+};
+const progressiveWorkspace = response => ({ overview: response, access: supportWorkspaceAccess(response),
+  myTasks: response, myTasksLoading: false, myTasksError: "" });
+const progressiveDeferred = () => { let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject}; };
+
+test("progressive Admin assignment read exposes usable rows without awaiting historical totals", async () => {
+  const paths = [], fast = progressiveTaskResponse();
+  const request = async path => { paths.push(path); return fast; };
+  const overview = await loadSupportWorkspaceOverview(request, { progressiveOwnTime: true });
+  const result = await loadSupportPersonalCatalog(request, overview, { progressiveOwnTime: true });
+  assert.deepEqual(paths, ["/api/support/overview?include_time=0", "/api/support/my-tasks?include_time=0"]);
+  assert.equal(result.myTasksLoading, false); assert.equal(result.myTasks.catalog.tasks.length, 1);
+  const html = renderSupportMyTasks(result.myTasks, fast, "", {}, false, { status: "loading" });
+  assert.match(html, /Fresh task title/); assert.match(html, /Recorded time is loading/);
+  assert.match(html, /data-staff-own-time="TASK-PROGRESSIVE">Loading…/);
+  assert.doesNotMatch(html, /0h 0m 0s/);
+});
+
+test("progressive ordinary Assignee reuses fast overview and Client never requests Staff totals", async () => {
+  const fast = progressiveTaskResponse();
+  const ordinary = { ...fast, ...staff, erpSite: fast.erpSite,
+    catalog: { ...fast.catalog, erpUser: staff.erpUser } };
+  const paths = [];
+  const result = await loadSupportWorkspaceOverview(async path => { paths.push(path); return ordinary; }, { progressiveOwnTime: true });
+  assert.equal(result.myTasks, ordinary); assert.equal(result.myTasksLoading, false);
+  assert.deepEqual(paths, ["/api/support/overview?include_time=0"]);
+  const clientPaths = [];
+  const clientResult = await loadSupportWorkspaceOverview(async path => { clientPaths.push(path); return client; }, { progressiveOwnTime: true });
+  const totals = createSupportPersonalTotalsCoordinator({ request: () => assert.fail("Client Staff request") });
+  await totals.update(clientResult, { sessionToken: "synthetic-client" });
+  assert.equal(clientResult.overview, client); assert.equal(clientResult.myTasks, null);
+  assert.deepEqual(clientPaths, ["/api/support/overview?include_time=0"]);
+});
+
+test("time merge retains current assignment and row metadata instead of publishing slow response fields", () => {
+  const base = progressiveTaskResponse(), full = progressiveTaskResponse({ full: true, seconds: 90 });
+  full.tasks[0] = { ...full.tasks[0], title: "Slow old title", canStart: false };
+  full.catalog.tasks[0] = full.tasks[0];
+  const merged = mergeSupportPersonalTotals(base, full);
+  assert.equal(merged.tasks[0].title, "Fresh task title"); assert.equal(merged.tasks[0].canStart, true);
+  assert.equal(merged.catalog.tasks[0].ownTimeSeconds, 90); assert.equal(merged.catalog.revision, "fast");
+  assert.equal(mergeSupportPersonalTotals(base, { ...full, ownTimeScopeRevision: "b".repeat(64) }), null);
+  assert.throws(() => mergeSupportPersonalTotals(base, { ...full, roles: ["Assignee"], capabilities: staff.capabilities }),
+    { status: 409, code: "SUPPORT_ROLE_CHANGED" });
+});
+
+test("one in-flight totals proof is shared across same-scope refresh generations and publishes only latest metadata", async () => {
+  const gate = progressiveDeferred(), published = [], calls = [];
+  let firstCurrent = true;
+  const coordinator = createSupportPersonalTotalsCoordinator({ request: (path, options) => { calls.push({path,options}); return gate.promise; },
+    onChange: (result,state) => published.push({result,state}) });
+  const fast = progressiveTaskResponse(), next = structuredClone(fast);
+  next.tasks[0].title = "Latest title"; next.catalog.tasks[0].title = "Latest title";
+  const first = coordinator.update(progressiveWorkspace(fast), { sessionToken: "synthetic", isCurrent: () => firstCurrent });
+  firstCurrent = false;
+  const second = coordinator.update(progressiveWorkspace(next), { sessionToken: "synthetic", refresh: true });
+  assert.equal(first, second); await Promise.resolve(); assert.equal(calls.length, 1);
+  gate.resolve(progressiveTaskResponse({full:true})); await first;
+  assert.equal(published.at(-1).result.myTasks.tasks[0].title, "Latest title");
+  assert.equal(published.at(-1).state.status, "verified"); assert.equal(calls[0].options.signal.aborted, false);
+});
+
+test("same-scope background refresh reuses as-of display for five minutes and explicit Refresh revalidates", async () => {
+  let clock = 1000, calls = 0; const shown = [];
+  const coordinator = createSupportPersonalTotalsCoordinator({ now: () => clock,
+    request: async () => { calls++; return progressiveTaskResponse({full:true,seconds:calls}); },
+    onChange: (result,state) => shown.push({result,state}) });
+  const workspace = progressiveWorkspace(progressiveTaskResponse());
+  await coordinator.update(workspace,{sessionToken:"synthetic"});
+  clock += 60000; await coordinator.update(workspace,{sessionToken:"synthetic"});
+  assert.equal(calls,1); assert.match(supportPersonalTimeMessage(shown.at(-1).state), /verified at/);
+  await coordinator.update(workspace,{sessionToken:"synthetic",refresh:true}); assert.equal(calls,2);
+  clock += 300001; await coordinator.update(workspace,{sessionToken:"synthetic"}); assert.equal(calls,3);
+});
+
+test("confirmed native write invalidates older in-flight totals and starts exactly one later proof", async () => {
+  const old = progressiveDeferred(), next = progressiveDeferred(), secondStarted = progressiveDeferred();
+  let calls=0; const shown=[];
+  const coordinator=createSupportPersonalTotalsCoordinator({
+    request: () => { calls++; if(calls===1)return old.promise;secondStarted.resolve();return next.promise; },
+    onChange:(result,state)=>shown.push({result,state}) });
+  const workspace=progressiveWorkspace(progressiveTaskResponse());
+  const first=coordinator.update(workspace,{sessionToken:"synthetic"});await Promise.resolve();
+  coordinator.invalidate();coordinator.update(workspace,{sessionToken:"synthetic"});
+  old.resolve(progressiveTaskResponse({full:true,seconds:1}));await secondStarted.promise;
+  assert.equal(shown.some(row=>row.state.status==="verified"),false);
+  next.resolve(progressiveTaskResponse({full:true,seconds:2}));await first;
+  assert.equal(calls,2);assert.equal(shown.at(-1).result.myTasks.catalog.tasks[0].ownTimeSeconds,2);
+});
+
+test("superseded token or assignment scope cannot publish a late proof or erase fresh task data", async () => {
+  const old=progressiveDeferred(), shown=[], requests=[];
+  const coordinator=createSupportPersonalTotalsCoordinator({request:(path,options)=>{
+    requests.push(options);return requests.length===1?old.promise:Promise.resolve(progressiveTaskResponse({full:true,scope:"b".repeat(64)}));},
+    onChange:(result,state)=>shown.push({result,state})});
+  const first=coordinator.update(progressiveWorkspace(progressiveTaskResponse()),{sessionToken:"old"});await Promise.resolve();
+  const second=coordinator.update(progressiveWorkspace(progressiveTaskResponse({scope:"b".repeat(64)})),{sessionToken:"new"});
+  await second;const count=shown.length;
+  old.resolve(progressiveTaskResponse({full:true}));await first;
+  assert.equal(shown.length,count);assert.equal(requests[0].signal.aborted,true);
+  assert.equal(shown.at(-1).result.myTasks.ownTimeScopeRevision,"b".repeat(64));
+});
+
+test("totals timeout keeps task rows available, stops loading and allows explicit retry without silent refresh storms", async () => {
+  let calls=0;const shown=[];
+  const coordinator=createSupportPersonalTotalsCoordinator({now:()=>1000,request:async()=>{
+    calls++;if(calls===1)throw Object.assign(new Error("Recorded time timed out. Select Refresh to retry."),{code:"SUPPORT_READ_TIMEOUT"});
+    return progressiveTaskResponse({full:true,seconds:0});},onChange:(result,state)=>shown.push({result,state})});
+  const workspace=progressiveWorkspace(progressiveTaskResponse());
+  await coordinator.update(workspace,{sessionToken:"synthetic"});
+  assert.equal(shown.at(-1).state.loading,false);assert.equal(shown.at(-1).state.status,"unavailable");
+  assert.equal(shown.at(-1).result.myTasks.catalog.tasks.length,1);
+  assert.equal(ownTaskTime(shown.at(-1).result.myTasks.catalog.tasks[0]),"Unavailable");
+  await coordinator.update(workspace,{sessionToken:"synthetic"});assert.equal(calls,1);
+  await coordinator.update(workspace,{sessionToken:"synthetic",refresh:true});assert.equal(calls,2);
+  assert.equal(ownTaskTime(shown.at(-1).result.myTasks.catalog.tasks[0]),"0h 0m 0s");
+});
+
+test("supplemental identity rejection uses access-loss handling and never displays cached totals as authorization", async () => {
+  for(const status of [401,403,409]){
+    const denied=[],shown=[];
+    const coordinator=createSupportPersonalTotalsCoordinator({request:async()=>{throw Object.assign(new Error("Denied"),{status});},
+      onChange:(result,state)=>shown.push(state)});
+    await coordinator.update(progressiveWorkspace(progressiveTaskResponse()),{sessionToken:"synthetic",onAccessLost:error=>denied.push(error)});
+    assert.deepEqual(denied.map(error=>error.status),[status]);assert.equal(shown.some(state=>state.status==="verified"),false);
+  }
+});
+
+test("supplement with unavailable or malformed time never manufactures a zero and assignment mismatch requires refresh", async () => {
+  for(const mode of ["unavailable","negative","scope"]){
+    const shown=[],full=progressiveTaskResponse({full:true});
+    if(mode==="unavailable"){full.catalog.ownTimeStatus="unavailable";full.catalog.tasks[0].ownTimeStatus="unavailable";}
+    if(mode==="negative")full.catalog.tasks[0].ownTimeSeconds=-1;
+    if(mode==="scope")full.ownTimeScopeRevision="c".repeat(64);
+    const coordinator=createSupportPersonalTotalsCoordinator({request:async()=>full,onChange:(result,state)=>shown.push({result,state})});
+    await coordinator.update(progressiveWorkspace(progressiveTaskResponse()),{sessionToken:"synthetic"});
+    assert.equal(shown.at(-1).state.status,"unavailable");
+    assert.equal(ownTaskTime(shown.at(-1).result.myTasks.catalog.tasks[0]),"Unavailable");
   }
 });

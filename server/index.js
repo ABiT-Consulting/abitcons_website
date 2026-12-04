@@ -23,6 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
 import { readSupportAssignmentContract } from "./support-assignment-config.js";
 import { configuredDevPulseFactory } from "./support-devpulse-config.js";
+import { supportPersonalReadOptions } from "./support-assignment-catalog.js";
 import { createSupportV2Routes, supportWorkspaceErrorFields } from "./support-v2-routes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1355,10 +1356,10 @@ const handleSocialAuth = async (request, response) => {
   sendJson(response, created ? 201 : 200, { user: toPublicUser(user, sessionToken) });
 };
 
-const handleSupportOverview = async (request, response) => {
+const handleSupportOverview = async (request, response, requestUrl) => {
   if (erpSupport.enabled) {
     try {
-      sendJson(response, 200, await erpSupport.overview(request));
+      sendJson(response, 200, await erpSupport.overview(request, supportPersonalReadOptions(requestUrl)));
     } catch (error) {
       sendJson(response, error.status || 500, {
         error: error instanceof Error ? error.message : "ERP support overview could not be loaded.",
@@ -1501,7 +1502,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (requestUrl.pathname === "/api/support/overview" && request.method === "GET") {
-      await handleSupportOverview(request, response);
+      await handleSupportOverview(request, response, requestUrl);
       return;
     }
 

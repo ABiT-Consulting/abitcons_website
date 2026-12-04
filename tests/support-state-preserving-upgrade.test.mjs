@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment } from "../scripts/support-state-preserving-upgrade.mjs";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { verifySupportTimesheet } from "../server/support-time-writer.js";
+import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -494,4 +497,325 @@ test("invalid optional Assistant plan is rejected before the release can read pr
   assert.throws(() => validateStatePreservingUpgradePlan(f.upgrade, NOW), error => error.code === "ASSISTANT_REFERENCE_SCOPE_INVALID");
   delete f.upgrade.assistantReferenceAmendment.configurationSha256;
   assert.throws(() => validateStatePreservingUpgradePlan(f.upgrade, NOW), error => error.code === "ASSISTANT_AMENDMENT_INVALID");
+});
+
+
+const STOPPED_PURPOSE = "SUPPORT_STOPPED_NATIVE_SAVE_PRECISION";
+const STOPPED_ID = "11111111-2222-4333-8444-555555555555";
+const STOPPED_USER = "qa-stopped@example.test";
+const STOPPED_TS = "TS-QA-STOPPED";
+const digestBytes = bytes => createHash("sha256").update(bytes).digest("hex");
+function stoppedFixture() {
+  const upgrade = plan();
+  Object.assign(upgrade.ledger, { ledgerId: "qa-ledger", writerId: "qa-writer",
+    identity: { device: "1", inode: "101", uid: 999 }, ownerIdentity: { device: "1", inode: "102", uid: 999 } });
+  const start = NOW - 1600000, end = start + 1546000;
+  const correlation = "[Support time: " + STOPPED_ID + "]";
+  const body = { doctype: "Timesheet", docstatus: 0, company: "QA COMPANY", employee: "EMP-QA",
+    user: STOPPED_USER, time_logs: [{ task: "TASK-QA", project: "PROJECT-QA", activity_type: "Development",
+      from_time: "2026-12-03 23:33:20", to_time: "2026-12-03 23:59:06", hours: 1546 / 3600,
+      is_billable: 0, description: "QA frozen work\n" + correlation + "\n[Support UTC " +
+        new Date(start).toISOString() + " / " + new Date(end).toISOString() + "]" }] };
+  const sessionRow = { id: STOPPED_ID, user: STOPPED_USER, task: "TASK-QA", project: "PROJECT-QA",
+    activity: "Development", status: "needs_review", started_ms: start, ended_ms: end, elapsed_ms: 1546000,
+    active_since_ms: null, timesheet: null, error_code: "NATIVE_TIME_MISMATCH", updated_ms: end + 1000 };
+  const saveRow = { session_id: STOPPED_ID, erp_site: "https://erp.abit.ai", erp_user: STOPPED_USER,
+    body_json: JSON.stringify(body), body_hash: digestBytes(JSON.stringify(body)), correlation, seconds: 1546,
+    state: "UNCERTAIN", timesheet: STOPPED_TS, created_ms: end, updated_ms: end + 1000,
+    native_schema_json: JSON.stringify({ erpSite: "https://erp.abit.ai", hoursPrecision: 3, timeZone: "America/Adak" }),
+    segments_json: JSON.stringify([{ fromMs: start, toMs: end }]) };
+  const doc = { ...structuredClone(body), name: STOPPED_TS, total_billable_hours: 0 };
+  doc.time_logs[0].hours = 0.429444;
+  const evidence = { version: 1, purpose: STOPPED_PURPOSE,
+    capturedAt: new Date(NOW - 1000).toISOString(), expiresAt: new Date(NOW + 29 * 60000).toISOString(),
+    erpSite: "https://erp.abit.ai", erpUser: STOPPED_USER, sessionId: STOPPED_ID, timesheetId: STOPPED_TS,
+    sourceRevision: SOURCE, buildId: upgrade.buildId, artifactDigest: upgrade.artifactDigest,
+    priorSourceRevision: PRIOR, priorBuildId: upgrade.prior.buildId,
+    ledger: structuredClone(Object.fromEntries(["path", "ledgerId", "writerId", "identity", "ownerIdentity"].map(key => [key, upgrade.ledger[key]]))),
+    readOnly: true, nativeWrites: 0, databaseWrites: 0, servicesChanged: 0,
+    nativeRead: { method: "GET", doctype: "Timesheet", name: STOPPED_TS, httpStatus: 200 },
+    nativeLookup: { method: "GET", doctype: "Timesheet",
+      filters: [["Timesheet Detail", "description", "like", "%" + correlation + "%"]],
+      httpStatus: 200, complete: true, matchingTimesheetIds: [STOPPED_TS] },
+    sessionRow, saveRow, nativeDocumentJson: JSON.stringify(doc), candidateVerifierSha256: HASH,
+    candidateVerificationAccepted: true, priorVerificationAccepted: false };
+  upgrade.stoppedSavedPrecisionException = { version: 1, purpose: STOPPED_PURPOSE,
+    erpSite: evidence.erpSite, erpUser: STOPPED_USER, sessionId: STOPPED_ID, timesheetId: STOPPED_TS,
+    evidencePath: "/opt/abit-support/evidence/support-stopped-save-precision-12002-aaaaaaaa.json",
+    evidenceSha256: HASH, sessionRowSha256: HASH, saveRowSha256: HASH, frozenBodySha256: HASH,
+    nativeDocumentSha256: HASH, candidateVerifierSha256: HASH };
+  const review = { approved: true, sourceRevision: SOURCE, buildId: upgrade.buildId, artifactId: upgrade.artifactId };
+  const f = { upgrade, review, evidence, evidenceUid: 0, evidenceMode: 0o400,
+    candidateVerifierSha256: HASH, verifyCandidate: verifySupportTimesheet };
+  f.seal = () => {
+    const a = upgrade.stoppedSavedPrecisionException;
+    a.sessionRowSha256 = supportStoppedSaveRowSha256(evidence.sessionRow);
+    a.saveRowSha256 = supportStoppedSaveRowSha256(evidence.saveRow);
+    a.frozenBodySha256 = digestBytes(evidence.saveRow.body_json);
+    a.nativeDocumentSha256 = digestBytes(evidence.nativeDocumentJson);
+    f.evidenceBytes = Buffer.from(JSON.stringify(evidence) + "\n");
+    a.evidenceSha256 = digestBytes(f.evidenceBytes);
+    review.stoppedSavedPrecisionException = structuredClone(a);
+  };
+  f.seal(); return f;
+}
+const stoppedDenied = (change, code, reseal = false) => {
+  const f = stoppedFixture(); change(f); if (reseal) f.seal();
+  assert.throws(() => validateSupportStoppedSavedPrecisionException(f, NOW), error => error.code === code, code);
+};
+const changeNative = (f, change) => {
+  const doc = JSON.parse(f.evidence.nativeDocumentJson); change(doc); f.evidence.nativeDocumentJson = JSON.stringify(doc);
+};
+const changeFrozen = (f, change) => {
+  const body = JSON.parse(f.evidence.saveRow.body_json); change(body);
+  f.evidence.saveRow.body_json = JSON.stringify(body); f.evidence.saveRow.body_hash = digestBytes(f.evidence.saveRow.body_json);
+};
+
+test("stopped precision exception admits one exact stopped native-saved intent without acknowledging or mutating it", () => {
+  const f = stoppedFixture(), original = JSON.stringify({ upgrade: f.upgrade, review: f.review, evidence: f.evidence });
+  const result = validateSupportStoppedSavedPrecisionException(f, NOW);
+  assert.equal(result.sessionId, STOPPED_ID); assert.equal(result.timesheetId, STOPPED_TS);
+  assert.equal(result.preserved, true); assert.equal(result.nativeWrites, 0); assert.equal(result.replayed, false);
+  assert.equal(result.businessCompletionVerified, false); assert.equal(Object.isFrozen(result), true);
+  assert.equal(JSON.stringify({ upgrade: f.upgrade, review: f.review, evidence: f.evidence }), original);
+  assert.equal(validateStatePreservingUpgradePlan(f.upgrade, NOW).buildId, 12002);
+  const ordinary = plan(); assert.equal(Object.hasOwn(ordinary, "stoppedSavedPrecisionException"), false);
+  assert.equal(validateStatePreservingUpgradePlan(ordinary, NOW).buildId, 12002);
+});
+
+test("stopped precision optional plan refuses broad flags malformed identities and unbound paths", () => {
+  for (const change of [
+    f => { f.upgrade.stoppedSavedPrecisionException = null; },
+    f => { f.upgrade.stoppedSavedPrecisionException.allowAnyPending = true; },
+    f => { delete f.upgrade.stoppedSavedPrecisionException.nativeDocumentSha256; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_EXCEPTION_INVALID");
+  for (const change of [
+    f => { f.upgrade.stoppedSavedPrecisionException.erpSite = "https://another.example"; },
+    f => { f.upgrade.stoppedSavedPrecisionException.erpUser = " " + STOPPED_USER; },
+    f => { f.upgrade.stoppedSavedPrecisionException.sessionId = "any"; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_SCOPE_INVALID");
+  stoppedDenied(f => { f.upgrade.stoppedSavedPrecisionException.evidencePath = "/tmp/proof.json"; }, "STOPPED_SAVE_EVIDENCE_PATH_INVALID");
+  stoppedDenied(f => { f.upgrade.stoppedSavedPrecisionException.nativeDocumentSha256 = "none"; }, "STOPPED_SAVE_HASH_REQUIRED");
+});
+
+test("stopped precision exception requires an exact approved source build artifact and review binding", () => {
+  for (const change of [
+    f => { delete f.review.stoppedSavedPrecisionException; },
+    f => { f.review.stoppedSavedPrecisionException.sessionRowSha256 = HASH; },
+    f => { f.review.approved = false; }, f => { f.review.sourceRevision = PRIOR; },
+    f => { f.review.buildId--; }, f => { f.review.artifactId++; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_REVIEW_NOT_BOUND");
+  for (const change of [
+    f => { f.evidence.sourceRevision = PRIOR; }, f => { f.evidence.buildId--; },
+    f => { f.evidence.artifactDigest = "e".repeat(64); },
+    f => { f.evidence.priorSourceRevision = SOURCE; }, f => { f.evidence.priorBuildId--; },
+    f => { f.evidence.erpUser = "other@example.test"; }, f => { f.evidence.erpSite = "https://other.example"; },
+    f => { f.evidence.sessionId = "other"; }, f => { f.evidence.timesheetId = "other"; },
+    f => { f.evidence.readOnly = false; }, f => { f.evidence.nativeWrites = 1; },
+    f => { f.evidence.databaseWrites = 1; }, f => { f.evidence.servicesChanged = 1; },
+    f => { f.evidence.candidateVerificationAccepted = false; }, f => { f.evidence.priorVerificationAccepted = true; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_EVIDENCE_SCOPE_INVALID", true);
+});
+
+test("stopped precision evidence requires root-only exact bytes and unchanged ledger identity", () => {
+  for (const change of [f => { f.evidenceUid = 999; }, f => { f.evidenceMode = 0o640; }, f => { f.evidenceMode = 0o644; }])
+    stoppedDenied(change, "STOPPED_SAVE_EVIDENCE_OWNER_INVALID");
+  stoppedDenied(f => { f.evidenceBytes = Buffer.concat([f.evidenceBytes, Buffer.from(" ")]); }, "STOPPED_SAVE_EVIDENCE_HASH_MISMATCH");
+  stoppedDenied(f => { f.evidence.ledger.identity.inode = "999"; }, "STOPPED_SAVE_LEDGER_NOT_BOUND", true);
+  stoppedDenied(f => { f.evidence.ledger.ownerIdentity = { device: "1", inode: "999", uid: 999 }; }, "STOPPED_SAVE_LEDGER_NOT_BOUND", true);
+  stoppedDenied(f => { f.evidence.extra = true; }, "STOPPED_SAVE_EVIDENCE_SHAPE_INVALID", true);
+  stoppedDenied(f => { f.evidence.sessionRow.updated_ms++; f.evidenceBytes = Buffer.from(JSON.stringify(f.evidence));
+    f.upgrade.stoppedSavedPrecisionException.evidenceSha256 = digestBytes(f.evidenceBytes);
+    f.review.stoppedSavedPrecisionException = structuredClone(f.upgrade.stoppedSavedPrecisionException); },
+  "STOPPED_SAVE_ROW_HASH_MISMATCH");
+});
+
+test("stopped precision proof expires within thirty minutes and rejects future stale or invalid capture", () => {
+  for (const change of [
+    f => { f.evidence.capturedAt = new Date(NOW + 1).toISOString(); },
+    f => { f.evidence.expiresAt = new Date(NOW).toISOString(); },
+    f => { f.evidence.expiresAt = new Date(Date.parse(f.evidence.capturedAt) + 1800001).toISOString(); },
+    f => { f.evidence.capturedAt = "invalid"; }, f => { f.evidence.expiresAt = "invalid"; },
+    f => { f.evidence.capturedAt = new Date(NOW - 1800001).toISOString(); },
+  ]) stoppedDenied(change, "STOPPED_SAVE_EVIDENCE_STALE", true);
+  const f = stoppedFixture();
+  assert.throws(() => validateSupportStoppedSavedPrecisionException(f, NaN), e => e.code === "STOPPED_SAVE_EVIDENCE_STALE");
+});
+
+test("stopped precision admission requires a complete unique native correlation GET and exact document GET", () => {
+  for (const change of [
+    f => { f.evidence.nativeLookup.matchingTimesheetIds.push("TS-OTHER"); },
+    f => { f.evidence.nativeLookup.matchingTimesheetIds = []; },
+    f => { f.evidence.nativeLookup.matchingTimesheetIds = ["TS-OTHER"]; },
+    f => { f.evidence.nativeLookup.complete = false; },
+    f => { f.evidence.nativeLookup.method = "POST"; },
+    f => { f.evidence.nativeLookup.httpStatus = 404; },
+    f => { f.evidence.nativeLookup.filters[0][3] = "%some other correlation%"; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_NATIVE_MATCH_NOT_UNIQUE", true);
+  for (const change of [
+    f => { f.evidence.nativeRead.method = "POST"; }, f => { f.evidence.nativeRead.name = "TS-OTHER"; },
+    f => { f.evidence.nativeRead.httpStatus = 403; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_NATIVE_READ_INVALID", true);
+});
+
+test("stopped precision admission refuses active resumed completed or nonprecision sessions and altered frozen saves", () => {
+  for (const change of [
+    f => { f.evidence.sessionRow.status = "running"; }, f => { f.evidence.sessionRow.active_since_ms = NOW; },
+    f => { f.evidence.sessionRow.status = "completed"; }, f => { f.evidence.sessionRow.timesheet = STOPPED_TS; },
+    f => { f.evidence.sessionRow.error_code = "OTHER"; }, f => { f.evidence.sessionRow.elapsed_ms++; },
+    f => { f.evidence.sessionRow.ended_ms++; }, f => { f.evidence.sessionRow.user = "another@example.test"; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_SESSION_NOT_STOPPED", true);
+  for (const change of [
+    f => { f.evidence.saveRow.state = "PENDING"; }, f => { f.evidence.saveRow.state = "DISPATCHED"; },
+    f => { f.evidence.saveRow.timesheet = "TS-OTHER"; }, f => { f.evidence.saveRow.seconds++; },
+    f => { f.evidence.saveRow.erp_user = "another@example.test"; }, f => { f.evidence.saveRow.body_hash = HASH; },
+  ]) stoppedDenied(change, "STOPPED_SAVE_INTENT_INVALID", true);
+  stoppedDenied(f => { f.evidence.saveRow.segments_json = JSON.stringify([{ fromMs: NOW - 2000, toMs: NOW - 1000 }]); },
+    "STOPPED_SAVE_FROZEN_SCOPE_INVALID", true);
+  stoppedDenied(f => changeFrozen(f, body => { body.time_logs[0].description = "missing frozen UTC"; }),
+    "STOPPED_SAVE_FROZEN_INTERVAL_INVALID", true);
+});
+
+test("stopped precision candidate still enforces Draft owner company project dates descriptions and nonbillable values", () => {
+  for (const change of [
+    doc => { doc.docstatus = 1; }, doc => { doc.user = "other@example.test"; },
+    doc => { doc.company = "OTHER"; }, doc => { doc.employee = "OTHER"; },
+    doc => { doc.name = "TS-OTHER"; }, doc => { doc.total_billable_hours = 1; },
+    doc => { doc.time_logs[0].task = "OTHER"; }, doc => { doc.time_logs[0].project = "OTHER"; },
+    doc => { doc.time_logs[0].activity_type = "OTHER"; }, doc => { doc.time_logs[0].from_time += "x"; },
+    doc => { doc.time_logs[0].to_time += "x"; }, doc => { doc.time_logs[0].description += "x"; },
+    doc => { doc.time_logs[0].is_billable = 1; }, doc => { doc.time_logs[0].billable_hours = 1; },
+    doc => { doc.time_logs.push({ ...doc.time_logs[0] }); }, doc => { doc.time_logs[0].hours += 1 / 3600; },
+  ]) stoppedDenied(f => changeNative(f, change), "STOPPED_SAVE_CANDIDATE_REJECTED", true);
+  stoppedDenied(f => { f.verifyCandidate = () => false; }, "STOPPED_SAVE_CANDIDATE_REJECTED");
+  stoppedDenied(f => { f.candidateVerifierSha256 = "f".repeat(64); }, "STOPPED_SAVE_CANDIDATE_NOT_BOUND");
+  stoppedDenied(f => { f.evidence.candidateVerifierSha256 = "f".repeat(64); }, "STOPPED_SAVE_CANDIDATE_NOT_BOUND", true);
+});
+
+test("stopped precision allowance is unavailable when exact or declared precision already verified", () => {
+  for (const hours of [1546 / 3600, 0.429]) stoppedDenied(f => changeNative(f, doc => { doc.time_logs[0].hours = hours; }),
+    "STOPPED_SAVE_NOT_PRECISION_ONLY", true);
+  stoppedDenied(f => { const schema = JSON.parse(f.evidence.saveRow.native_schema_json);
+    schema.hoursPrecision = 6; f.evidence.saveRow.native_schema_json = JSON.stringify(schema); },
+  "STOPPED_SAVE_FROZEN_SCOPE_INVALID", true);
+});
+
+// Execute the actual embedded Python gate functions in CI, without calling its root
+// entry point or touching files, services, SQLite, network or native business state.
+function pythonLedgerGates(cases) {
+  const source = readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs", import.meta.url), "utf8");
+  const mark = "const LEDGER_PROOF=String.raw" + String.fromCharCode(96);
+  const python = source.slice(source.indexOf(mark) + mark.length, source.indexOf("\ntry:main()", source.indexOf(mark)));
+  const harness = "\npayload=json.loads(sys.stdin.read())\noutputs=[]\nfor c in payload:\n try:\n  if c['kind']=='rows':value=settled_state_gate(c['table'],c['column'],set(c['allowed']),c['rows'],c.get('exception'))\n  elif c['kind']=='shutdown':value=shutdown_work_gate(c['receipt'],c.get('exception'))\n  elif c['kind']=='preservation':same_work(c['before'],c['after']);value=True\n  else:raise RuntimeError('TEST_CASE_INVALID')\n  outputs.append({'ok':True,'value':value})\n except Exception as e:outputs.append({'ok':False,'code':str(e)})\nprint(json.dumps(outputs))\n";
+  return JSON.parse(execFileSync("python3", ["-c", python + harness], {
+    input: JSON.stringify(cases), encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] }));
+}
+function rowCase(f, table, rows, exception = f.upgrade.stoppedSavedPrecisionException) {
+  return { kind: "rows", table, column: table === "support_timer_saves" ? "state" : "status",
+    allowed: table === "support_timer_saves" ? ["VERIFIED", "ZERO_DURATION"] : ["completed", "discarded"], rows, exception };
+}
+
+test("actual ledger gate preserves default rejection and permits only the exact two reviewed stopped rows", () => {
+  const f = stoppedFixture(), s = f.evidence.sessionRow, v = f.evidence.saveRow;
+  const [normal, blockedSession, blockedSave, approvedSession, approvedSave] = pythonLedgerGates([
+    rowCase(f, "sessions", [{ id: "old", status: "completed", active_since_ms: null }], null),
+    rowCase(f, "sessions", [s], null), rowCase(f, "support_timer_saves", [v], null),
+    rowCase(f, "sessions", [s]), rowCase(f, "support_timer_saves", [v]),
+  ]);
+  assert.equal(normal.ok, true); assert.equal(blockedSession.code, "UNSETTLED_OR_UNKNOWN_SESSIONS");
+  assert.equal(blockedSave.code, "UNSETTLED_OR_UNKNOWN_SUPPORT_TIMER_SAVES");
+  assert.deepEqual(approvedSession.value, { needs_review: 1 }); assert.deepEqual(approvedSave.value, { UNCERTAIN: 1 });
+});
+
+test("actual ledger gate rejects every extra pending row active clock and changed reviewed row", () => {
+  const f = stoppedFixture(), s = f.evidence.sessionRow, v = f.evidence.saveRow;
+  const cases = [
+    rowCase(f, "sessions", [s, { ...s, id: "other" }]), rowCase(f, "support_timer_saves", [v, { ...v, session_id: "other" }]),
+    rowCase(f, "sessions", []), rowCase(f, "support_timer_saves", []),
+    rowCase(f, "sessions", [{ ...s, active_since_ms: NOW }]),
+    rowCase(f, "sessions", [s, { id: "complete-but-active", status: "completed", active_since_ms: NOW }]),
+    rowCase(f, "shared_sessions", [{ status: "running", active_since_ms: NOW }]),
+    rowCase(f, "sessions", [{ ...s, updated_ms: s.updated_ms + 1 }]),
+    rowCase(f, "support_timer_saves", [{ ...v, updated_ms: v.updated_ms + 1 }]),
+    rowCase(f, "shared_sessions", [{ status: "needs_review", active_since_ms: null }]),
+    { kind: "rows", table: "support_manual_intakes", column: "state", allowed: ["RECORDED"], rows: [{ state: "PENDING" }], exception: f.upgrade.stoppedSavedPrecisionException },
+    rowCase(f, "sessions", [{ ...s, status: null }]),
+  ];
+  const expected = ["STOPPED_SAVE_EXACT_PENDING_ROW_REQUIRED", "STOPPED_SAVE_EXACT_PENDING_ROW_REQUIRED",
+    "STOPPED_SAVE_EXACT_PENDING_ROW_REQUIRED", "STOPPED_SAVE_EXACT_PENDING_ROW_REQUIRED",
+    "ACTIVE_CLOCK_PRESENT", "ACTIVE_CLOCK_PRESENT", "ACTIVE_CLOCK_PRESENT",
+    "STOPPED_SAVE_SESSION_CHANGED", "STOPPED_SAVE_INTENT_CHANGED", "UNSETTLED_OR_UNKNOWN_SHARED_SESSIONS",
+    "UNSETTLED_OR_UNKNOWN_SUPPORT_MANUAL_INTAKES", "STOPPED_SAVE_SESSION_NOT_STOPPED"];
+  assert.deepEqual(pythonLedgerGates(cases).map(row => row.code), expected);
+});
+
+test("actual shutdown gate permits only one unchanged reviewed ID and never pauses any clock", () => {
+  const f = stoppedFixture(), e = f.upgrade.stoppedSavedPrecisionException;
+  const normal = { pausedSingleIds: [], pausedSharedIds: [], unchangedUnsettledIds: [] };
+  const approved = { ...normal, unchangedUnsettledIds: [STOPPED_ID] };
+  const cases = [
+    { kind: "shutdown", receipt: normal }, { kind: "shutdown", receipt: approved, exception: e },
+    { kind: "shutdown", receipt: approved }, { kind: "shutdown", receipt: normal, exception: e },
+    { kind: "shutdown", receipt: { ...approved, unchangedUnsettledIds: [STOPPED_ID, "other"] }, exception: e },
+    { kind: "shutdown", receipt: { ...approved, pausedSingleIds: [STOPPED_ID] }, exception: e },
+    { kind: "shutdown", receipt: { ...approved, pausedSharedIds: ["other"] }, exception: e },
+  ];
+  const result = pythonLedgerGates(cases);
+  assert.deepEqual(result[0], { ok: true, value: [] }); assert.deepEqual(result[1], { ok: true, value: [STOPPED_ID] });
+  assert.deepEqual(result.slice(2).map(x => x.code), ["SHUTDOWN_UNREVIEWED_UNSETTLED_WORK",
+    "SHUTDOWN_UNREVIEWED_UNSETTLED_WORK", "SHUTDOWN_UNREVIEWED_UNSETTLED_WORK",
+    "SHUTDOWN_PAUSED_OR_UNSETTLED_WORK", "SHUTDOWN_PAUSED_OR_UNSETTLED_WORK"]);
+});
+
+test("actual preservation gate still requires every table hash and exact deferred receipt across shutdown", () => {
+  const f = stoppedFixture(), proof = validateSupportStoppedSavedPrecisionException(f, NOW);
+  const before = { preservationSha256: HASH, tables: { sessions: { rows: 1, rowsSha256: HASH } },
+    zeroActiveWork: true, zeroWork: false, deferredReconciliation: proof };
+  const changedRows = structuredClone(before); changedRows.tables.sessions.rowsSha256 = "e".repeat(64);
+  const changedProof = structuredClone(before); changedProof.deferredReconciliation.sessionId = "other";
+  const falseZero = structuredClone(before); falseZero.zeroWork = true;
+  const result = pythonLedgerGates([before, changedRows, changedProof, falseZero].map(after => ({ kind: "preservation", before, after })));
+  assert.equal(result[0].ok, true);
+  assert.deepEqual(result.slice(1).map(x => x.code), ["SETTLED_LEDGER_CHANGED_DURING_UPGRADE", "DEFERRED_RECONCILIATION_CHANGED", "DEFERRED_RECONCILIATION_CHANGED"]);
+});
+
+function receiptWorkGate(receipt, upgrade, statePreserving = true, menuDownloads = false) {
+  const text = readFileSync(new URL("../azure-pipelines-support-linux-deploy.yml", import.meta.url), "utf8");
+  const start = text.indexOf("// BEGIN SAME_LEDGER_WORK_RECEIPT_GATE"), end = text.indexOf("// END SAME_LEDGER_WORK_RECEIPT_GATE");
+  assert.ok(start >= 0 && end > start);
+  const code = text.slice(start, end);
+  return new Function("assert", "receipt", "plan", "statePreserving", "menuDownloads", code)(
+    assert, receipt, upgrade, statePreserving, menuDownloads);
+}
+const ordinaryWorkReceipt = () => ({ timerMode: "PRODUCTION_HANDOFF", sameLedgerVerified: true,
+  ownerIdentityPreserved: true, zeroWorkGatePassed: true, noUserTimerPaused: true, retirementVerified: true, packageAssetsVerified: true });
+
+test("Azure196 actual receipt gate keeps ordinary and historical menu zero-work acceptance unchanged", () => {
+  receiptWorkGate(ordinaryWorkReceipt(), plan());
+  receiptWorkGate(ordinaryWorkReceipt(), plan(), false, true);
+  for (const change of [r => { r.zeroWorkGatePassed = false; }, r => { r.noUserTimerPaused = false; },
+    r => { r.deferredReconciliation = { sessionId: STOPPED_ID }; }]) {
+    const receipt = ordinaryWorkReceipt(); change(receipt);
+    assert.throws(() => receiptWorkGate(receipt, plan()));
+    assert.throws(() => receiptWorkGate(receipt, plan(), false, true));
+  }
+});
+
+test("Azure196 actual exception receipt requires zero active work and exact bound unreplayed deferred proof", () => {
+  const f = stoppedFixture();
+  const receipt = { ...ordinaryWorkReceipt(), zeroWorkGatePassed: false, zeroActiveWorkGatePassed: true,
+    deferredReconciliation: validateSupportStoppedSavedPrecisionException(f, NOW) };
+  receiptWorkGate(receipt, f.upgrade);
+  for (const change of [
+    r => { r.zeroWorkGatePassed = true; }, r => { r.zeroActiveWorkGatePassed = false; },
+    r => { delete r.deferredReconciliation; }, r => { r.deferredReconciliation.evidenceSha256 = "e".repeat(64); },
+    r => { r.deferredReconciliation.sessionId = "other"; }, r => { r.deferredReconciliation.nativeWrites = 1; },
+    r => { r.deferredReconciliation.replayed = true; }, r => { r.deferredReconciliation.businessCompletionVerified = true; },
+    r => { r.deferredReconciliation.preserved = false; }, r => { r.deferredReconciliation.extraAllowance = true; },
+    r => { r.noUserTimerPaused = false; }, r => { r.sameLedgerVerified = false; },
+  ]) {
+    const modified = structuredClone(receipt); change(modified);
+    assert.throws(() => receiptWorkGate(modified, f.upgrade));
+  }
+  assert.throws(() => receiptWorkGate(receipt, f.upgrade, false, true));
 });

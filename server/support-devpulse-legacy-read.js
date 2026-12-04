@@ -304,7 +304,7 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
       return {nativeDetailId:native.name,fromMs:parseNativeDateTime(line.from_time,config.sourceTimeZone),
         toMs:parseNativeDateTime(line.to_time,config.sourceTimeZone)};
     });
-    issued.set(proof,{erpSite:config.erpSite,user:row.user,company:doc.company,timesheetId:id,nativeFingerprint,
+    issued.set(proof,{erpSite:config.erpSite,user:row.user,company:doc.company,timesheetId:id,nativeFingerprint,sourceId,originalHash,
       sourceIntervals,sourceTimeZone:config.sourceTimeZone});
     return {...doc,legacyOwnership:proof};
   };
@@ -404,7 +404,7 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
         formatNativeDateTime(parseNativeDateTime(line.to_time,config.sourceTimeZone),config.sourceTimeZone)===toNative);
       return {nativeDetailId:native.name,fromMs:segment.from_ms,toMs:segment.to_ms};
     });
-    issued.set(proof,{erpSite:config.erpSite,user:row.user,company:doc.company,timesheetId:id,nativeFingerprint,sourceIntervals,sourceTimeZone:config.sourceTimeZone});
+    issued.set(proof,{erpSite:config.erpSite,user:row.user,company:doc.company,timesheetId:id,nativeFingerprint,sourceId,originalHash,sourceIntervals,sourceTimeZone:config.sourceTimeZone});
     return {...doc,legacyOwnership:proof};
   };
   // Open read-only immediately; configuration errors never become a silent zero.
@@ -419,7 +419,10 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
     }
     return pool(documents,doc=>prove(doc.name,doc,reads));
   };
-  const list = async options => {
+  const list = async (options, { readVerifiedDocument } = {}) => {
+    if (readVerifiedDocument !== undefined && typeof readVerifiedDocument !== "function") {
+      fail("The request-local verified legacy document reader is invalid.");
+    }
     const userIds=ids(options?.userIds,"Users",{empty:false}), taskIds=ids(options?.taskIds || [],"Tasks"),
       projectIds=ids(options?.projectIds || [],"Projects");
     const offset=options?.offset,limit=options?.limit, from=options?.fromNativeDate ?? null,to=options?.toNativeDate ?? null;
@@ -447,7 +450,23 @@ export function createDevPulseLegacyReadAdapter({configuration,providers}={}) {
     });
     const candidates=candidateSnapshot();
     if (new Set(candidates.map(row=>row.timesheet)).size !== candidates.length) fail("The original legacy candidate list has ambiguous native IDs.");
-    const reads=context(), documents=await pool(candidates,async row=>prove(row.timesheet,undefined,reads));
+    // The caller may reuse a genuine initial-coverage document only inside one
+    // read bracketed by fresh coverage. Enumerate every original candidate and
+    // re-read its FULL original snapshot; absent native coverage never hides an
+    // orphan source reference. Uncovered candidates retain the fresh proof path.
+    const reads=context(), documents=await pool(candidates,async row=>{
+      const reused=readVerifiedDocument ? await readVerifiedDocument(row.timesheet) : null;
+      if (reused == null) return prove(row.timesheet,undefined,reads);
+      const proof=reused.legacyOwnership, authority=proof && issued.get(proof);
+      const current=snapshot(row.timesheet);
+      if (!authority || authority.sourceId!==sourceId || proof.sourceId!==sourceId ||
+          !current || hash(current)!==authority.originalHash ||
+          !isVerifiedDevPulseLegacyReadProof(proof,reused,{erpSite:config.erpSite,users:[row.user]}) ||
+          reused.name!==row.timesheet) {
+        fail("Request-local original provenance or native document proof changed.");
+      }
+      return reused;
+    });
     if (documents.some(doc=>!doc) || hash(candidateSnapshot()) !== hash(candidates)) {
       fail("Original legacy candidate ownership changed while reading its complete list.");
     }

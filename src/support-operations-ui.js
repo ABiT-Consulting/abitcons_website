@@ -14,14 +14,28 @@ const assignmentHandoffNotice = row => {
   return message ? '<p role="status" data-time-assignment-handoff>'+esc(message)+'</p>' : "";
 };
 
+
+const timeSnapshotKey = time => JSON.stringify([time?.available, time?.multi?.available,
+  [...(time?.active || []), ...(time?.history || []), ...(time?.multi?.active || []), ...(time?.multi?.history || [])]
+    .map(row => [row.mode || "SINGLE", row.id, row.status, row.saveState, row.verified, row.timesheet || null])
+    .sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+
+export function supportTimeNeedsRefresh(state) {
+  return Boolean(state?.authorized && (state.startCommand || state.multiCommand || state.manualCommand ||
+    [...(state.time?.active || []), ...(state.time?.history || []), ...(state.time?.multi?.active || []),
+      ...(state.time?.multi?.history || [])].some(row => ["running", "paused", "syncing", "needs_review"].includes(row.status))));
+}
+
 // Both workspaces accept only a freshly verified identity. A stale async result
 // cannot cross account/site/session changes, and a pending command keeps its ID.
 export function createSupportOperationsController({ request, onChange = () => {}, onAccessLost = () => {},
-  onVerified = () => {}, randomId = () => globalThis.crypto.randomUUID() }) {
-  let identity = null, token = "", generation = 0;
+  onVerified = () => {}, randomId = () => globalThis.crypto.randomUUID(),
+  scheduleReadTimeout = (callback, milliseconds) => setTimeout(callback, milliseconds),
+  cancelReadTimeout = handle => clearTimeout(handle) }) {
+  let identity = null, token = "", generation = 0, operationRevision = 0, timeRefresh = null;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
-  const emit = () => onChange(copy(state));
+    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
+  const emit = (meta = {}) => onChange(copy(state), meta);
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
     if (!state.authorized || !token) fail("Sign in to the staff workspace.");
@@ -32,7 +46,8 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const stamp = capture();
     if (admin && !state.admin) fail("Admin permission is required.");
     if (state.busy) return null;
-    state.busy = true; state.error = ""; state.notice = ""; emit();
+    operationRevision++; state.busy = true; state.error = ""; state.notice = "";
+    state.timeRefreshError = ""; state.timeSyncNotice = ""; emit();
     try {
       const result = await action(stamp);
       return current(stamp) ? result : null;
@@ -49,14 +64,16 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const same = valid && identity?.erpUser === value.erpUser && identity?.erpSite === value.erpSite &&
       next.kind === access().kind && token === sessionToken;
     if (!same) {
+      timeRefresh?.controller.abort(); timeRefresh = null; operationRevision++;
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
       state.externalTimeTracking = valid && supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       emit();
     } else {
       const external = supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       if (supportExternalTimeUrl(state.externalTimeTracking) !== supportExternalTimeUrl(external)) {
+        timeRefresh?.controller.abort(); timeRefresh = null; operationRevision++;
         generation++; state.busy = false; identity = { ...value }; state.externalTimeTracking = external;
         // Keep same-account receipts visible while fresh availability is checked.
         if (state.time) state.time = { ...state.time, available: false, externalTimeTracking: external,
@@ -221,9 +238,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
       throw error;
     }
   });
-  const readTime = async stamp => {
-    const result = await request("/api/support/time");
-    if (!current(stamp)) return;
+  const readTime = async (stamp, options = {}) => {
+    const result = await request("/api/support/time", options.signal ? { signal: options.signal } : {});
+    if (!current(stamp) || options.isCurrent && !options.isCurrent()) return;
+    const previousState = timeSnapshotKey(state.time);
     if (result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
         !Array.isArray(result.active) || !Array.isArray(result.history)) fail("Time tracking identity could not be verified.");
     if (result.multi?.available === true && (result.multi.erpUser !== identity.erpUser ||
@@ -245,12 +263,55 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (state.selectedTimeTaskId && (!supportTaskCatalogActionable(result.catalog) ||
         !result.catalog.tasks.some(row => row.id === state.selectedTimeTaskId && row.canStart === true && row.available !== false))) {
       state.selectedTimeTaskId = "";
-      state.notice = "The previously selected task is no longer eligible for a new timer. Choose a currently assigned task.";
+      if (!options.background || !state.error)
+        state.notice = "The previously selected task is no longer eligible for a new timer. Choose a currently assigned task.";
     }
-    emit(); return result;
+    state.timeRefreshError = "";
+    if (options.background && previousState !== timeSnapshotKey(result)) {
+      if (!state.error && /^(?:Timer (?:started|paused|running)|Independent timer started|Shared timer (?:running|paused))\.$/.test(state.notice))
+        state.notice = "";
+      const pending = [...result.active, ...result.history, ...(result.multi?.active || []), ...(result.multi?.history || [])]
+        .some(row => ["syncing", "needs_review"].includes(row.status));
+      state.timeSyncNotice = result.available !== true ? "Time tracking availability could not be verified. Existing drafts are retained and new actions are disabled."
+        : pending ? "The server reports time awaiting ERP verification. Use Verify ERP result for the retained record."
+        : "Timer state refreshed from the server.";
+    }
+    emit({ background: options.background === true }); return result;
   };
-  const loadTime = () => operation(false, readTime);
+
+  // Status reads neither replay nor reconcile a time command. They preserve
+  // newer action outcomes and use one transport for simultaneous focus/polls.
+  const refreshTime = () => {
+    if (!state.authorized || !access().canRecordTime || state.busy) return Promise.resolve(null);
+    if (timeRefresh) return timeRefresh.promise;
+    const stamp = capture(), revision = operationRevision, controller = new AbortController();
+    const work = { controller, promise: null };
+    timeRefresh = work;
+    const valid = () => current(stamp) && timeRefresh === work && !controller.signal.aborted &&
+      !state.busy && operationRevision === revision;
+    let timeout;
+    const deadline = new Promise((resolve,reject) => {
+      timeout = scheduleReadTimeout(() => {
+        const error = Object.assign(new Error("Time status refresh timed out."), { code: "SUPPORT_TIME_READ_TIMEOUT" });
+        reject(error); controller.abort(error);
+      }, 15000);
+    });
+    work.promise = Promise.race([readTime(stamp, { background: true, signal: controller.signal, isCurrent: valid }), deadline])
+      .catch(error => {
+        if (!current(stamp) || operationRevision !== revision || state.busy || timeRefresh !== work) return null;
+        if ([401,403].includes(error?.status)) { onAccessLost(error); return null; }
+        state.timeRefreshError = "Time status could not be refreshed. The last shown state may be out of date. Select Refresh server time to retry.";
+        emit({ background: true }); return null;
+      }).finally(() => { cancelReadTimeout(timeout); if (timeRefresh === work) timeRefresh = null; });
+    return work.promise;
+  };
+
+  const loadTime = () => timeRefresh?.promise || operation(false, readTime);
   const selectTimeTask = requestedId => {
+    if (timeRefresh) {
+      const stamp = generation;
+      return timeRefresh.promise.then(() => current(stamp) ? selectTimeTask(requestedId) : null);
+    }
     if (state.busy) {
       state.notice = "A time request is still being verified. Your selected task has not changed; wait for that result before choosing another task.";
       emit(); return Promise.resolve(null);
@@ -548,7 +609,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     return submitMulti(pending.kind, pending.input);
   };
   return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, openAssignmentTask, assign, reconcileAssignment,
-    loadTime, selectTimeTask, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
+    loadTime, refreshTime, selectTimeTask, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
 const renderAssignmentRecovery = (pending, busy) => {
@@ -637,22 +698,24 @@ function renderSupportTimeContent(state) {
   const duration = value => formatSupportTimerSeconds(value);
   const rows = [...(time?.active || []),...(time?.history || [])].filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
   return '<section class="sp-panel"><div class="sp-panel-head"><h2>Task timer</h2><button class="sp-plain-btn" type="button" data-time-refresh'+busy+'>Refresh server time</button></div>'+
-    renderSupportStaffError(state.error)+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
-    (time?.available===false?'<p role="status">Time tracking is not available in this workspace.</p>':'')+
+    '<div data-time-operation-feedback>'+renderSupportStaffError(state.error)+(state.notice?'<p role="status">'+esc(state.notice)+'</p>':'')+
+    (state.timeRefreshError?'<p role="status">'+esc(state.timeRefreshError)+'</p>':'')+
+    (state.timeSyncNotice?'<p role="status">'+esc(state.timeSyncNotice)+'</p>':'')+
+    (time?.available===false?'<p role="status">Time tracking is not available in this workspace.</p>':'')+'</div>'+
     '<form data-time-start><label>Assigned task<select name="taskId" required'+(canStart ? busy:' disabled')+'><option value="">Choose task</option>'+
     tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'"'+(row.id === (state.startCommand?.input.taskId || state.selectedTimeTaskId) ? ' selected' : '')+'>'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
     '<label>Activity<select name="activity" required'+(canStart?busy:' disabled')+'>'+
     (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name === state.startCommand?.input.activity ? ' selected' : '')+'>'+esc(row.name)+'</option>').join('')+'</select></label>'+
     '<label>Description<input name="description" value="'+esc(state.startCommand?.input.description || '')+'" required maxlength="1000"'+(canStart?busy:' disabled')+'></label>'+
     '<button class="sp-plain-btn" type="submit"'+(canStart?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
-    rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
+    '<div data-time-single-records>'+rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+
       assignmentHandoffNotice(row)+
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
       (row.status==='paused'&&!row.assignmentBoundary?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
       (['running','paused'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Stop and save</button>':'')+
       (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+
-      (['syncing','needs_review'].includes(row.status)&&row.saveState==='PENDING'?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Retry same save</button>':'')+'</article>').join('')+'</section>'+renderSupportMultiTime(state);
+      (['syncing','needs_review'].includes(row.status)&&row.saveState==='PENDING'?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Retry same save</button>':'')+'</article>').join('')+'</div></section>'+renderSupportMultiTime(state);
 }
 
 
@@ -713,7 +776,7 @@ export function renderSupportMultiTime(state) {
     '<label>Total minutes<input type="number" name="minutes" min="1" max="720" step="1" required'+manualDisabled+'></label>'+
     '<label>Work ended (Dubai time)<input type="datetime-local" name="endedAt" required'+manualDisabled+'></label>'+
     description(manualDisabled,500)+'<button class="sp-plain-btn" type="submit"'+manualDisabled+'>Record manual time</button></form>'+
-    rows.map(row=>{
+    '<div data-time-multi-records>'+rows.map(row=>{
       const nativeVerified = row.status==="completed" && row.verified===true && row.saveState==="VERIFIED" && row.timesheet;
       const heading = row.mode==="MANUAL" ? "Manual time" : "Shared timer";
       const status = row.status==="completed" && !nativeVerified ? "ERP confirmation pending" : row.status;
@@ -727,7 +790,7 @@ export function renderSupportMultiTime(state) {
         (Array.isArray(row.allocation) ? '<table><thead><tr><th>Task</th><th>Allocated time</th></tr></thead><tbody>'+
           row.allocation.map(item=>'<tr><td>'+esc(item.task)+'</td><td>'+fmt(item.seconds)+'</td></tr>').join("")+'</tbody></table>' : "")+
         buttons(row)+'</article>';
-    }).join("")+'</section>';
+    }).join("")+'</div></section>';
 }
 
 export function renderSupportAssignments(state) {
@@ -786,4 +849,33 @@ export function renderSupportTime(state) {
           description: "Continue managing your assigned tasks in Support. Your administrator can confirm the time-tracking tools available to you.",
           notes: ["Existing work records are preserved.", "New in-portal timers are not started while time tracking is unavailable."] })) + retained });
   return renderSupportStaffPage({ ...heading, body: renderSupportTimeContent(state) });
+}
+
+/** Refresh server-derived records without replacing any existing input node.
+ * New eligibility may disable/remove stale select options; draft text and focus
+ * remain attached to the same controls. No business action is dispatched here. */
+export function patchSupportTimeReadView(view, state) {
+  if (!view?.querySelector("[data-time-start]") || !state?.authorized) return false;
+  const template = view.ownerDocument.createElement("template");
+  template.innerHTML = renderSupportTimeContent(state);
+  for (const selector of ["[data-time-operation-feedback]", "[data-time-single-records]", "[data-time-multi-records]"]) {
+    const current = view.querySelector(selector), next = template.content.querySelector(selector);
+    if (current) current.replaceChildren(...(next ? [...next.childNodes] : []));
+  }
+  for (const selector of ["[data-time-start]", "[data-time-shared-start]", "[data-time-independent-start]", "[data-time-manual-save]"]) {
+    const form = view.querySelector(selector), fresh = template.content.querySelector(selector);
+    if (!form) continue;
+    for (const control of form.elements) {
+      const candidate = fresh ? [...fresh.elements].find(item => item.tagName === control.tagName &&
+        item.name === control.name && item.type === control.type) : null;
+      control.disabled = candidate ? candidate.disabled : true;
+      if (control.tagName === "SELECT" && candidate && control.innerHTML !== candidate.innerHTML) {
+        const selected = new Set([...control.selectedOptions].map(option => option.value));
+        control.replaceChildren(...[...candidate.options].map(option => option.cloneNode(true)));
+        for (const option of control.options) option.selected = selected.has(option.value) && !option.disabled;
+        if (!control.multiple && ![...control.options].some(option => option.selected)) control.value = "";
+      }
+    }
+  }
+  return true;
 }

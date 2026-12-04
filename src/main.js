@@ -1,7 +1,7 @@
 import { supportStaffActivityLabel } from "./support-activity-ui.js";
 import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
-import { requestSupportApiResponse, withSupportPersonalReadDeadline, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
+import { requestSupportApiResponse, withSupportPersonalReadDeadline, supportApiFallbackRouteKey, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
 import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./support-timer-display.js";
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
@@ -9,9 +9,9 @@ import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
-import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime } from "./support-operations-ui.js";
+import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime, patchSupportTimeReadView, supportTimeNeedsRefresh } from "./support-operations-ui.js";
 import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction } from "./support-dashboard-ui.js";
-import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
+import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, createSupportPersonalTotalsCoordinator, mergeSupportPersonalTotals, ownTaskTime, supportPersonalTimeMessage, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
@@ -70,12 +70,12 @@ const parseApiResponse = async (response) => {
   return { data, rawBody };
 };
 
-const shouldTryPhpApiFallback = (path, response, rawBody) => {
+const shouldTryPhpApiFallback = (path, response, rawBody, method = "GET") => {
   if (configuredApiBaseUrl || !import.meta.env.PROD || response.status !== 404) {
     return false;
   }
 
-  if (!phpApiFallbackRoutes.has(path)) {
+  if (!phpApiFallbackRoutes.has(supportApiFallbackRouteKey(path, method))) {
     return false;
   }
 
@@ -102,8 +102,8 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
   return withSupportPersonalReadDeadline(path, requestOptions, async readOptions => {
     let response = await requestSupportApiResponse(path, readOptions, { baseUrl: apiBaseUrl });
     let { data, rawBody } = await parseApiResponse(response);
-    if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody)) {
-      const fallbackPath = phpApiFallbackRoutes.get(path);
+    if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody, method)) {
+      const fallbackPath = phpApiFallbackRoutes.get(supportApiFallbackRouteKey(path, method));
       response = await requestSupportApiResponse(fallbackPath, readOptions, { baseUrl: apiBaseUrl });
       ({ data, rawBody } = await parseApiResponse(response));
     }
@@ -868,6 +868,11 @@ if (supportPortal) {
   let personalTaskFilters = {};
   let personalTaskError = "";
   let personalTaskLoading = false;
+  let personalTimeState = {};
+  const personalTotals = createSupportPersonalTotalsCoordinator({
+    request: (path, options) => apiJsonRequest(path, options),
+    onChange: (result, state) => applyPersonalTotals(result, state),
+  });
   let roleRefreshRetries = 0;
   const staffView = document.createElement("section");
   staffView.className = "support-view";
@@ -1016,23 +1021,43 @@ if (supportPortal) {
   operationNavs.time = devPulseNav.querySelector('[data-support-tab="time"]');
   const freshOperations = () => Boolean(verifiedSupportAccess.isStaff && verifiedSupportUser &&
     verifiedSessionToken && verifiedSessionToken === getStoredAuthToken());
+  let timeStateRefreshTimer = null;
+  const stopTimeStateRefresh = () => {
+    if (timeStateRefreshTimer !== null) window.clearInterval(timeStateRefreshTimer);
+    timeStateRefreshTimer = null;
+  };
+  const syncTimeStateRefresh = state => {
+    const enabled = freshOperations() && verifiedSupportAccess.canRecordTime &&
+      activeSupportTabName === "time" && !document.hidden && supportTimeNeedsRefresh(state);
+    if (!enabled) { stopTimeStateRefresh(); return; }
+    if (timeStateRefreshTimer === null) timeStateRefreshTimer = window.setInterval(() => {
+      if (freshOperations() && activeSupportTabName === "time" && !document.hidden)
+        operationsController.refreshTime();
+      else stopTimeStateRefresh();
+    }, 15000);
+  };
   const timerDisplayClock = createSupportTimerDisplayClock({
     paint: values => operationViews.time.querySelectorAll("[data-support-timer-display]").forEach(node => {
       const seconds = values.get(node.dataset.supportTimerDisplay);
       if (seconds !== undefined) node.textContent = formatSupportTimerSeconds(seconds);
     }),
   });
-  const syncTimerDisplay = state => timerDisplayClock.sync({
+  const syncTimerDisplay = state => {
+    syncTimeStateRefresh(state);
+    timerDisplayClock.sync({
     identity: freshOperations() ? JSON.stringify([verifiedSupportUser.erpSite, verifiedSupportUser.erpUser, verifiedSessionToken]) : "",
     enabled: freshOperations() && state.authorized && verifiedSupportAccess.canRecordTime && activeSupportTabName === "time" && !document.hidden && state.time?.available === true,
     rows: [...(state.time?.active || []), ...(state.time?.history || []),
       ...(state.time?.multi?.active || []), ...(state.time?.multi?.history || [])],
-  });
+    });
+  };
   const operationsController = createSupportOperationsController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
-    onChange: state => {
+    onChange: (state, meta = {}) => {
       const allowed = freshOperations() && state.authorized;
-      operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
+      if (!(allowed && verifiedSupportAccess.canRecordTime && meta.background &&
+          patchSupportTimeReadView(operationViews.time, state)))
+        operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
       syncTimerDisplay(state);
       operationNavs.time.hidden = !allowed || !verifiedSupportAccess.canRecordTime;
       if (!allowed) operationViews.time.hidden = true;
@@ -1040,7 +1065,10 @@ if (supportPortal) {
     onAccessLost: error => {
       handleSupportAccessLost(error, "Your staff permissions changed. Refreshing your workspace.");
     },
-    onVerified: () => loadSupportOverview({ silent: true }),
+    onVerified: () => {
+      personalTotals.invalidate();
+      loadSupportOverview({ silent: true, force: true });
+    },
   });
 
   // Assignment is a contextual row dialog, with its own controller so assignment
@@ -1235,7 +1263,8 @@ if (supportPortal) {
         syncReportIdentity();
         if (reportsController.acceptReport(receipt.result)) activateSupportTab("reports");
       } else {
-        loadSupportOverview({ silent: true });
+        personalTotals.invalidate();
+        loadSupportOverview({ silent: true, force: true });
         if (syncOperationsIdentity()) operationsController.loadTime();
       }
     },
@@ -1540,7 +1569,7 @@ if (supportPortal) {
     details.append(summary, diagnostic); copy.append(details);
     const retry = document.createElement("button");
     retry.type = "button"; retry.className = "sp-plain-btn"; retry.textContent = "Retry refresh";
-    retry.addEventListener("click", () => loadSupportOverview());
+    retry.addEventListener("click", () => loadSupportOverview({ refreshTotals: true }));
     staffRefreshStatus.append(copy, retry);
   };
 
@@ -2161,7 +2190,7 @@ if (supportPortal) {
   });
   const renderPersonalTasks = () => {
     staffView.innerHTML = verifiedSupportAccess.isStaff
-      ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters, personalTaskLoading) : "";
+      ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters, personalTaskLoading, personalTimeState) : "";
   };
   const applyStaffFilters = event => {
     if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
@@ -2216,9 +2245,10 @@ if (supportPortal) {
       renderPersonalTasks(); return;
     }
     if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
-    if (event.target.closest("[data-staff-refresh]")) loadSupportOverview();
+    if (event.target.closest("[data-staff-refresh]")) loadSupportOverview({ refreshTotals: true });
   });
   const renderSignedOut = ({ showLogin = true } = {}) => {
+    personalTotals.reset(); personalTimeState = {};
     verifiedSupportAccess = supportWorkspaceAccess(null);
     delete supportPortal.dataset.supportStaff;
     verifiedSupportUser = null;
@@ -2348,6 +2378,8 @@ if (supportPortal) {
     personalTaskOverview = myTasks;
     personalTaskError = myTasksError;
     personalTaskLoading = Boolean(myTasksLoading);
+    personalTimeState = {};
+    if (!access.isStaff) personalTotals.reset();
     if (needsLanding) personalTaskFilters = {};
     renderPersonalTasks();
     const assignmentNotice = myTasksLoading ? "Loading your assigned tasks…" :
@@ -2376,7 +2408,31 @@ if (supportPortal) {
     }
   };
 
+  const applyPersonalTotals = (result, state) => {
+    if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken() ||
+        !personalTaskOverview || personalTaskOverview.ownTimeScopeRevision !== result.myTasks?.ownTimeScopeRevision) return;
+    const merged = mergeSupportPersonalTotals(personalTaskOverview, result.myTasks);
+    if (!merged) return;
+    personalTaskOverview = merged;
+    personalTasks = merged.tasks || [];
+    personalTimeState = state;
+    const rows = new Map(merged.catalog.tasks.map(task => [task.erpTaskId || task.id, task]));
+    staffView.querySelectorAll("[data-staff-own-time]").forEach(cell => {
+      const task = rows.get(cell.dataset.staffOwnTime);
+      if (task) cell.textContent = ownTaskTime(task, state);
+    });
+    const notice = staffView.querySelector("[data-support-personal-time-status]");
+    if (notice) {
+      const text = supportPersonalTimeMessage(state);
+      notice.textContent = text; notice.hidden = !text;
+      notice.dataset.supportPersonalTimeLoading = state.loading ? "true" : "false";
+    }
+    // Patch only existing time cells/status: no table, tab, filter, dialog or
+    // Time/internal/reply form is rerendered when this slow proof completes.
+  };
+
   const applyPersonalCatalog = (result) => {
+    personalTimeState = {};
     personalTaskOverview = result.myTasks;
     personalTasks = Array.isArray(result.myTasks?.tasks) ? result.myTasks.tasks : [];
     personalTaskError = result.myTasksError;
@@ -2422,7 +2478,7 @@ if (supportPortal) {
     return { state: "retry" };
   };
 
-  const loadSupportOverview = ({ silent = false, force = false } = {}) => {
+  const loadSupportOverview = ({ silent = false, force = false, refreshTotals = false } = {}) => {
     sessionGate.observeToken();
     const user = readStoredAuthUser();
     if (!user?.sessionToken) {
@@ -2441,17 +2497,29 @@ if (supportPortal) {
         auth: true, sessionToken: context.token, signal: context.signal,
       });
       try {
-        const result = await loadSupportWorkspaceOverview(request);
+        const result = await loadSupportWorkspaceOverview(request, { progressiveOwnTime: true });
         if (!context.isCurrent()) return { state: "superseded" };
         applyWorkspaceOverview(result, user, context.token, silent);
+        const supplement = workspace => {
+          if (!context.isCurrent()) return Promise.resolve();
+          const work = personalTotals.update(workspace, { sessionToken: context.token,
+            refresh: refreshTotals, isCurrent: context.isCurrent,
+            onAccessLost: error => handleWorkspaceFailure(error, context, true) });
+          context.hold(work);
+          return work;
+        };
         if (result.myTasksLoading) {
-          const personal = loadSupportPersonalCatalog(request, result).then(updated => {
+          const personal = loadSupportPersonalCatalog(request, result, { progressiveOwnTime: true }).then(updated => {
             if (!context.isCurrent()) return { state: "superseded" };
             applyPersonalCatalog(updated);
+            supplement(updated);
             return { state: "authenticated" };
           }).catch(error => handleWorkspaceFailure(error, context, true));
           context.hold(personal);
-        } else roleRefreshRetries = 0;
+        } else {
+          roleRefreshRetries = 0;
+          supplement(result);
+        }
         return { state: "authenticated" };
       } catch (error) {
         return handleWorkspaceFailure(error, context, silent);
@@ -2774,19 +2842,24 @@ forgotPasswordButton?.addEventListener("click", async () => {
 
   activateSupportTab("dashboard");
 
+  const refreshVisibleTime = () => {
+    if (!document.hidden && activeSupportTabName === "time" && syncOperationsIdentity() && verifiedSupportAccess.canRecordTime)
+      operationsController.refreshTime();
+  };
+  window.addEventListener("focus", refreshVisibleTime);
   window.addEventListener("online", () => {
     if (!document.hidden && getStoredAuthToken()) {
       loadSupportOverview({ silent: true });
-      if (activeSupportTabName === "time" && syncOperationsIdentity()) operationsController.loadTime();
+      refreshVisibleTime();
     }
   });
-  window.addEventListener("pagehide", () => timerDisplayClock.stop());
+  window.addEventListener("pagehide", () => { timerDisplayClock.stop(); stopTimeStateRefresh(); });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) timerDisplayClock.stop();
+    if (document.hidden) { timerDisplayClock.stop(); stopTimeStateRefresh(); }
     else {
       loadSupportOverview({ silent: true });
-      if (activeSupportTabName === "time" && syncOperationsIdentity()) operationsController.loadTime();
+      refreshVisibleTime();
     }
   });
 

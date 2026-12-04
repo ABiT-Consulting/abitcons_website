@@ -1880,6 +1880,105 @@ test("reviewed original ledger cannot hide another unattributed native row or im
 });
 
 
+
+// Request-local native read optimization: fake ERP origin and isolated original
+// ledger only. These cases never grant a writer or alter production state.
+test("request-local ownership proofs halve duplicate native reads while every invocation stays fresh",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,4,12)});
+  const legacy=makeLegacyDevPulseFixture({erpSite:SITE,user:STAFF,company:COMPANY,projectId:PROJECT,taskId:OWN_TASK});
+  try{
+    await withFixture(async f=>{
+      removeStaffEmployee(f);f.timesheets.push(structuredClone(legacy.doc));
+      const staff=await f.login(STAFF),other=await f.login(OTHER);
+      const count=()=>f.events.filter(row=>row.method==="GET"&&row.path==="/api/resource/Timesheet/"+legacy.id).length;
+      const filters={from:"2026-12-03",to:"2026-12-03",taskIds:[OWN_TASK],projectIds:[PROJECT]};
+      for(let invocation=0;invocation<2;invocation++){
+        const before=count(),result=await queryReport(f,staff.request,filters);
+        assert.equal(result.status,200,result.text);assert.equal(result.value.totals.seconds,60);
+        assert.equal(count()-before,4,"Both fresh proof bookends remain; duplicate middle reads are eliminated");
+      }
+      const before=count(),mine=await f.route("/api/support/my-tasks",staff.request);
+      assert.equal(mine.status,200,mine.text);
+      const task=mine.value.catalog.tasks.find(row=>row.id===OWN_TASK);
+      assert.equal(task.ownTimeStatus,"verified");assert.ok(Math.abs(task.ownTimeSeconds-60.012)<1e-9);
+      assert.equal(count()-before,4);
+      const [own,foreign]=await Promise.all([queryReport(f,staff.request,filters),queryReport(f,other.request,filters)]);
+      assert.equal(own.status,200,own.text);assert.equal(foreign.status,200,foreign.text);
+      assert.equal(own.value.totals.seconds,60);assert.equal(foreign.value.totals.seconds,0);
+      assert.equal(foreign.value.entries.length,0,"Concurrent users never inherit another request's proven documents");
+      assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+    },{nativeTimer:true,legacyTimeProvenanceConfiguration:legacy.configuration});
+  }finally{legacy.close();}
+});
+
+test("request-local reuse still rejects changed native and full original snapshots before report disclosure",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,4,12)});
+  for(const mode of ["native","original"]){
+    const legacy=makeLegacyDevPulseFixture({erpSite:SITE,user:STAFF,company:COMPANY,projectId:PROJECT,taskId:OWN_TASK});
+    try{
+      await withFixture(async f=>{
+        removeStaffEmployee(f);f.timesheets.push(structuredClone(legacy.doc));
+        const staff=await f.login(STAFF);let changed=false;
+        f.controls.onGet=async url=>{
+          const filters=JSON.parse(url.searchParams.get("filters")||"[]");
+          if(!changed&&url.pathname==="/api/resource/Timesheet"&&filters.some(row=>row[0]==="user")){
+            changed=true;
+            if(mode==="native"){
+              f.timesheets[0].modified="2026-12-02 12:01:02";
+              f.timesheets[0].time_logs[0].description="Valid native content changed between proof bookends";
+            }else legacy.db.prepare("UPDATE sessions SET description=? WHERE id=?").run("Changed original payload",legacy.sessionId);
+          }
+        };
+        const result=await queryReport(f,staff.request,{from:"2026-12-03",to:"2026-12-03",taskIds:[OWN_TASK],projectIds:[PROJECT]});
+        assert.equal(changed,true);assert.equal(result.status,503,result.text);
+        assert.notEqual(result.value.complete,true);
+        assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+      },{nativeTimer:true,legacyTimeProvenanceConfiguration:legacy.configuration});
+    }finally{legacy.close();}
+  }
+});
+
+test("request-local report reuse still reads and rejects an original-ledger orphan absent from native coverage",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,4,12)});
+  const legacy=makeLegacyDevPulseFixture({erpSite:SITE,user:STAFF,company:COMPANY,projectId:PROJECT,taskId:OWN_TASK});
+  try{
+    await withFixture(async f=>{
+      removeStaffEmployee(f);f.timesheets.push(structuredClone(legacy.doc));
+      const staff=await f.login(STAFF),missing="TS-ORIGINAL-MISSING";let added=false;
+      f.controls.onGet=async url=>{
+        const filters=JSON.parse(url.searchParams.get("filters")||"[]");
+        if(!added&&url.pathname==="/api/resource/Timesheet"&&filters.some(row=>row[0]==="user")){
+          added=true;
+          legacy.db.prepare("INSERT INTO sessions SELECT 'missing-source',user,project,task,activity,description,status,started_ms,active_since_ms,elapsed_ms,ended_ms,?,error_code,updated_ms FROM sessions WHERE id=?").run(missing,legacy.sessionId);
+          legacy.db.prepare("INSERT INTO segments(session_id,from_ms,to_ms) VALUES(?,?,?)").run("missing-source",legacy.start,legacy.end);
+        }
+      };
+      const result=await queryReport(f,staff.request,{from:"2026-12-03",to:"2026-12-03",taskIds:[OWN_TASK],projectIds:[PROJECT]});
+      assert.equal(added,true);assert.ok([404,503].includes(result.status),result.text);
+      assert.ok(f.events.some(row=>row.method==="GET"&&row.path==="/api/resource/Timesheet/"+missing));
+      assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+    },{nativeTimer:true,legacyTimeProvenanceConfiguration:legacy.configuration});
+  }finally{legacy.close();}
+});
+
+test("request-local native document memory ceiling falls back to complete fresh reads",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,4,12)});
+  const legacy=makeLegacyDevPulseFixture({erpSite:SITE,user:STAFF,company:COMPANY,projectId:PROJECT,taskId:OWN_TASK});
+  try{
+    await withFixture(async f=>{
+      removeStaffEmployee(f);
+      const large=structuredClone(legacy.doc);large.syntheticReadOnlyPadding="x".repeat(8*1024*1024);
+      f.timesheets.push(large);
+      const staff=await f.login(STAFF),before=f.events.length;
+      const result=await queryReport(f,staff.request,{from:"2026-12-03",to:"2026-12-03",taskIds:[OWN_TASK],projectIds:[PROJECT]});
+      assert.equal(result.status,200,result.text);assert.equal(result.value.totals.seconds,60);
+      assert.equal(f.events.slice(before).filter(row=>row.method==="GET"&&row.path==="/api/resource/Timesheet/"+legacy.id).length,8,
+        "Capacity fallback keeps all original initial/list/read/final proof requests");
+      assert.equal(f.events.filter(row=>row.method==="POST"&&row.path==="/api/resource/Timesheet").length,0);
+    },{nativeTimer:true,legacyTimeProvenanceConfiguration:legacy.configuration});
+  }finally{legacy.close();}
+});
+
 // Synthetic service integration only: this contract is not an approved installed
 // native test scope and is never written into runtime configuration.
 const scopedRuntime = Object.freeze({ environment: "DEV", applicationId: "scope-fixture-app",
@@ -2291,4 +2390,122 @@ test("real Create and Start active-clock conflict retains one native Task and To
     assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_timer_requests").get().n, 1);
     assert.equal(f.timesheets.length, 0);
   }, { nativeTimer: true });
+});
+
+
+test("W12 Admin help skips terminal assignment checks while preserving internal, ticket and historical task context",async()=>{
+  let captured;
+  await withFixture(async f=>{
+    const admin=await f.login(ADMIN);
+    f.tasks.find(row=>row.name===OWN_TASK).status="Completed";
+    const add=(name,status,project=PROJECT)=>{
+      f.tasks.push({name,subject:"Command catalog "+name,project,status,description:"Synthetic command eligibility",priority:"Low",modified:"2026-12-02 09:00:00",_assign:JSON.stringify([ADMIN])});
+      f.todos.push({name:"TODO-"+name,reference_type:"Task",reference_name:name,allocated_to:ADMIN,status:"Open"});
+      f.workItems.record({erpTaskId:name,origin:"INTERNAL",customerVisible:false},{actor:ADMIN,reason:"Synthetic command catalog"});
+    };
+    f.todos.push({name:"TODO-ADMIN-HISTORICAL",reference_type:"Task",reference_name:OWN_TASK,allocated_to:ADMIN,status:"Open"});
+    add("TASK-COMMAND-OPEN","Open");add("TASK-COMMAND-REVIEW","Pending Review");
+    add("TASK-COMMAND-CANCELLED","Cancelled");add("TASK-COMMAND-UNKNOWN","");
+    add("TASK-COMMAND-INACTIVE","Open",OTHER_PROJECT);f.projects.find(row=>row.name===OTHER_PROJECT).is_active="No";
+    f.inspectDb.prepare("INSERT INTO support_client_tickets (erp_site,ticket_id,request_id,erp_task_id,creator,customer,company,project_id,created_ms) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(SITE,"TICKET-COMMAND-CLIENT","client-command-fixture-request",CLIENT_TASK,CLIENT,CUSTOMER,COMPANY,PROJECT,1);
+    const start=f.events.length;
+    const result=await f.route("/api/support/commands/interpret",admin.request,{method:"POST",body:{
+      requestId:"command-help-completed-catalog",channel:"text",text:"Explain My Tasks and reports. Do not change anything."}});
+    assert.equal(result.status,200,result.text);assert.equal(result.value.state,"CLARIFY");
+    assert.ok(captured.taskIds.includes(OWN_TASK),"Completed tasks remain readable historical context.");
+    assert.ok(captured.taskIds.includes("TASK-COMMAND-INACTIVE"));
+    assert.deepEqual([...captured.assignmentTaskIds].sort(),[CLIENT_TASK,"TASK-COMMAND-OPEN","TASK-COMMAND-REVIEW"].sort());
+    assert.equal(captured.assignmentVersions,undefined,"No eager all-task native version scan is sent to the planner.");
+    assert.equal(f.events.slice(start).some(e=>e.path==="/api/resource/Task/"+OWN_TASK),false,"Completed personal Task does not enter assignment authorization.");
+    assert.equal(f.relayEvents.length,1);assert.equal(f.assignmentWrites().length,0);assert.equal(f.taskWrites().length,0);
+    assert.equal(f.timerStore.actives(ADMIN).length,0);
+  },{nativeTimer:true,assignment:true,relay:async(_scope,input)=>{
+    captured=structuredClone(input.catalog);return{action:"CLARIFY",question:"Use DevPulse > My Tasks for assigned work and Time Reports for existing time."};
+  }});
+});
+
+test("W12 Admin personal internal assignment binds selected native version without requiring a local Client ticket",async()=>{
+  await withFixture(async f=>{
+    const admin=await f.login(ADMIN);
+    f.todos.push({name:"TODO-ADMIN-INTERNAL-COMMAND",reference_type:"Task",reference_name:OWN_TASK,allocated_to:ADMIN,status:"Open"});
+    const planned=await f.route("/api/support/commands/interpret",admin.request,{method:"POST",body:{
+      requestId:"command-internal-selected-version",channel:"text",text:"Reassign the internal task after review."}});
+    assert.equal(planned.status,200,planned.text);assert.equal(planned.value.state,"PLANNED");
+    assert.equal(planned.value.plan.taskId,OWN_TASK);assert.match(planned.value.plan.expectedVersion,/^[a-f0-9]{64}$/);
+    assert.equal(planned.value.confirmationRequired,true);
+    const state=await f.service.getAssignmentState(admin.request,OWN_TASK);
+    assert.equal(planned.value.plan.expectedVersion,state.version);
+    const unconfirmed=await f.route("/api/support/commands/execute",admin.request,{method:"POST",body:{
+      requestId:planned.value.requestId,planHash:planned.value.planHash}});
+    assert.equal(unconfirmed.status,409,unconfirmed.text);assert.equal(f.assignmentWrites().length,0);
+    f.tasks.find(row=>row.name===OWN_TASK).status="Completed";
+    const closed=await f.route("/api/support/commands/execute",admin.request,{method:"POST",body:{
+      requestId:planned.value.requestId,planHash:planned.value.planHash,confirmed:true}});
+    assert.ok([403,409].includes(closed.status),closed.text);assert.equal(f.assignmentWrites().length,0);
+    assert.equal(f.taskWrites().length,0);assert.equal(f.timerStore.actives(ADMIN).length,0);
+  },{nativeTimer:true,assignment:true,relay:async()=>({action:"REASSIGN",taskId:OWN_TASK,assignee:OTHER,reason:"Reviewed synthetic handover"})});
+});
+
+test("W12 unsupported Admin request receives a clarification even when assignment writes are unavailable",async()=>{
+  await withFixture(async f=>{
+    const admin=await f.login(ADMIN);f.todos.push({name:"TODO-ADMIN-NO-WRITES",reference_type:"Task",reference_name:OWN_TASK,allocated_to:ADMIN,status:"Open"});
+    const result=await f.route("/api/support/commands/interpret",admin.request,{method:"POST",body:{
+      requestId:"command-help-no-assignment-writes",channel:"text",text:"What can this portal help me with?"}});
+    assert.equal(result.status,200,result.text);assert.equal(result.value.state,"CLARIFY");assert.equal(result.value.confirmationRequired,false);
+    assert.equal(f.assignmentWrites().length,0);assert.equal(f.taskWrites().length,0);assert.equal(f.relayEvents.length,1);
+  },{nativeTimer:true,relay:async(_scope,input)=>{
+    assert.deepEqual(input.catalog.assignmentTaskIds,[]);return{action:"CLARIFY",question:"You can view assigned tasks, record your work and review your own reports. Which view do you need?"};
+  }});
+});
+
+test("progressive My Tasks route returns the same fresh assignment scope without reading historical time and preserves old default", async () => {
+  await withFixture(async f => {
+    const {request}=await f.login(STAFF),before=f.events.length;
+    const fast=await f.route("/api/support/my-tasks?include_time=0",request);
+    assert.equal(fast.status,200);assert.equal(fast.value.ownTimeDeferred,true);
+    assert.equal(fast.value.tasks.find(row=>row.id===OWN_TASK).ownTimeSeconds,null);
+    assert.equal(f.events.slice(before).some(event=>event.method==="GET"&&event.path.startsWith("/api/resource/Timesheet")),false);
+    const full=await f.route("/api/support/my-tasks",request);
+    assert.equal(full.status,200);assert.equal(full.value.ownTimeDeferred,false);
+    assert.equal(full.value.ownTimeScopeRevision,fast.value.ownTimeScopeRevision);
+    assert.equal(full.value.tasks.find(row=>row.id===OWN_TASK).ownTimeStatus,"verified");
+    const supplement=await f.route("/api/support/my-tasks?include_time=1",request);
+    assert.equal(supplement.status,200);assert.equal(supplement.value.ownTimeScopeRevision,fast.value.ownTimeScopeRevision);
+    assert.equal((await f.route("/api/support/my-tasks?include_time=invalid",request)).status,422);
+    assert.equal((await f.route("/api/support/my-tasks?include_time=0&include_time=1",request)).status,422);
+    assert.equal(f.taskWrites().length,0);assert.equal(f.assignmentWrites().length,0);
+  });
+});
+
+test("ordinary Assignee fast overview is usable before a deliberately blocked native historical read", async () => {
+  await withFixture(async f => {
+    const {request}=await f.login(STAFF);
+    const fast=await f.service.overview(request,{includeOwnTime:false});
+    assert.equal(fast.accountKind,"Staff");assert.equal(fast.ownTimeDeferred,true);
+    assert.equal(fast.catalog.tasks.some(row=>row.id===OWN_TASK),true);
+    let release,entered;const gate=new Promise(done=>release=done),started=new Promise(done=>entered=done);
+    f.controls.onGet=async url=>{if(url.pathname==="/api/resource/Timesheet"){entered();await gate;}};
+    let settled=false;const full=f.service.overview(request).then(value=>{settled=true;return value;});
+    await started;assert.equal(settled,false);
+    assert.equal(fast.tasks.find(row=>row.id===OWN_TASK).ownTimeSeconds,null);
+    release();const loaded=await full;
+    assert.equal(loaded.ownTimeDeferred,false);assert.equal(loaded.ownTimeScopeRevision,fast.ownTimeScopeRevision);
+    assert.equal(loaded.catalog.tasks.find(row=>row.id===OWN_TASK).ownTimeStatus,"verified");
+  });
+});
+
+test("Client overview payload is unchanged by the Staff progressive option and Client cannot call personal totals", async () => {
+  await withFixture(async f => {
+    const {request}=await f.login(CLIENT);
+    const before=f.events.length;
+    const ordinary=await f.service.overview(request);
+    const opted=await f.service.overview(request,{includeOwnTime:false});
+    const normalize=value=>({...value,summary:{...value.summary,lastUpdated:null}});
+    assert.deepEqual(normalize(opted),normalize(ordinary));
+    assert.equal(Object.hasOwn(opted,"ownTimeDeferred"),false);assert.equal(Object.hasOwn(opted,"ownTimeScopeRevision"),false);
+    assert.equal(f.events.slice(before).some(event=>event.method==="GET"&&event.path.startsWith("/api/resource/Timesheet")),false);
+    assert.equal((await f.route("/api/support/my-tasks?include_time=0",request)).status,403);
+    assert.equal((await f.route("/api/support/my-tasks?include_time=1",request)).status,403);
+  });
 });

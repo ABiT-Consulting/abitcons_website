@@ -39,7 +39,7 @@ export const workspaceRegressionOverview = user => ({
   summary:{lastUpdated:new Date().toISOString(),openTickets:0,activeProjects:3,openTasks:1,blockedItems:0},
 });
 
-export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture}) {
+export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture,holdTotals,setTimeRows}) {
   validateCandidateCi(process.env);
   const record={schemaVersion:"support-workspace-browser-v1",sourceCommit:process.env.BUILD_SOURCEVERSION,
     buildId:process.env.BUILD_BUILDID,synthetic:true,actualBundledApplication:true,
@@ -60,6 +60,11 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
       staffMarker:document.querySelector("[data-support-portal]")?.dataset.supportStaff,
       active:[...document.querySelectorAll("[data-support-view]")].filter(visible).map(e=>e.dataset.supportView),
       personalLoading:!!document.querySelector("[data-support-personal-loading]"),
+      personalTimeStatus:my?.querySelector("[data-support-personal-time-status]")?.textContent||"",
+      personalTimeBusy:my?.querySelector("[data-support-personal-time-status]")?.dataset.supportPersonalTimeLoading==="true",
+      personalTimes:[...my?.querySelectorAll("[data-staff-own-time]")||[]].map(e=>e.textContent),
+      timerPause:[...view("time")?.querySelectorAll('[data-time-action="pause"]:not(:disabled)')||[]].map(e=>e.dataset.timeId),
+      timerVerify:[...view("time")?.querySelectorAll('[data-time-action="reconcile"]:not(:disabled)')||[]].map(e=>e.dataset.timeId),
       header:document.querySelector("[data-premium-search]")?.value,
       localQuery:filter?.elements.query?.value,
       personal:[...my?.querySelectorAll("[data-staff-open-task]")||[]].filter(visible).map(e=>e.dataset.staffOpenTask),
@@ -149,6 +154,59 @@ export async function verifySupportWorkspaceBrowser({call,evaluate,output,reques
       await click('[data-support-view="my-tasks"] [data-staff-filter-reset]');
       value=await inspect();assert.equal(value.localQuery,"");assert.equal(value.header,"");
       assert.deepEqual(value.personal,["FIXTURE-NAV-A","FIXTURE-NAV-B","FIXTURE-NAV-C"]);
+    });
+    await test("Deferred recorded time preserves task filters, current view and unsaved Time form",async()=>{
+      await go("my-tasks");
+      await wait(value=>/Recorded time verified/.test(value.personalTimeStatus),"Initial recorded time verified");
+      const beforeTotals=requests().filter(value=>value.path==="/api/support/my-tasks"&&value.query==="?include_time=1").length;
+      const release=holdTotals(90);
+      try{
+        await click("[data-staff-refresh]");
+        await wait(value=>!value.personalLoading&&value.personalTimeBusy&&/Updating recorded time/.test(value.personalTimeStatus),
+          "Fast tasks usable while totals delayed");
+        await action('[data-support-view="my-tasks"] [data-staff-task-filters] [name="query"]',"Alpha");
+        assert.deepEqual((await inspect()).personal,["FIXTURE-NAV-A","FIXTURE-NAV-B"]);
+        await go("time");
+        for(let n=0;n<100;n++){
+          if(await evaluate('!!document.querySelector("[data-time-start] [name=description]:not(:disabled)")'))break;
+          await delay(30);
+        }
+        await evaluate('(()=>{const e=document.querySelector("[data-time-start] [name=description]");e.value="Retain progressive-time draft";window.__progressiveTimeForm=e.closest("form");return true})()');
+        release();
+        const done=await wait(value=>!value.personalTimeBusy&&/Recorded time verified/.test(value.personalTimeStatus),"Supplement completed");
+        assert.ok(done.active.includes("time"));assert.equal(done.localQuery,"Alpha");
+        assert.equal(await evaluate('document.querySelector("[data-time-start] [name=description]").value'),"Retain progressive-time draft");
+        assert.equal(await evaluate('document.querySelector("[data-time-start]")===window.__progressiveTimeForm'),true);
+        const visible=await go("my-tasks");assert.equal(visible.localQuery,"Alpha");
+        assert.deepEqual(visible.personalTimes,["0h 1m 30s","0h 1m 30s"]);
+        assert.equal(requests().filter(value=>value.path==="/api/support/my-tasks"&&value.query==="?include_time=1").length,beforeTotals+1);
+        await click('[data-support-view="my-tasks"] [data-staff-filter-reset]');
+        return{totalsReads:1,metadataAndDraftPreserved:true};
+      }finally{release();}
+    });
+    await test("Visible timer refresh preserves drafts and replaces another tab's stale controls",async()=>{
+      const timer={id:"FIXTURE-VISIBLE-TIMER",mode:"SINGLE",taskId:"FIXTURE-NAV-A",
+        status:"running",verified:true,saveState:"NOT_REQUESTED",elapsedSeconds:10};
+      setTimeRows([timer]);
+      try{
+        await go("time");
+        await wait(value=>value.timerPause.includes(timer.id),"Visible running timer");
+        await evaluate('(()=>{const e=document.querySelector("[data-time-start] [name=description]");e.value="Retain cross-tab refresh draft";e.focus();window.__crossTabDraft=e;return true})()');
+        const beforeReads=requests().filter(value=>value.path==="/api/support/time").length;
+        setTimeRows([{...timer,status:"needs_review",verified:false,saveState:"UNCERTAIN",elapsedSeconds:12}]);
+        await evaluate('window.dispatchEvent(new Event("focus"));window.dispatchEvent(new Event("focus"));true');
+        const value=await wait(value=>value.timerVerify.includes(timer.id)&&!value.timerPause.includes(timer.id),"Refresh externally stopped timer");
+        assert.ok(value.active.includes("time"));
+        assert.equal(await evaluate('document.querySelector("[data-time-start] [name=description]")===window.__crossTabDraft'),true);
+        assert.equal(await evaluate('document.activeElement===window.__crossTabDraft'),true);
+        assert.equal(await evaluate('window.__crossTabDraft.value'),"Retain cross-tab refresh draft");
+        assert.equal(requests().filter(value=>value.path==="/api/support/time").length,beforeReads+1);
+        assert.equal(await evaluate(`document.querySelectorAll('[data-time-id="FIXTURE-VISIBLE-TIMER"][data-time-action="stop"]').length`),0);
+        return{status:"needs_review",coalescedReads:1,draftNodeAndFocusPreserved:true,businessMutations:0};
+      }finally{
+        setTimeRows([]);
+        await evaluate('window.dispatchEvent(new Event("focus"));true');
+      }
     });
     await test("Admin company, status and header query filter by intersection",async()=>{
       await go("dashboard");

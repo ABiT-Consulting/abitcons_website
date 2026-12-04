@@ -321,10 +321,31 @@ jobs:
               for (const key of ['backendIdentityVerified','persistentStateIdentityVerified','transportVerified','publicOriginVerified','productionVerified']) assert.equal(receipt[key], true);
               for (const key of ['stateReimported','applicationsReseeded','capabilitiesExpanded']) assert.equal(receipt[key], false);
               assert.equal(receipt.ownsTimerWriter, menuDownloads || statePreserving);
+              // BEGIN SAME_LEDGER_WORK_RECEIPT_GATE
               if (menuDownloads || statePreserving) {
                 assert.equal(receipt.timerMode, 'PRODUCTION_HANDOFF');
-                for (const key of ['sameLedgerVerified','ownerIdentityPreserved','zeroWorkGatePassed','noUserTimerPaused','retirementVerified','packageAssetsVerified']) assert.equal(receipt[key], true);
+                for (const key of ['sameLedgerVerified','ownerIdentityPreserved','noUserTimerPaused','retirementVerified','packageAssetsVerified']) assert.equal(receipt[key], true);
+                if (statePreserving && Object.hasOwn(plan, 'stoppedSavedPrecisionException')) {
+                  const bound = plan.stoppedSavedPrecisionException, proof = receipt.deferredReconciliation;
+                  assert.equal(bound.version, 1); assert.equal(bound.purpose, 'SUPPORT_STOPPED_NATIVE_SAVE_PRECISION');
+                  assert.equal(receipt.zeroActiveWorkGatePassed, true); assert.equal(receipt.zeroWorkGatePassed, false);
+                  assert.ok(proof && typeof proof === 'object');
+                  const hashes = ['evidenceSha256','sessionRowSha256','saveRowSha256','frozenBodySha256','nativeDocumentSha256','candidateVerifierSha256'];
+                  const keys = ['sessionId','timesheetId',...hashes,'expiresAt','preserved','nativeWrites','replayed','businessCompletionVerified'];
+                  assert.deepEqual(Object.keys(proof).sort(), keys.sort());
+                  for (const key of ['sessionId','timesheetId',...hashes]) assert.equal(proof[key], bound[key]);
+                  for (const key of hashes) assert.match(proof[key], /^[a-f0-9]{64}$/);
+                  assert.equal(typeof proof.sessionId, 'string'); assert.match(proof.sessionId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+                  assert.equal(typeof proof.timesheetId, 'string'); assert.ok(proof.timesheetId.length > 0);
+                  assert.ok(Number.isFinite(Date.parse(proof.expiresAt)));
+                  assert.equal(proof.preserved, true); assert.equal(proof.nativeWrites, 0);
+                  assert.equal(proof.replayed, false); assert.equal(proof.businessCompletionVerified, false);
+                } else {
+                  assert.equal(receipt.zeroWorkGatePassed, true);
+                  assert.ok(receipt.deferredReconciliation == null);
+                }
               }
+              // END SAME_LEDGER_WORK_RECEIPT_GATE
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 

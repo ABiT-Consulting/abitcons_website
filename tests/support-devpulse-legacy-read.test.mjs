@@ -240,3 +240,62 @@ test("sealed historical snapshot requires exact bytes, readonly mode and no SQLi
   assert.throws(()=>createDevPulseLegacyReadAdapter({configuration,providers:f.providers}),
     {code:"LEGACY_TIME_PROVENANCE_UNVERIFIED"});
 });
+
+test("request-local legacy list reuses a genuine proof but still enumerates the complete original source",async t=>{
+  const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+  const proven=await f.adapter.read(f.id),before=f.reads.length;
+  const options={userIds:[f.user],taskIds:[f.taskId],projectIds:[f.projectId],docstatuses:[0,1],offset:0,limit:100};
+  const seen=[];
+  const result=await f.adapter.list(options,{readVerifiedDocument:id=>{seen.push(id);return id===f.id?proven:null;}});
+  assert.equal(result.total,1);assert.equal(result.rows[0],proven);
+  assert.deepEqual(seen,[f.id]);assert.equal(f.reads.length,before,"No duplicate middle native proof requests");
+  const fresh=await f.adapter.list(options,{readVerifiedDocument:()=>null});
+  assert.equal(fresh.total,1);assert.ok(f.reads.length>before,"A cache miss retains fresh proof verification");
+});
+
+test("request-local legacy reuse rechecks full original fields beyond the candidate summary",async t=>{
+  const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+  const proven=await f.adapter.read(f.id);
+  f.db.prepare("UPDATE sessions SET description=? WHERE id=?").run("Changed full original snapshot",f.sessionId);
+  await rejects(f.adapter.list({userIds:[f.user],docstatuses:[0,1],offset:0,limit:100},
+    {readVerifiedDocument:()=>proven}));
+});
+
+test("request-local legacy reuse rejects copied altered foreign and wrong-source proof documents",async t=>{
+  for(const mode of ["serialized","native-content","foreign-user","wrong-source"]){
+    const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+    const proven=await f.adapter.read(f.id);let supplied=proven;
+    if(mode==="serialized")supplied=structuredClone(proven);
+    if(mode==="native-content")supplied={...proven,time_logs:proven.time_logs.map(row=>({...row,hours:1}))};
+    if(mode==="foreign-user"||mode==="wrong-source"){
+      const g=makeLegacyDevPulseFixture({user:mode==="foreign-user"?"other@legacy.test":f.user});
+      t.after(()=>g.close());supplied=await g.adapter.read(g.id);
+    }
+    await rejects(f.adapter.list({userIds:[f.user],docstatuses:[0,1],offset:0,limit:100},
+      {readVerifiedDocument:()=>supplied}));
+  }
+});
+
+test("request-local legacy reuse cannot omit an original candidate missing from native coverage",async t=>{
+  const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+  const proven=await f.adapter.read(f.id),missing="TS-ORIGINAL-ORPHAN";
+  f.db.prepare("INSERT INTO sessions SELECT 'orphan-source',user,project,task,activity,description,status,started_ms,active_since_ms,elapsed_ms,ended_ms,?,error_code,updated_ms FROM sessions WHERE id=?").run(missing,f.sessionId);
+  f.db.prepare("INSERT INTO segments(session_id,from_ms,to_ms) VALUES(?,?,?)").run("orphan-source",f.start,f.end);
+  await rejects(f.adapter.list({userIds:[f.user],docstatuses:[0,1],offset:0,limit:100},
+    {readVerifiedDocument:id=>id===f.id?proven:null}));
+  assert.ok(f.reads.some(([kind,id])=>kind==="Timesheet"&&id===missing));
+});
+
+test("request-local legacy reuse preserves shared and manual original snapshot provenance",async t=>{
+  for(const manual of [false,true]){
+    const f=makeLegacyDevPulseFixture();t.after(()=>f.close());
+    const shared=f.addShared({manual}),documents=await f.adapter.readMany([...f.docs.values()].map(row=>structuredClone(row)));
+    const proven=new Map(documents.map(doc=>[doc.name,doc])),before=f.reads.length;
+    const options={userIds:[f.user],projectIds:[f.projectId],docstatuses:[0,1],offset:0,limit:100};
+    const result=await f.adapter.list(options,{readVerifiedDocument:id=>proven.get(id)});
+    assert.equal(result.total,2);assert.equal(f.reads.length,before);
+    if(manual)f.db.prepare("UPDATE shared_manual_requests SET updated_ms=updated_ms+1 WHERE request_key=?").run(shared.key);
+    else f.db.prepare("UPDATE shared_sessions SET description=? WHERE id=?").run("Concurrent source edit",shared.key);
+    await rejects(f.adapter.list(options,{readVerifiedDocument:id=>proven.get(id)}));
+  }
+});

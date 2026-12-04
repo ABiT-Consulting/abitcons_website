@@ -174,6 +174,114 @@ export function validateSupportAssistantReferenceAmendment({upgrade,review,old,n
   preflightSha256:amendment.preflightSha256,projectId:ASSISTANT_SCOPE.projectId,namespace:ASSISTANT_SCOPE.namespace});
 }
 
+
+const STOPPED_PRECISION_PURPOSE="SUPPORT_STOPPED_NATIVE_SAVE_PRECISION";
+const exactIdentifier=value=>typeof value==="string"&&value.length>0&&value.length<=180&&
+ value===value.trim()&&!/[\u0000-\u001f\u007f]/u.test(value);
+const canonicalValue=value=>Array.isArray(value)?value.map(canonicalValue):
+ value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonicalValue(value[key])])):value;
+export const supportStoppedSaveRowSha256=value=>sha(Buffer.from(JSON.stringify(canonicalValue(value))));
+function stoppedPrecisionShape(value,upgrade){
+ const keys=["version","purpose","erpSite","erpUser","sessionId","timesheetId","evidencePath","evidenceSha256",
+  "sessionRowSha256","saveRowSha256","frozenBodySha256","nativeDocumentSha256","candidateVerifierSha256"];
+ fail(value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&
+  keys.every(key=>Object.hasOwn(value,key)),"STOPPED_SAVE_EXCEPTION_INVALID");
+ fail(value.version===1&&value.purpose===STOPPED_PRECISION_PURPOSE&&value.erpSite==="https://erp.abit.ai"&&
+  exactIdentifier(value.erpUser)&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.sessionId||"")&&
+  exactIdentifier(value.timesheetId),"STOPPED_SAVE_SCOPE_INVALID");
+ fail(value.evidencePath===EVIDENCE+"/support-stopped-save-precision-"+upgrade.buildId+"-"+upgrade.sourceRevision.slice(0,8)+".json",
+  "STOPPED_SAVE_EVIDENCE_PATH_INVALID");
+ for(const key of keys.filter(key=>key.endsWith("Sha256")))fail(digest(value[key]),"STOPPED_SAVE_HASH_REQUIRED");
+ return value;
+}
+
+/** Pure, source-bound admission for one stopped native-saved precision mismatch.
+ * This does not acknowledge a Timesheet, mutate a ledger, replay a save, or
+ * dispatch any ERP request. The sealed preflight contains only fresh GET proof.
+ * Production supplies the verifier from the reviewed candidate artifact.
+ */
+export function validateSupportStoppedSavedPrecisionException({upgrade,review,evidenceBytes,evidenceUid,evidenceMode,
+ candidateVerifierSha256,verifyCandidate},now=Date.now()){
+ const allowance=stoppedPrecisionShape(upgrade?.stoppedSavedPrecisionException,upgrade);
+ equal(review?.stoppedSavedPrecisionException,allowance,"STOPPED_SAVE_REVIEW_NOT_BOUND");
+ fail(review?.approved===true&&review.sourceRevision===upgrade.sourceRevision&&review.buildId===upgrade.buildId&&
+  review.artifactId===upgrade.artifactId,"STOPPED_SAVE_REVIEW_NOT_BOUND");
+ fail(evidenceUid===0&&[0o400,0o600].includes(evidenceMode),"STOPPED_SAVE_EVIDENCE_OWNER_INVALID");
+ fail(Buffer.isBuffer(evidenceBytes)&&evidenceBytes.length>0&&evidenceBytes.length<=262144&&
+  sha(evidenceBytes)===allowance.evidenceSha256,"STOPPED_SAVE_EVIDENCE_HASH_MISMATCH");
+ let evidence;try{evidence=JSON.parse(evidenceBytes.toString("utf8"));}catch{fail(false,"STOPPED_SAVE_EVIDENCE_JSON_INVALID");}
+ const keys=["version","purpose","capturedAt","expiresAt","erpSite","erpUser","sessionId","timesheetId",
+  "sourceRevision","buildId","artifactDigest","priorSourceRevision","priorBuildId","ledger",
+  "readOnly","nativeWrites","databaseWrites","servicesChanged","nativeRead","nativeLookup",
+  "sessionRow","saveRow","nativeDocumentJson","candidateVerifierSha256","candidateVerificationAccepted","priorVerificationAccepted"];
+ fail(evidence&&typeof evidence==="object"&&!Array.isArray(evidence)&&Object.keys(evidence).length===keys.length&&
+  keys.every(key=>Object.hasOwn(evidence,key)),"STOPPED_SAVE_EVIDENCE_SHAPE_INVALID");
+ fail(evidence.version===1&&evidence.purpose===STOPPED_PRECISION_PURPOSE&&
+  evidence.sourceRevision===upgrade.sourceRevision&&evidence.buildId===upgrade.buildId&&
+  evidence.artifactDigest===upgrade.artifactDigest&&evidence.priorSourceRevision===upgrade.prior.sourceRevision&&
+  evidence.priorBuildId===upgrade.prior.buildId&&evidence.erpSite===allowance.erpSite&&evidence.erpUser===allowance.erpUser&&
+  evidence.sessionId===allowance.sessionId&&evidence.timesheetId===allowance.timesheetId&&
+  evidence.readOnly===true&&evidence.nativeWrites===0&&evidence.databaseWrites===0&&evidence.servicesChanged===0&&
+  evidence.candidateVerificationAccepted===true&&evidence.priorVerificationAccepted===false,"STOPPED_SAVE_EVIDENCE_SCOPE_INVALID");
+ equal(evidence.ledger,{path:upgrade.ledger.path,ledgerId:upgrade.ledger.ledgerId,writerId:upgrade.ledger.writerId,
+  identity:upgrade.ledger.identity,ownerIdentity:upgrade.ledger.ownerIdentity},"STOPPED_SAVE_LEDGER_SCOPE_INVALID");
+ fail(exactIdentifier(evidence.ledger.ledgerId)&&exactIdentifier(evidence.ledger.writerId)&&
+  evidence.ledger.identity&&evidence.ledger.ownerIdentity,"STOPPED_SAVE_LEDGER_SCOPE_INVALID");
+ const captured=Date.parse(evidence.capturedAt),deadline=Date.parse(evidence.expiresAt);
+ fail(Number.isFinite(now)&&Number.isFinite(captured)&&Number.isFinite(deadline)&&captured<=now&&now<deadline&&
+  deadline>captured&&deadline-captured<=30*60*1000&&now-captured<=30*60*1000,"STOPPED_SAVE_EVIDENCE_STALE");
+ equal(evidence.nativeRead,{method:"GET",doctype:"Timesheet",name:allowance.timesheetId,httpStatus:200},"STOPPED_SAVE_NATIVE_READ_INVALID");
+ const session=evidence.sessionRow,saveRow=evidence.saveRow;
+ fail(session&&saveRow&&supportStoppedSaveRowSha256(session)===allowance.sessionRowSha256&&
+  supportStoppedSaveRowSha256(saveRow)===allowance.saveRowSha256,"STOPPED_SAVE_ROW_HASH_MISMATCH");
+ fail(session.id===allowance.sessionId&&session.user===allowance.erpUser&&session.status==="needs_review"&&
+  session.active_since_ms===null&&session.timesheet===null&&session.error_code==="NATIVE_TIME_MISMATCH"&&
+  Number.isSafeInteger(session.started_ms)&&Number.isSafeInteger(session.ended_ms)&&
+  session.started_ms>=0&&session.ended_ms>session.started_ms&&session.ended_ms<=captured&&
+  Number.isSafeInteger(session.elapsed_ms)&&session.elapsed_ms>0&&session.elapsed_ms%1000===0&&
+  session.elapsed_ms===session.ended_ms-session.started_ms,"STOPPED_SAVE_SESSION_NOT_STOPPED");
+ fail(saveRow.session_id===session.id&&saveRow.erp_site===allowance.erpSite&&saveRow.erp_user===allowance.erpUser&&
+  saveRow.state==="UNCERTAIN"&&saveRow.timesheet===allowance.timesheetId&&
+  Number.isSafeInteger(saveRow.seconds)&&saveRow.seconds*1000===session.elapsed_ms&&
+  exactIdentifier(saveRow.correlation)&&typeof saveRow.body_json==="string"&&
+  sha(Buffer.from(saveRow.body_json))===saveRow.body_hash&&saveRow.body_hash===allowance.frozenBodySha256,
+  "STOPPED_SAVE_INTENT_INVALID");
+ equal(evidence.nativeLookup,{method:"GET",doctype:"Timesheet",
+  filters:[["Timesheet Detail","description","like","%"+saveRow.correlation+"%"]],
+  httpStatus:200,complete:true,matchingTimesheetIds:[allowance.timesheetId]},"STOPPED_SAVE_NATIVE_MATCH_NOT_UNIQUE");
+ fail(typeof evidence.nativeDocumentJson==="string"&&evidence.nativeDocumentJson.length>0&&
+  sha(Buffer.from(evidence.nativeDocumentJson))===allowance.nativeDocumentSha256,"STOPPED_SAVE_NATIVE_HASH_MISMATCH");
+ let body,nativeSchema,segments,nativeDocument;
+ try{body=JSON.parse(saveRow.body_json);nativeSchema=JSON.parse(saveRow.native_schema_json);
+  segments=JSON.parse(saveRow.segments_json);nativeDocument=JSON.parse(evidence.nativeDocumentJson);}
+ catch{fail(false,"STOPPED_SAVE_FROZEN_JSON_INVALID");}
+ fail(body?.doctype==="Timesheet"&&body.docstatus===0&&body.user===allowance.erpUser&&
+  Array.isArray(body.time_logs)&&body.time_logs.length===1&&Array.isArray(segments)&&segments.length===1&&
+  segments[0].fromMs===session.started_ms&&segments[0].toMs===session.ended_ms&&
+  nativeSchema?.erpSite===allowance.erpSite&&Number.isInteger(nativeSchema.hoursPrecision)&&
+  nativeSchema.hoursPrecision>=0&&nativeSchema.hoursPrecision<6,"STOPPED_SAVE_FROZEN_SCOPE_INVALID");
+ const wanted=body.time_logs[0],actual=nativeDocument?.time_logs?.[0];
+ const utc="[Support UTC "+new Date(session.started_ms).toISOString()+" / "+new Date(session.ended_ms).toISOString()+"]";
+ fail(wanted.task===session.task&&wanted.project===session.project&&wanted.activity_type===session.activity&&
+  wanted.hours===saveRow.seconds/3600&&typeof wanted.description==="string"&&
+  wanted.description.split("\n").filter(line=>line===saveRow.correlation).length===1&&
+  wanted.description.split("\n").filter(line=>line===utc).length===1,"STOPPED_SAVE_FROZEN_INTERVAL_INVALID");
+ fail(candidateVerifierSha256===allowance.candidateVerifierSha256&&evidence.candidateVerifierSha256===candidateVerifierSha256&&
+  typeof verifyCandidate==="function","STOPPED_SAVE_CANDIDATE_NOT_BOUND");
+ fail(verifyCandidate(nativeDocument,{body,erpUser:allowance.erpUser,nativeSchema},allowance.timesheetId)===true,
+  "STOPPED_SAVE_CANDIDATE_REJECTED");
+ const actualHours=typeof actual?.hours==="number"||typeof actual?.hours==="string"&&actual.hours.trim()!==""?Number(actual.hours):NaN;
+ fail(Number.isFinite(actualHours)&&actualHours===Number(wanted.hours.toFixed(6))&&
+  Math.abs(actualHours*3600-wanted.hours*3600)>0.001&&
+  Math.abs(actualHours-Number(wanted.hours.toFixed(nativeSchema.hoursPrecision)))>=1e-10,
+  "STOPPED_SAVE_NOT_PRECISION_ONLY");
+ return Object.freeze({sessionId:allowance.sessionId,timesheetId:allowance.timesheetId,
+  evidenceSha256:allowance.evidenceSha256,sessionRowSha256:allowance.sessionRowSha256,
+  saveRowSha256:allowance.saveRowSha256,frozenBodySha256:allowance.frozenBodySha256,
+  nativeDocumentSha256:allowance.nativeDocumentSha256,candidateVerifierSha256,
+  expiresAt:evidence.expiresAt,preserved:true,nativeWrites:0,replayed:false,businessCompletionVerified:false});
+}
+
 /** Pure plan admission for Azure review tests; importing this module performs no I/O. */
 export function validateStatePreservingUpgradePlan(value,now=Date.now()){
  fail(value&&value.version===2&&value.purpose==="SUPPORT_STATE_PRESERVING_UPGRADE"&&value.approved===true,"UPGRADE_PLAN_INVALID");
@@ -210,6 +318,7 @@ export function validateStatePreservingUpgradePlan(value,now=Date.now()){
   value.appRoot==="/opt/abit-support/releases/apps-"+pub.buildId+"-"+pub.sourceRevision.slice(0,8),"PRESERVED_PACKAGE_BINDING_INVALID");
  fail(value.ledger?.path===TIME+"/timelog.sqlite"&&value.ledger.initializeOwnerLock===false&&digest(value.ledger.fenceReceiptSha256),"LEDGER_SCOPE_INVALID");
  if(Object.hasOwn(value,"assistantReferenceAmendment"))assistantAmendmentShape(value.assistantReferenceAmendment,value);
+ if(Object.hasOwn(value,"stoppedSavedPrecisionException"))stoppedPrecisionShape(value.stoppedSavedPrecisionException,value);
  return Object.freeze({sourceRevision:source,buildId:value.buildId,priorSourceRevision:prior.sourceRevision,priorBuildId:prior.buildId});
 }
 
@@ -279,6 +388,19 @@ function assets(){exact(plan.publicationPath,plan.publicationSha256,0,true);cons
  return p;
 }
 // Only the timed root controller calls this read-only, aggregate/hash proof.
+let stoppedPrecisionVerifier=null;
+function stoppedPrecisionProof(){
+ if(!Object.hasOwn(plan,"stoppedSavedPrecisionException"))return null;
+ const allowance=plan.stoppedSavedPrecisionException;
+ const stat=file(allowance.evidencePath,0,true,262144);
+ exact(plan.reviewPath,plan.reviewSha256,0,true);
+ const writer=plan.releaseRoot+"/server/support-time-writer.js";
+ exact(writer,allowance.candidateVerifierSha256,0);
+ return validateSupportStoppedSavedPrecisionException({upgrade:plan,review:json(plan.reviewPath,0),
+  evidenceBytes:readFileSync(allowance.evidencePath),evidenceUid:stat.uid,evidenceMode:stat.mode&0o777,
+  candidateVerifierSha256:sha(readFileSync(writer)),verifyCandidate:stoppedPrecisionVerifier});
+}
+
 const LEDGER_PROOF=String.raw`
 """Read-only gates for a newly sealed same-ledger Support source upgrade.
 Derived from the retained 20261203 controller; no owner SQLite connection.
@@ -385,6 +507,55 @@ def old_fence(plan):
  require(fence.get('historicalVoiceExceptionSha256')==VOICE_ROW_SHA,'VOICE_EXCEPTION_REVIEW_CHANGED')
  return {'serviceUnits':evidence,'originalProcessBirthsStopped':True,'fenceReceiptSha256':scope['fenceReceiptSha256']}
 def quoted(name):return '"'+name.replace('"','""')+'"'
+def stopped_precision_exception(plan):
+ value=plan.get('stoppedSavedPrecisionException')
+ if 'stoppedSavedPrecisionException'not in plan:return None
+ require(isinstance(value,dict),'STOPPED_SAVE_EXCEPTION_INVALID')
+ expected=ROOT/'evidence'/('support-stopped-save-precision-'+str(plan['buildId'])+'-'+plan['sourceRevision'][:8]+'.json')
+ require(value.get('evidencePath')==str(expected),'STOPPED_SAVE_EVIDENCE_PATH_INVALID')
+ stat_value=regular(expected,0,True,262144)
+ require(stat.S_IMODE(stat_value.st_mode)in[0o400,0o600],'STOPPED_SAVE_EVIDENCE_OWNER_INVALID')
+ exact(expected,value['evidenceSha256'],0);evidence=json_file(expected,0)
+ exact(plan['reviewPath'],plan['reviewSha256'],0);review=json_file(plan['reviewPath'],0)
+ require(review.get('approved')is True and review.get('sourceRevision')==plan['sourceRevision']and review.get('buildId')==plan['buildId']and review.get('artifactId')==plan['artifactId']and review.get('stoppedSavedPrecisionException')==value,'STOPPED_SAVE_REVIEW_NOT_BOUND')
+ captured=int(datetime.datetime.fromisoformat(evidence['capturedAt'].replace('Z','+00:00')).timestamp()*1000)
+ deadline=int(datetime.datetime.fromisoformat(evidence['expiresAt'].replace('Z','+00:00')).timestamp()*1000)
+ current=now();require(captured<=current<deadline and 0<deadline-captured<=1800000,'STOPPED_SAVE_EVIDENCE_STALE')
+ require(evidence.get('sourceRevision')==plan['sourceRevision']and evidence.get('buildId')==plan['buildId']and evidence.get('artifactDigest')==plan['artifactDigest']and evidence.get('priorSourceRevision')==plan['prior']['sourceRevision']and evidence.get('priorBuildId')==plan['prior']['buildId'],'STOPPED_SAVE_EVIDENCE_SCOPE_INVALID')
+ require(evidence.get('ledger')=={key:plan['ledger'][key]for key in['path','ledgerId','writerId','identity','ownerIdentity']},'STOPPED_SAVE_LEDGER_NOT_BOUND')
+ for key in['erpSite','erpUser','sessionId','timesheetId']:require(evidence.get(key)==value.get(key),'STOPPED_SAVE_EVIDENCE_SCOPE_INVALID')
+ require(evidence.get('readOnly')is True and evidence.get('nativeWrites')==0 and evidence.get('databaseWrites')==0 and evidence.get('servicesChanged')==0,'STOPPED_SAVE_EVIDENCE_SCOPE_INVALID')
+ require(evidence.get('candidateVerificationAccepted')is True and evidence.get('priorVerificationAccepted')is False,'STOPPED_SAVE_CANDIDATE_REJECTED')
+ require(evidence.get('candidateVerifierSha256')==value['candidateVerifierSha256'],'STOPPED_SAVE_CANDIDATE_NOT_BOUND')
+ exact(plan['releaseRoot']+'/server/support-time-writer.js',value['candidateVerifierSha256'],0,False)
+ require(sha(canonical(evidence['sessionRow']))==value['sessionRowSha256']and sha(canonical(evidence['saveRow']))==value['saveRowSha256'],'STOPPED_SAVE_ROW_HASH_MISMATCH')
+ require(sha(evidence['saveRow']['body_json'].encode())==value['frozenBodySha256']and sha(evidence['nativeDocumentJson'].encode())==value['nativeDocumentSha256'],'STOPPED_SAVE_FROZEN_BYTES_CHANGED')
+ return {**value,'expiresAt':evidence['expiresAt']}
+def deferred_precision_summary(value):
+ if value is None:return None
+ return {**{key:value[key]for key in['sessionId','timesheetId','evidenceSha256','sessionRowSha256','saveRowSha256','frozenBodySha256','nativeDocumentSha256','candidateVerifierSha256','expiresAt']},
+  'preserved':True,'nativeWrites':0,'replayed':False,'businessCompletionVerified':False}
+def settled_state_gate(table,column,allowed,rows,exception):
+ counts={}
+ for row in rows:counts[row[column]]=counts.get(row[column],0)+1
+ if table in['sessions','shared_sessions']:require(all(row.get('active_since_ms')is None for row in rows),'ACTIVE_CLOCK_PRESENT')
+ pending=[row for row in rows if row[column]not in allowed]
+ if exception is not None and table in['sessions','support_timer_saves']:
+  require(len(pending)==1,'STOPPED_SAVE_EXACT_PENDING_ROW_REQUIRED')
+  row=pending[0]
+  if table=='sessions':
+   require(row.get('id')==exception['sessionId']and row.get('user')==exception['erpUser']and row.get('status')=='needs_review'and row.get('active_since_ms')is None and row.get('timesheet')is None and row.get('error_code')=='NATIVE_TIME_MISMATCH','STOPPED_SAVE_SESSION_NOT_STOPPED')
+   require(sha(canonical(row))==exception['sessionRowSha256'],'STOPPED_SAVE_SESSION_CHANGED')
+  else:
+   require(row.get('session_id')==exception['sessionId']and row.get('erp_site')==exception['erpSite']and row.get('erp_user')==exception['erpUser']and row.get('state')=='UNCERTAIN'and row.get('timesheet')==exception['timesheetId'],'STOPPED_SAVE_INTENT_INVALID')
+   require(sha(canonical(row))==exception['saveRowSha256']and sha(row['body_json'].encode())==exception['frozenBodySha256']and row.get('body_hash')==exception['frozenBodySha256'],'STOPPED_SAVE_INTENT_CHANGED')
+ else:require(not pending,'UNSETTLED_OR_UNKNOWN_'+table.upper())
+ return counts
+def shutdown_work_gate(shutdown,exception):
+ for key in['pausedSingleIds','pausedSharedIds']:require(shutdown.get(key)==[],'SHUTDOWN_PAUSED_OR_UNSETTLED_WORK')
+ expected=[]if exception is None else[exception['sessionId']]
+ require(shutdown.get('unchangedUnsettledIds')==expected,'SHUTDOWN_UNREVIEWED_UNSETTLED_WORK')
+ return expected
 def read_ledger(plan):
  before=identity(LEDGER);require(before==plan['ledger']['identity'],'LEDGER_IDENTITY_CHANGED')
  db=sqlite3.connect('file:'+str(LEDGER)+'?mode=ro',uri=True,timeout=5);db.row_factory=sqlite3.Row
@@ -395,13 +566,14 @@ def read_ledger(plan):
   require(required.issubset(names),'AUTHORITATIVE_TABLES_MISSING')
   scope=list(db.execute('SELECT * FROM support_devpulse_ledger_identity'))
   require(len(scope)==1 and scope[0]['erp_site']==SITE and scope[0]['ledger_id']==plan['ledger']['ledgerId']and scope[0]['writer_id']==plan['ledger']['writerId'],'LEDGER_MARKER_CHANGED')
+  exception=stopped_precision_exception(plan)
   states={}
   rules={'sessions':('status',{'completed','discarded'}),'shared_sessions':('status',{'completed','discarded'}),'shared_manual_requests':('status',{'completed','discarded'}),'support_timer_saves':('state',{'VERIFIED','ZERO_DURATION'}),'support_manual_intakes':('state',{'RECORDED'}),'devpulse_voice_agent_requests':('state',{'complete','clarify','failed'}),'devpulse_task_create_start':('state',{'finished'}),'task_hour_sync':('status',{'verified'})}
   for table,(column,allowed)in rules.items():
-   counts=dict(db.execute('SELECT '+quoted(column)+',COUNT(*) FROM '+quoted(table)+' GROUP BY '+quoted(column)))
-   require(set(counts).issubset(allowed),'UNSETTLED_OR_UNKNOWN_'+table.upper())
-   if table in['sessions','shared_sessions']:require(db.execute('SELECT COUNT(*) FROM '+quoted(table)+' WHERE active_since_ms IS NOT NULL').fetchone()[0]==0,'ACTIVE_CLOCK_PRESENT')
-   states[table]=counts
+   row_count=db.execute('SELECT COUNT(*) FROM '+quoted(table)).fetchone()[0];require(row_count<=100000,'PROOF_ROW_BOUND_EXCEEDED')
+   rows=[normalized(row)for row in db.execute('SELECT * FROM '+quoted(table))]
+   require(sum(len(canonical(row))for row in rows)<=33554432,'PROOF_BYTE_BOUND_EXCEEDED')
+   states[table]=settled_state_gate(table,column,allowed,rows,exception)
   voice=list(db.execute('SELECT * FROM voice_requests'))
   exceptions=[r for r in voice if r['status']!='completed']
   require(len(exceptions)==1,'UNREVIEWED_VOICE_INTENT')
@@ -422,7 +594,7 @@ def read_ledger(plan):
     r=json.loads(row['receipt_json']);require(r.get('auditId')==row['audit_id'],'QUIESCENCE_ID_CHANGED')
     quiescence.append({'auditId':row['audit_id'],'sha256':sha(row['receipt_json'].encode()),'receipt':r})
   require(len(quiescence)<=10000,'QUIESCENCE_BOUND_EXCEEDED')
-  result={'observedAtMs':observed,'zeroWork':True,'states':states,'tables':tables,'preservationSha256':sha(canonical(tables)),
+  result={'observedAtMs':observed,'zeroActiveWork':True,'zeroWork':exception is None,'deferredReconciliation':deferred_precision_summary(exception),'states':states,'tables':tables,'preservationSha256':sha(canonical(tables)),
    'quiescence':[{'auditId':x['auditId'],'sha256':x['sha256']}for x in quiescence],
    'historicalVoiceException':{'count':1,'wholeRowSha256':VOICE_ROW_SHA,'preserved':True,'replayed':False}}
  finally:
@@ -439,6 +611,7 @@ def baseline(plan,key):
  return p
 def same_work(left,right):
  require(left['preservationSha256']==right['preservationSha256']and left['tables']==right['tables'],'SETTLED_LEDGER_CHANGED_DURING_UPGRADE')
+ require(left.get('zeroActiveWork')is True and right.get('zeroActiveWork')is True and left.get('zeroWork')==right.get('zeroWork')and left.get('deferredReconciliation')==right.get('deferredReconciliation'),'DEFERRED_RECONCILIATION_CHANGED')
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--phase',required=True,choices=['before','stopped','after']);args=parser.parse_args()
  require(os.getuid()==0,'FIXED_ROOT_READONLY_HELPER_REQUIRED')
@@ -464,12 +637,12 @@ def main():
  if args.phase=='before':
   current=writer(oldroot);data,_=read_ledger(plan)
   require(birth(current['birth']['pid'])==current['birth']and int(unit(BACKEND)['MainPID'])==current['birth']['pid'],'BACKEND_CHANGED_DURING_PROOF')
-  result.update(writer=current,ledger=data,observedAtMs=data['observedAtMs'],zeroWork=True)
+  result.update(writer=current,ledger=data,observedAtMs=data['observedAtMs'],zeroActiveWork=True,zeroWork=data['zeroWork'],deferredReconciliation=data['deferredReconciliation'])
  else:
   result['stoppedTransports']={name:inactive(name)for name in TRANSPORTS}
   drained=baseline(plan,'drainedBeforeProof');initial=baseline(plan,'beforeProof')
   require(drained['writer']['birth']==initial['writer']['birth']and drained['ledgerIdentity']==result['ledgerIdentity']and drained['ownerIdentity']==result['ownerIdentity'],'DRAIN_BASELINE_IDENTITY_CHANGED')
-  require(drained['zeroWork']is True and stopped(drained['writer']['birth']),'PRIOR_BACKEND_BIRTH_STILL_ALIVE')
+  require(drained.get('zeroActiveWork')is True and stopped(drained['writer']['birth']),'PRIOR_BACKEND_BIRTH_STILL_ALIVE')
   if args.phase=='stopped':
    require(0<=now()-drained['observedAtMs']<=120000,'DRAIN_BASELINE_STALE')
    result['stoppedBackend']=inactive(BACKEND);require(not owner_locks(),'OWNER_LEASE_STILL_HELD')
@@ -484,13 +657,13 @@ def main():
   require(shutdown.get('verified')is True and shutdown.get('admissionClosed')is True and shutdown.get('available')is True and shutdown.get('nativeWrites')==0 and shutdown.get('remainingRunning')==0 and shutdown.get('reason')=='SHUTDOWN','SHUTDOWN_NOT_VERIFIED')
   for key,value in{'environment':'PRODUCTION','ownershipMode':'PRODUCTION_HANDOFF','erpSite':SITE,'ledgerId':plan['ledger']['ledgerId'],'writerId':plan['ledger']['writerId'],'runtimeId':old['runtimeId'],'sourceRevision':PRIOR_SOURCE}.items():require(shutdown.get(key)==value,'SHUTDOWN_SCOPE_CHANGED')
   require(isinstance(shutdown.get('observedAtMs'),int)and drained['observedAtMs']<=shutdown['observedAtMs']<=now()+2000,'SHUTDOWN_TIME_INVALID')
-  for key in['pausedSingleIds','pausedSharedIds','unchangedUnsettledIds']:require(shutdown.get(key)==[],'SHUTDOWN_PAUSED_OR_UNSETTLED_WORK')
+  unchanged=shutdown_work_gate(shutdown,stopped_precision_exception(plan))
   if args.phase=='after':
    same_work(priorproof['ledger'],data)
    require(data['quiescence']==priorproof['ledger']['quiescence'],'QUIESCENCE_CHANGED_AFTER_START')
    require(birth(result['writer']['birth']['pid'])==result['writer']['birth'],'NEW_BACKEND_CHANGED_DURING_PROOF')
-  result.update(ledger=data,observedAtMs=data['observedAtMs'],zeroWork=True,shutdownQuiescenceVerified=True,
-   shutdownQuiescence={'auditId':new_rows[0]['auditId'],'sha256':new_rows[0]['sha256'],'observedAtMs':shutdown['observedAtMs'],'pausedSingleIds':[],'pausedSharedIds':[],'unchangedUnsettledIds':[]},priorBackendBirthStopped=True)
+  result.update(ledger=data,observedAtMs=data['observedAtMs'],zeroActiveWork=True,zeroWork=data['zeroWork'],deferredReconciliation=data['deferredReconciliation'],shutdownQuiescenceVerified=True,
+   shutdownQuiescence={'auditId':new_rows[0]['auditId'],'sha256':new_rows[0]['sha256'],'observedAtMs':shutdown['observedAtMs'],'pausedSingleIds':[],'pausedSharedIds':[],'unchangedUnsettledIds':unchanged},priorBackendBirthStopped=True)
  require(identity(LEDGER)==result['ledgerIdentity']and identity(OWNER)==result['ownerIdentity']and portal(plan)==result['portalStateIdentities'],'FINAL_STATE_IDENTITY_CHANGED')
  result.update(verified=True,completedAtMs=now(),completedAtUtc=datetime.datetime.now(datetime.timezone.utc).isoformat())
  print(json.dumps(result,separators=(',',':')))
@@ -502,6 +675,7 @@ except Exception as error:
 `;
 function proof(phase){
  exact(plan.upgradeHelperPath,plan.upgradeHelperSha256,0,true);
+ const deferred=stoppedPrecisionProof();if(deferred)result.deferredReconciliation=deferred;
  let raw;try{raw=execFileSync("/usr/bin/python3",["-c",LEDGER_PROOF,"--phase",phase],{encoding:"utf8",timeout:30000,stdio:["ignore","pipe","pipe"]});}
  catch(e){let safe;try{safe=JSON.parse(String(e.stdout||"").trim());}catch{}const code=/^[A-Z0-9_]+$/.test(safe?.code||"")?safe.code:"LEDGER_PROOF_FAILED";result.ledgerProofFailure={phase,errorCode:code};persist();throw Object.assign(new Error(code),{code});}
  const value=JSON.parse(raw.trim());fail(value.verified===true&&value.phase===phase,"LEDGER_PROOF_NOT_VERIFIED");return value;
@@ -573,8 +747,13 @@ async function main(){
  exact(plan.releaseRoot+"/scripts/install-support-backend.mjs",plan.candidateInstallerSha256,0);
  const {verifySupportCandidate}=await import(pathToFileURL(plan.releaseRoot+"/scripts/package-support-candidate.mjs"));
  const candidate=verifySupportCandidate(plan.releaseRoot);fail(candidate.sourceCommit===plan.sourceRevision&&String(candidate.buildId)===String(plan.buildId)&&candidate.contentDigest===plan.artifactDigest,"CANDIDATE_CHANGED");
+ if(Object.hasOwn(plan,"stoppedSavedPrecisionException")){
+  exact(plan.releaseRoot+"/server/support-time-writer.js",plan.stoppedSavedPrecisionException.candidateVerifierSha256,0);
+  ({verifySupportTimesheet:stoppedPrecisionVerifier}=await import(pathToFileURL(plan.releaseRoot+"/server/support-time-writer.js")));
+  result.deferredReconciliation=stoppedPrecisionProof();
+ }
  const path=EVIDENCE+"/production-state-preserving-upgrade-"+plan.buildId+"-"+suffix+".json";fail(!existsSync(path),"UPGRADE_ALREADY_ATTEMPTED");
- // The first zero-work proof is entirely read-only and occurs before an attempt receipt
+ // The first zero-active-work proof is entirely read-only and occurs before an attempt receipt
  // or any ingress/service mutation. An active user timer refuses with the old release intact.
  result.stage="CHECKING_NO_ACTIVE_USER_WORK";const initialProof=proof("before");
  privatePath=path;Object.assign(result,{releaseId:plan.releaseId,sourceRevision:plan.sourceRevision,buildId:plan.buildId,artifactId:plan.artifactId,artifactDigest:plan.artifactDigest,
@@ -582,16 +761,17 @@ async function main(){
  result.beforeProof=initialProof;persist();
  result.stage="CLOSING_PUBLIC_INGRESS";persist();transportsStopped=true;ctl("stop",TRANSPORT,RETIREMENT);
  for(const unit of [TRANSPORT,RETIREMENT])fail(["inactive","failed"].includes(prop(unit,"ActiveState"))&&prop(unit,"MainPID")==="0","PUBLIC_TRANSPORT_NOT_STOPPED");
- result.stage="VERIFYING_DRAINED_ZERO_WORK";persist();
+ result.stage="VERIFYING_DRAINED_ZERO_ACTIVE_WORK";persist();
  for(let n=0;n<3;n++){await new Promise(r=>setTimeout(r,1000));result.drainedBeforeProof=proof("before");persist();}
  result.stage="STOPPING_CURRENT_OWNER";backendStopAttempted=true;persist();ctl("stop",BACKEND);
  fail(["inactive","failed"].includes(prop(BACKEND,"ActiveState"))&&prop(BACKEND,"MainPID")==="0","CURRENT_OWNER_NOT_STOPPED");
- result.stage="VERIFYING_NO_TIMER_WAS_PAUSED";persist();result.stoppedProof=proof("stopped");result.zeroWorkGatePassed=true;result.noUserTimerPaused=true;persist();
+ result.stage="VERIFYING_NO_TIMER_WAS_PAUSED";persist();result.stoppedProof=proof("stopped");result.zeroActiveWorkGatePassed=true;result.zeroWorkGatePassed=result.stoppedProof.zeroWork===true;result.noUserTimerPaused=true;persist();
  releaseCustody(plan.releaseRoot);exact(plan.releaseRoot+"/scripts/install-support-backend.mjs",plan.candidateInstallerSha256,0);
  const currentCandidate=verifySupportCandidate(plan.releaseRoot);fail(currentCandidate.contentDigest===plan.artifactDigest,"CANDIDATE_CHANGED_DURING_UPGRADE");
  const {planSupportBackendInstall,applySupportBackendInstall}=await import(pathToFileURL(plan.releaseRoot+"/scripts/install-support-backend.mjs"));
  const installPlan=planSupportBackendInstall({releaseRoot:plan.releaseRoot,configurationPath:plan.configPath});
  fail(installPlan.serviceSha256===plan.proposedBackendUnitSha256&&installPlan.approvalReady===true&&installPlan.timerMode==="PRODUCTION_HANDOFF"&&installPlan.ownsTimerWriter===true&&installPlan.rollback.action==="RESTORE_PRIOR_UNIT_STOPPED","INSTALL_PLAN_CHANGED");
+ stoppedPrecisionProof();
  result.stage="UPGRADING_SAME_LEDGER_SOURCE";persist();const installed=await applySupportBackendInstall(installPlan,{approvedReleaseId:plan.releaseId});
  result.installationReceiptPath=installed.receiptPath;result.newUnitSha256=installed.newUnitSha256;result.previousUnitBackupPath=installed.backupPath;result.backendIdentityVerified=true;persist();
  result.stateAfter=stateIdentity();equal(result.stateAfter,stateBefore,"PORTAL_STATE_IDENTITY_CHANGED");result.persistentStateIdentityVerified=true;
@@ -608,7 +788,7 @@ async function main(){
  result.stage="LIVE_STATE_PRESERVING_UPGRADE_VERIFIED";result.verifiedAt=new Date().toISOString();persist();
  const keys=["version","evidenceKind","stage","releaseId","sourceRevision","buildId","artifactId","artifactDigest","configSha256","backendIdentityVerified",
  "persistentStateIdentityVerified","transportVerified","publicOriginVerified","productionVerified","verifiedAt","timerMode","ownsTimerWriter",
- "sameLedgerVerified","ownerIdentityPreserved","zeroWorkGatePassed","noUserTimerPaused","retirementVerified","packageAssetsVerified",
+ "sameLedgerVerified","ownerIdentityPreserved","zeroActiveWorkGatePassed","zeroWorkGatePassed","deferredReconciliation","noUserTimerPaused","retirementVerified","packageAssetsVerified",
  "stateReimported","applicationsReseeded","capabilitiesExpanded","allowedOperationAdditions","nativePortalWorkflowAccepted","authenticatedClientUiAccepted","fullAcceptanceComplete"];
  const pub={...Object.fromEntries(keys.map(k=>[k,result[k]])),privateEvidenceSha256:sha(readFileSync(privatePath)),publicOrigin:"https://support.abit.ai"};
  save(PUBLIC,pub,0o644);console.log(JSON.stringify(pub));

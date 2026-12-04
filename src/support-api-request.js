@@ -1,4 +1,12 @@
 export const SUPPORT_PERSONAL_READ_TIMEOUT_MS = 15000;
+export const SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS = 45000;
+
+// Only the documented read option can reuse the existing overview PHP fallback.
+// Unknown query routes and all mutation paths retain their previous behavior.
+export function supportApiFallbackRouteKey(path, method = "GET") {
+  return String(method).toUpperCase() === "GET" && /^\/api\/support\/overview\?include_time=[01]$/.test(path)
+    ? "/api/support/overview" : path;
+}
 const cancellationReason = signal => signal?.reason ?? new DOMException("The request was cancelled.", "AbortError");
 
 /**
@@ -12,6 +20,8 @@ export async function withSupportPersonalReadDeadline(path, requestOptions, read
 } = {}) {
   const method = String(requestOptions?.method || "GET").toUpperCase();
   if (method !== "GET" || String(path).split("?")[0] !== "/api/support/my-tasks") return read(requestOptions);
+  const totalsOnly = path === "/api/support/my-tasks?include_time=1";
+  const deadlineMs = totalsOnly ? SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS : SUPPORT_PERSONAL_READ_TIMEOUT_MS;
   const callerSignal = requestOptions?.signal;
   if (callerSignal?.aborted) throw cancellationReason(callerSignal);
   const controller = new AbortController();
@@ -32,14 +42,16 @@ export async function withSupportPersonalReadDeadline(path, requestOptions, read
     callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
     if (callerSignal?.aborted) { onCallerAbort(); return; }
     timer = schedule(() => {
-      const error = Object.assign(new Error("Your assigned tasks took too long to load. Select Refresh to retry. Your signed-in session has been retained."), {
+      const error = Object.assign(new Error(totalsOnly
+        ? "Recorded time took too long to load. Your assigned tasks remain available. Select Refresh to retry."
+        : "Your assigned tasks took too long to load. Select Refresh to retry. Your signed-in session has been retained."), {
         code: "SUPPORT_READ_TIMEOUT", requestPath: "/api/support/my-tasks", requestMethod: "GET",
-        deadlineMs: SUPPORT_PERSONAL_READ_TIMEOUT_MS, retryable: true,
+        deadlineMs, retryable: true,
       });
       // Reject with the actionable read error before cancelling its transport.
       // The session coordinator still owns its original, un-aborted signal.
       if (finish(reject, error)) controller.abort(error);
-    }, SUPPORT_PERSONAL_READ_TIMEOUT_MS);
+    }, deadlineMs);
     const options = { ...requestOptions, signal: controller.signal };
     Promise.resolve().then(() => settled ? undefined : read(options))
       .then(value => finish(resolve, value), error => finish(reject, error));

@@ -15,7 +15,7 @@ import { createWorkItemRegistry, normalizeErpSite, canClientAccessTask, assertCl
   canEmitClientIntakeAlert } from "./support-work-items.js";
 import { createSupportEnrollmentStore, loadReviewedVisibilityManifest } from "./support-enrollments.js";
 import { createApplicationRegistry, APPLICATION_CATEGORIES } from "./support-applications.js";
-import { createSupportAssignmentCatalog, supportAssignmentRowsActionable } from "./support-assignment-catalog.js";
+import { createSupportAssignmentCatalog, supportAssignmentRowsActionable, supportAssignmentScopeRevision } from "./support-assignment-catalog.js";
 import { createInternalTaskWorkflow } from "./support-internal-create.js";
 import { createClientIntakeWorkflow } from "./support-client-intake.js";
 import { parseNativeDateTime, formatNativeDateTime } from "./support-native-time.js";
@@ -286,16 +286,63 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     },
   });
   if (legacyTimeRead && legacyTimeRead.erpSite !== erpSite) throw new Error("Reviewed legacy time source belongs to another ERP site.");
+  // Request-local only: this is not an ERP/session cache. Both ownership coverage
+  // passes still fetch native documents independently, and readers always release
+  // their fresh private scope in finally, including denied or interrupted reads.
+  const timeReadContexts = new WeakMap();
+  const beginTimeReadContext = scope => timeReadContexts.set(scope, {
+    coverageReads: 0, ready: false, disabled: false, bytes: 0, documents: new Map(), options: null,
+  });
+  const releaseTimeReadContext = scope => timeReadContexts.delete(scope);
+  const freezeReadDocument = value => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      for (const item of Object.values(value)) freezeReadDocument(item);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const rememberTimeReadDocument = (context, doc) => {
+    if (!context || context.disabled) return;
+    const { legacyOwnership, ...native } = doc;
+    const size = Buffer.byteLength(JSON.stringify(native));
+    // Large histories fall back to the existing fresh-read path, never a
+    // truncated or falsely complete result. No limit affects native pagination.
+    if (context.documents.size >= 2000 || context.bytes + size > 8 * 1024 * 1024) {
+      context.disabled = true; context.documents.clear(); context.bytes = 0; return;
+    }
+    const copy = structuredClone(native);
+    // Preserve the exact branded proof object: serialization cannot mint one.
+    if (legacyOwnership !== undefined) copy.legacyOwnership = legacyOwnership;
+    context.documents.set(doc.name, freezeReadDocument(copy)); context.bytes += size;
+  };
+  const reusableTimeReadDocument = (scope, id) => {
+    const context = timeReadContexts.get(scope);
+    return context?.ready && !context.disabled ? context.documents.get(id) || null : null;
+  };
+  const reusableLegacyReadDocument = (scope, options, id) => {
+    const context = timeReadContexts.get(scope), bound = context?.options;
+    const sameIds = (left, right) => Array.isArray(left) &&
+      JSON.stringify([...left].sort()) === JSON.stringify(right);
+    if (!bound || !Array.isArray(options.userIds) ||
+        options.userIds.some(user => !bound.userIds.includes(user)) ||
+        !sameIds(options.taskIds || [], bound.taskIds) ||
+        !sameIds(options.projectIds || [], bound.projectIds) ||
+        (options.fromNativeDate ?? null) !== bound.fromNativeDate ||
+        (options.toNativeDate ?? null) !== bound.toNativeDate) return null;
+    return reusableTimeReadDocument(scope, id);
+  };
   const readTimeDocumentForReports = async id => {
     const doc = await readNativeDocument("Timesheet", id);
     if (!legacyTimeRead || doc?.user || doc?.employee) return doc;
     return await legacyTimeRead.read(id, doc) || doc;
   };
   const readPool = (items, operation) => mapSupportReads(items, operation);
-  const readTimeDocumentsForReports = async ids => {
-    const documents = await readPool(ids, id => readNativeDocument("Timesheet", exactIdentifier(id, "Timesheet ID")));
+  const readTimeDocumentsForReports = async (ids, scope) => {
+    const exactIds = ids.map(id => exactIdentifier(id, "Timesheet ID"));
+    const reused = exactIds.map(id => reusableTimeReadDocument(scope, id));
+    const documents = await readPool(exactIds, (id, index) => reused[index] || readNativeDocument("Timesheet", id));
     if (!legacyTimeRead) return documents;
-    const blank = documents.filter(doc => doc && !doc.user && !doc.employee);
+    const blank = documents.filter((doc, index) => !reused[index] && doc && !doc.user && !doc.employee);
     const verified = blank.length ? await legacyTimeRead.readMany(blank) : [];
     const proofs = new Map(verified.filter(Boolean).map(doc => [doc.name, doc]));
     return documents.map(doc => proofs.get(doc?.name) || doc);
@@ -330,7 +377,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const revision = catalog.revision ? createHash("sha256").update(JSON.stringify([
       catalog.revision, tasks.map(task => [task.id, task.approvalState, task.canStart]),
     ])).digest("hex") : null;
-    return { ...catalog, revision, tasks };
+    return { ...catalog, revision, tasks,
+      assignmentScopeRevision: catalog.assignmentScopeRevision
+        ? supportAssignmentScopeRevision({ ...catalog, tasks }, catalog.assignmentScopeRevision) : null };
   };
 
   // Frappe denies service-token access to its built-in Administrator User (403).
@@ -924,9 +973,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     return names;
   };
-  const overview = async (request) => {
+  const overview = async (request, options = {}) => {
     const session = await requireSession(request);
-    if (session.accountKind === "Staff" && !session.isSupportAdmin) return buildMyTasksOverview(session, request);
+    if (session.accountKind === "Staff" && !session.isSupportAdmin) return buildMyTasksOverview(session, request, options);
     const supportedCustomers = session.isSupportAdmin ? await getSupportedCustomers() : [session.customer];
     const projects = await getAccessibleProjects(session, supportedCustomers);
     const projectByName = new Map(projects.map((project) => [project.name, project]));
@@ -1078,8 +1127,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return clientIntake.execute(ctx, input);
   };
 
-  const buildMyTasksOverview = async (session, request) => {
-    const catalog = await personalCatalog(session, { includeOwnTime: true });
+  const buildMyTasksOverview = async (session, request, { includeOwnTime = true } = {}) => {
+    if (typeof includeOwnTime !== "boolean") throw Object.assign(new Error("Invalid assigned-task time option."), { status: 422 });
+    const catalog = await personalCatalog(session, { includeOwnTime });
     const current = await requireSession(request);
     requireCapability(current, "staff:tasks:read");
     if (current.erpUser !== session.erpUser || current.isSupportAdmin !== session.isSupportAdmin) {
@@ -1103,6 +1153,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     });
     const active = taskCards.filter(task => !/completed|closed|cancelled/i.test(task.stage));
     return { ...identityPayload(current), tasks: taskCards, projects, catalog, tickets: [], companies: [],
+      ownTimeScopeRevision: catalog.assignmentScopeRevision,
+      ownTimeDeferred: !includeOwnTime && supportAssignmentRowsActionable(catalog) && taskCards.length > 0,
       ...(externalTimeTracking() ? { externalTimeTracking: externalTimeTracking() } : {}),
       login: current.login, clientCode: current.isSupportAdmin ? "ADMIN" : "STAFF",
       companyName: current.isSupportAdmin ? "ABiT Support Admin" : "ABiT Support Team",
@@ -1113,7 +1165,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         blockedItems: catalog.status === "error" ? null : taskCards.filter(task => /blocked|hold/i.test(task.stage)).length,
         lastUpdated: catalog.verifiedAt ? new Date(catalog.verifiedAt).toISOString() : null } };
   };
-  const myTasks = async request => buildMyTasksOverview(await requireSession(request), request);
+  const myTasks = async (request, options = {}) => buildMyTasksOverview(await requireSession(request), request, options);
   const getTask = async (request, taskId) => {
     const session = await requireSession(request);
     const task = await getAccessibleTask(session, taskId);
@@ -1519,6 +1571,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const nativeOwnTime = createSupportOwnTimeReader({ erpSite, providers: {
     authorize: authorizeOwnTime,
+    beginReadContext: beginTimeReadContext,
+    releaseReadContext: releaseTimeReadContext,
     legacyReadEnabled: legacyTimeRead !== null,
     readOwnershipCoverage: (scope, options) => nativeOwnershipCoverage(scope, options),
     listTimesheetsPage: async (scope, options) => {
@@ -1529,7 +1583,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         }
         const actor = await validateMappedUser(scope.erpUser);
         requireCapability(actor, "staff:tasks:read");
-        return legacyTimeRead.list({ ...options, userIds: [actor.erpUser], taskIds: options.taskIds || scope.taskIds });
+        const query = { ...options, userIds: [actor.erpUser], taskIds: options.taskIds || scope.taskIds };
+        return legacyTimeRead.list(query, { readVerifiedDocument: id => reusableLegacyReadDocument(scope, query, id) });
       }
       const byUser = typeof options.user === "string", byEmployee = typeof options.employee === "string";
       if (byUser === byEmployee || byUser && options.user !== scope.erpUser) {
@@ -1540,7 +1595,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         orderBy: options.orderBy, start: options.offset, limit: options.limit }) };
     },
     readTimesheet: async (_scope, id) => readTimeDocumentForReports(id),
-    readTimesheets: async (_scope, ids) => readTimeDocumentsForReports(ids),
+    readTimesheets: async (scope, ids) => readTimeDocumentsForReports(ids, scope),
   } });
   const internalProjectRows = async (session, catalog) => {
     if (!session.isSupportAdmin) return supportAssignmentRowsActionable(catalog)
@@ -1774,6 +1829,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const options = { userIds: list(supplied?.userIds, "User"), taskIds: list(supplied?.taskIds, "Task"),
       projectIds: list(supplied?.projectIds, "Project"), fromNativeDate: supplied?.fromNativeDate ?? null,
       toNativeDate: supplied?.toNativeDate ?? null };
+    const readContext = timeReadContexts.get(scope);
+    const initialReadContext = readContext && ++readContext.coverageReads === 1 && !includeOriginalUtc
+      ? readContext : null;
+    if (initialReadContext) initialReadContext.options = structuredClone(options);
     if (scope.erpSite !== erpSite || !options.userIds.length ||
         (options.fromNativeDate === null) !== (options.toNativeDate === null) ||
         options.fromNativeDate !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(options.fromNativeDate) ||
@@ -1903,8 +1962,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           doc.legacyOwnership?.revision || null, doc.legacyOwnership?.sourceId || null, owner]);
       }
       if (grouping && !scopedRows && doc.time_logs.length === 0) throw applicationError("Native scoped Timesheet has no verifiable details.", 503);
+      if (scopedRows && !unresolved.has(doc.name)) rememberTimeReadDocument(initialReadContext, doc);
     }
     await authorize();
+    if (initialReadContext && unresolved.size === 0 && !initialReadContext.disabled) initialReadContext.ready = true;
     return { verified: true, complete: unresolved.size === 0, erpSite, userIds: options.userIds,
       unattributedCount: unresolved.size, revision: "native-ownership-v1:" + createHash("sha256")
         .update(JSON.stringify({ scope: coverageScope, observations: observations.sort((a, b) => a[0].localeCompare(b[0])),
@@ -2165,6 +2226,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const reportService = createSupportReportService({ erpSite, providers: {
     authorize: reportAuthorization,
+    beginReadContext: beginTimeReadContext,
+    releaseReadContext: releaseTimeReadContext,
     legacyReadEnabled: legacyTimeRead !== null,
     readNativeTimeSchema: nativeTimeProviders.readNativeTimeSchema,
     readOwnershipCoverage: nativeOwnershipCoverage,
@@ -2189,7 +2252,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           scope: options.legacyUserIds.some(id => id !== scope.erpUser) ? "TEAM" : "OWN",
         });
         if (options.legacyUserIds.some(id => !auth.allowedUsers.includes(id))) throw applicationError("Legacy time is outside the authorized User scope.", 403);
-        return legacyTimeRead.list({ ...options, userIds: options.legacyUserIds });
+        const query = { ...options, userIds: options.legacyUserIds };
+        return legacyTimeRead.list(query, { readVerifiedDocument: id => reusableLegacyReadDocument(scope, query, id) });
       }
       const byUser = Array.isArray(options.userIds), byEmployee = Array.isArray(options.employeeIds);
       if (byUser === byEmployee || !(byUser ? options.userIds : options.employeeIds).length) {
@@ -2208,7 +2272,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     },
     readTimesheets: async (scope, ids) => {
       await timeIdentity(scope);
-      const documents = await readTimeDocumentsForReports(ids);
+      const documents = await readTimeDocumentsForReports(ids, scope);
       await timeIdentity(scope);
       return documents;
     },
@@ -3014,11 +3078,38 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const readableTasks = catalog.tasks.filter(row => row.available);
     const taskIds = [...new Set([...readableTasks.map(row => row.id), ...assignment.tasks.map(row => row.id)])];
     if (taskIds.length > 200) throw applicationError("The voice command catalog is too large; use the manual filtered task controls.", 503);
-    const assignmentVersions = {};
-    if (current.isSupportAdmin) for (const id of taskIds) assignmentVersions[id] = (await getAssignmentState(scope.request, id)).version;
+    // Readable/historical tasks are not necessarily assignable. A completed
+    // personal task must not prevent unrelated help, reports or timer commands.
+    // Only current active projects and nonterminal rows are advertised for
+    // assignment; the selected task is re-authorized before its version is bound.
+    const terminal = value => /^(completed|closed|resolved|done|cancelled|canceled|hold|on hold|on-hold|held)$/i.test(value || "");
+    const reviewedProjects = new Set(supportAssignmentProjectIds(assignmentContract));
+    const assignmentRows = current.isSupportAdmin && assignment.writesAvailable
+      ? [...new Map([...readableTasks, ...assignment.tasks].filter(row =>
+        row.available !== false && typeof row.status === "string" && row.status.trim() &&
+        !terminal(row.status) && reviewedProjects.has(row.projectId)).map(row => [row.id, row])).values()] : [];
+    const projectStates = new Map(catalog.projects.map(project => [project.id, project]));
+    const missingProjects = [...new Set(assignmentRows.map(row => row.projectId))].filter(id => !projectStates.has(id));
+    for (const [id, project] of await readPool(missingProjects, async id => {
+      try {
+        const value = await readNativeDocument("Project", id);
+        if (!value || value.name !== id) throw applicationError("Assignment Project identity could not be verified.", 503);
+        return [id, { id, company: value.company, status: value.status, isActive: value.is_active === "Yes" }];
+      } catch (error) {
+        // A project unavailable in the read scope is never advertised for an
+        // assignment. Other current readable/historical tasks remain usable.
+        if ([403, 404].includes(error.status)) return [id, null];
+        throw error;
+      }
+    })) projectStates.set(id, project);
+    const assignmentTaskIds = assignmentRows.filter(row => {
+      const project = projectStates.get(row.projectId);
+      return project?.isActive === true && typeof project.company === "string" && project.company.trim() &&
+        typeof project.status === "string" && project.status.trim() && !terminal(project.status);
+    }).map(row => row.id);
     const fresh = await timeIdentity(scope);
     if (fresh.isSupportAdmin !== current.isSupportAdmin) throw applicationError("Command permissions changed.", 403);
-    return { complete: true, erpSite, erpUser: current.erpUser, taskIds,
+    return { complete: true, erpSite, erpUser: current.erpUser, taskIds, assignmentTaskIds,
       startableTaskIds: catalog.tasks.filter(row => row.canStart).map(row => row.id),
       manualTaskIds: multi.manualAvailable ? readableTasks.map(row => row.id) : [],
       projectIds: internal.creationAvailable ? internal.projects.map(row => row.id) : [],
@@ -3027,7 +3118,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       assigneeIds: assignment.assignees.map(row => row.erpUser),
       reportUserIds: current.isSupportAdmin ? (await applicationOwners(scope.request)).map(row => row.erpUser) : [current.erpUser],
       tasks: readableTasks.map(row => ({ id: row.id, title: row.title, projectId: row.projectId, application: row.application })),
-      assignees: assignment.assignees, assignmentVersions };
+      assignees: assignment.assignees };
   };
   const commandManual = async (scope, command, reconcileOnly = false) => {
     await timeIdentity(scope);
@@ -3089,6 +3180,10 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const commandWorkflow = supportRelay?.available ? createSupportVoiceTextWorkflow({ db, erpSite, providers: {
     projectId: supportRelay.projectId, authorize: commandIdentity, catalog: commandCatalog,
     plan: (scope, input) => supportRelay.plan(scope, input), supportsIdempotency: true,
+    readAssignmentVersion: async (scope, taskId) => {
+      const value = await getAssignmentState(scope.request, taskId);
+      return { verified: true, erpSite, erpUser: scope.erpUser, taskId: value.taskId, version: value.version };
+    },
     executeManual: (scope, command) => commandManual(scope, command),
     reconcileManual: (scope, command) => commandManual(scope, command, true),
   } }) : null;

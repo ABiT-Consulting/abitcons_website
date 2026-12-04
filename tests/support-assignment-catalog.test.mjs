@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSupportAssignmentCatalog, supportAssignmentRowsActionable } from "../server/support-assignment-catalog.js";
+import { createSupportAssignmentCatalog, supportAssignmentRowsActionable, supportAssignmentScopeRevision, supportPersonalReadOptions } from "../server/support-assignment-catalog.js";
 import { resolveSupportIdentity } from "../server/support-identity.js";
 
 const SITE = "https://catalog-erp.test";
@@ -521,4 +521,40 @@ test("task eligibility options omit historical totals without weakening assignme
   f.data.ToDo = [];
   const refreshed = await f.catalog.read(principal(), {fresh:true,allowStale:false,includeOwnTime:false});
   assert.equal(refreshed.tasks.length, 0); assert.equal(totals, 1);
+});
+
+test("fast and full catalog scopes match across read timestamps but include native assignment and application revisions", async () => {
+  const f=fixture({config:{readOwnTime:async scope=>({erpSite:SITE,erpUser:USER,
+    entries:scope.taskIds.map(erpTaskId=>({erpTaskId,seconds:60}))})}});
+  const fast=await f.catalog.read(principal(),{fresh:true,allowStale:false,includeOwnTime:false});
+  f.state.now+=60000;
+  const full=await fresh(f.catalog);
+  assert.equal(fast.assignmentScopeRevision,full.assignmentScopeRevision);
+  assert.notEqual(fast.revision,full.revision);
+  assert.equal(fast.tasks[0].ownTimeSeconds,null);assert.equal(full.tasks[0].ownTimeSeconds,60);
+  f.data.ToDo[0].name="TODO-REPLACED";
+  const reassigned=await f.catalog.read(principal(),{fresh:true,allowStale:false,includeOwnTime:false});
+  assert.notEqual(reassigned.assignmentScopeRevision,fast.assignmentScopeRevision);
+  f.applications.get("app-PROJECT-A").revision++;
+  const revised=await f.catalog.read(principal(),{fresh:true,allowStale:false,includeOwnTime:false});
+  assert.notEqual(revised.assignmentScopeRevision,reassigned.assignmentScopeRevision);
+});
+
+test("presentation scope excludes only volatile read metadata and retains nested application revision", () => {
+  const base={tasks:[{id:"T",canStart:true,application:{id:"A",revision:1},ownTimeSeconds:null,ownTimeStatus:"unavailable"}],
+    verifiedAt:1,fetchedAt:2,generatedAt:3,revision:"fast",ownTimeStatus:"unavailable"};
+  const full={...base,verifiedAt:4,fetchedAt:5,generatedAt:6,revision:"full",ownTimeStatus:"verified",
+    tasks:[{...base.tasks[0],ownTimeSeconds:60,ownTimeStatus:"verified"}]};
+  assert.equal(supportAssignmentScopeRevision(base),supportAssignmentScopeRevision(full));
+  assert.notEqual(supportAssignmentScopeRevision(base),supportAssignmentScopeRevision({...full,
+    tasks:[{...full.tasks[0],application:{id:"A",revision:2}}]}));
+  assert.notEqual(supportAssignmentScopeRevision(base),supportAssignmentScopeRevision({...base,
+    tasks:[{...base.tasks[0],canStart:false}]}));
+});
+
+test("only the explicit personal-time read option selects fast or supplemental mode", () => {
+  for(const [query,expected] of [["",true],["?include_time=0",false],["?include_time=1",true]])
+    assert.deepEqual(supportPersonalReadOptions(new URL("https://fixture.test/api/support/my-tasks"+query)),{includeOwnTime:expected});
+  for(const query of ["?include_time=false","?include_time=","?include_time=0&include_time=1","?include_time=0&q=x"])
+    assert.throws(()=>supportPersonalReadOptions(new URL("https://fixture.test/api/support/my-tasks"+query)),{status:422});
 });

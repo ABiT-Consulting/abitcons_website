@@ -25,7 +25,7 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
   };
   const fingerprint=identity=>JSON.stringify([supportEmployeeFingerprint(identity.employees),identity.policy,
     identity.schema?.revision||null,identity.schema?.timeZone||null]);
-  return async scope => {
+  const read = async scope => {
     if (scope?.erpSite !== erpSite || !exact(scope.erpUser) || !Array.isArray(scope.taskIds) ||
         scope.taskIds.length > 10000 || scope.taskIds.some(id => !exact(id)) ||
         new Set(scope.taskIds).size !== scope.taskIds.length) fail("Invalid own-time identity or Task scope.",401);
@@ -114,5 +114,15 @@ export function createSupportOwnTimeReader({ erpSite, providers, pageSize = 100,
         ...(identity.policy?{ownership:verifiedLegacyDocuments?
           "CANONICAL_USER_VERIFIED_EMPLOYEE_AND_READ_ONLY_DEVPULSE_LEGACY":"CANONICAL_USER_AND_VERIFIED_EMPLOYEE",
           verifiedLegacyDocuments,coverage,...(legacyChronology?{legacyChronology}:{})}: {})}};
+  };
+  return async suppliedScope => {
+    // New per-invocation identity: concurrent calls cannot share native snapshots.
+    const scope = { ...suppliedScope };
+    try {
+      providers.beginReadContext?.(scope);
+      return await read(scope);
+    } finally {
+      providers.releaseReadContext?.(scope);
+    }
   };
 }

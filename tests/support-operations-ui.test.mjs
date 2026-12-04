@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  createSupportOperationsController, renderSupportAssignments, renderSupportAssignmentDialog, renderSupportTime,
+  createSupportOperationsController, renderSupportAssignments, renderSupportAssignmentDialog, renderSupportTime, supportTimeNeedsRefresh,
 } from "../src/support-operations-ui.js";
 
 const SITE = "https://erp.fixture.test";
@@ -763,4 +763,97 @@ test("row assignment dialog displays its exact native Task subject even when opt
   const changed = f.controller.getState(); changed.assignment.taskId = "FOREIGN-TASK";
   changed.assignment.taskTitle = "Foreign private subject";
   assert.doesNotMatch(renderSupportAssignmentDialog(changed), /Foreign private subject/);
+});
+
+test("background timer read replaces another tab's stopped state and clears only obsolete start success", async () => {
+  const f=await timeReady();
+  await f.controller.startTime(startInput());
+  assert.equal(f.controller.getState().notice,"Timer started.");
+  f.state.time.active=[{...started(),status:"needs_review",saveState:"UNCERTAIN",verified:false,elapsedSeconds:47}];
+  const before=f.calls.length;await f.controller.refreshTime();
+  const state=f.controller.getState(),html=renderSupportTime(state);
+  assert.equal(state.time.active[0].status,"needs_review");assert.equal(state.notice,"");
+  assert.match(state.timeSyncNotice,/ERP verification/);assert.match(html,/Verify ERP result/);
+  assert.doesNotMatch(html,/data-time-action="pause"|data-time-action="stop"/);
+  assert.deepEqual(f.calls.slice(before).map(row=>[row.path,row.method||"GET"]),[["/api/support/time","GET"]]);
+});
+
+test("concurrent focus and visible timer polls share one GET and preserve a newer failed action", async () => {
+  const gate=deferred();let hold=false;
+  const f=await timeReady({handle:async(path,args)=>{
+    if(path==="/api/support/time"&&!args.method&&hold)return gate.promise;
+    if(path==="/api/support/time/SESSION-1/pause")throw Object.assign(new Error("Newer pause could not be confirmed"),{status:503});
+  }});
+  await f.controller.startTime(startInput());hold=true;
+  const first=f.controller.refreshTime(),second=f.controller.refreshTime();
+  assert.equal(first,second);
+  await f.controller.timerAction("SESSION-1","pause");
+  gate.resolve({...time(),active:[{...started(),status:"completed",saveState:"VERIFIED",timesheet:"OLD",elapsedSeconds:1}]});
+  await first;
+  assert.equal(f.controller.getState().time.active[0].status,"running");
+  assert.equal(f.controller.getState().error,"Newer pause could not be confirmed");
+  assert.doesNotMatch(renderSupportTime(f.controller.getState()),/ERP Timesheet: OLD/);
+});
+
+test("background read skips a busy time action and cannot replay or reconcile pending work", async () => {
+  const startGate=deferred();
+  const f=await timeReady({handle:async(path,args)=>{
+    if(path==="/api/support/time"&&args.method==="POST")return startGate.promise;
+  }});
+  const start=f.controller.startTime(startInput()),before=f.calls.length;
+  assert.equal(await f.controller.refreshTime(),null);assert.equal(f.calls.length,before);
+  startGate.resolve(started());await start;
+  f.state.time.active=[{...started(),status:"needs_review",saveState:"UNCERTAIN",verified:false}];
+  await f.controller.refreshTime();
+  assert.equal(f.calls.filter(row=>row.method==="POST").length,1);
+  assert.equal(f.calls.some(row=>row.path.endsWith("/reconcile")),false);
+});
+
+test("background timer failures retain action errors and records while surfacing stale-status feedback", async () => {
+  let outage=false;
+  const f=await timeReady({handle:async(path,args)=>{
+    if(path==="/api/support/time"&&!args.method&&outage)throw Object.assign(new Error("Read unavailable"),{status:503});
+  }});
+  await f.controller.startTime(startInput());
+  await f.controller.timerAction("SESSION-1","invalid-action");
+  const old=f.controller.getState().error;outage=true;
+  await f.controller.refreshTime();
+  const state=f.controller.getState();
+  assert.equal(state.error,old);assert.equal(state.time.active[0].status,"running");
+  assert.match(state.timeRefreshError,/last shown state may be out of date/);
+  assert.equal(state.busy,false);
+});
+
+test("late timer read after identity change is ignored and its transport is cancelled", async () => {
+  const gate=deferred();let hold=false,signal;
+  const f=await timeReady({handle:async(path,args)=>{
+    if(path==="/api/support/time"&&!args.method&&hold){signal=args.signal;return gate.promise;}
+  }});
+  hold=true;const pending=f.controller.refreshTime();
+  f.controller.setIdentity(staff,"new-session");
+  gate.resolve({...time(),active:[started()]});await pending;
+  assert.equal(signal.aborted,true);assert.equal(f.controller.getState().time,null);
+});
+
+test("timer read timeout settles without accepting a late response or touching pending commands", async () => {
+  let timerCallback,cancelled=false;const gate=deferred(),changes=[];
+  const controller=createSupportOperationsController({
+    request:()=>gate.promise,onChange:state=>changes.push(state),
+    scheduleReadTimeout:(callback,ms)=>{assert.equal(ms,15000);timerCallback=callback;return 1;},
+    cancelReadTimeout:id=>{assert.equal(id,1);cancelled=true;}
+  });
+  controller.setIdentity(admin,"synthetic");
+  const pending=controller.refreshTime();timerCallback();await pending;
+  assert.equal(cancelled,true);assert.match(controller.getState().timeRefreshError,/could not be refreshed/);
+  gate.resolve({...time(),active:[started()]});await Promise.resolve();await Promise.resolve();
+  assert.equal(controller.getState().time,null);
+});
+
+test("visible status polling is needed only for authorized active or retained time", () => {
+  assert.equal(supportTimeNeedsRefresh({authorized:false,time:{active:[started()]}}),false);
+  assert.equal(supportTimeNeedsRefresh({authorized:true,time:{active:[],history:[]}}),false);
+  for(const status of ["running","paused","syncing","needs_review"])
+    assert.equal(supportTimeNeedsRefresh({authorized:true,time:{active:[{...started(),status}]}}),true);
+  assert.equal(supportTimeNeedsRefresh({authorized:true,time:{history:[{...started(),status:"completed"}]}}),false);
+  assert.equal(supportTimeNeedsRefresh({authorized:true,manualCommand:{requestId:"retained"}}),true);
 });

@@ -12,7 +12,7 @@ function fixture(t){
   const providers={projectId:PROJECT,supportsIdempotency:true,
     authorize:async scope=>({verified:state.allowed,erpSite:SITE,erpUser:scope.erpUser,isStaff:state.allowed,isAdmin:state.admin}),
     catalog:async scope=>({complete:true,erpSite:SITE,erpUser:scope.erpUser,taskIds:["TASK-1"],
-      startableTaskIds:state.eligible?["TASK-1"]:[],manualTaskIds:["TASK-1"],projectIds:["PROJECT-1"],
+      assignmentTaskIds:state.admin?["TASK-1"]:[],startableTaskIds:state.eligible?["TASK-1"]:[],manualTaskIds:["TASK-1"],projectIds:["PROJECT-1"],
       applicationIds:["APP-1"],timerIds:["TIMER-1"],assigneeIds:[USER,OTHER],reportUserIds:[USER,OTHER]}),
     plan:async(scope,input)=>{
       state.plans++;if(state.onPlan)return state.onPlan(scope,input);
@@ -171,4 +171,81 @@ test("W12 cached team report rechecks unvalidated exception owners after scope r
   assert.equal((await f.flow.execute(CTX,{requestId:plan.requestId,planHash:plan.planHash})).state,"COMPLETED");
   const previous=f.providers.catalog;f.providers.catalog=async scope=>({...await previous(scope),reportUserIds:[USER]});
   await assert.rejects(()=>f.flow.status(CTX,plan.requestId),{status:403});
+});
+
+
+test("W12 help retains readable history but never reads assignment versions or executes an action",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"CLARIFY",question:"Open DevPulse, then My Tasks or Time Reports for the corresponding view."};
+  const original=f.providers.catalog;f.providers.catalog=async scope=>({...await original(scope),
+    taskIds:["TASK-1","TASK-COMPLETED"],manualTaskIds:["TASK-1","TASK-COMPLETED"]});
+  let lookups=0;f.providers.readAssignmentVersion=async()=>{lookups++;throw Error("Help must not inspect assignment versions");};
+  const value=await f.interpret({text:"Where do I find my task list? Do not change anything."});
+  assert.equal(value.state,"CLARIFY");assert.match(value.plan.question,/My Tasks/);
+  assert.equal(value.confirmationRequired,false);assert.equal(lookups,0);assert.equal(f.state.executions,0);
+});
+
+test("W12 selected assignment version is bound once by the server before review and confirmation",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"ASSIGN",taskId:"TASK-1",assignee:OTHER};
+  const ids=[];f.providers.readAssignmentVersion=async(scope,taskId)=>{
+    ids.push(taskId);return{verified:true,erpSite:SITE,erpUser:scope.erpUser,taskId,version:"b".repeat(64)};
+  };
+  const plan=await f.interpret();assert.equal(plan.state,"PLANNED");assert.deepEqual(ids,["TASK-1"]);
+  assert.equal(plan.plan.expectedVersion,"b".repeat(64));assert.equal(plan.confirmationRequired,true);
+  const saved=f.db.prepare("SELECT plan_json,plan_hash FROM support_command_intents WHERE request_id=?").get(plan.requestId);
+  assert.equal(JSON.parse(saved.plan_json).expectedVersion,plan.plan.expectedVersion);assert.equal(saved.plan_hash,plan.planHash);
+  await assert.rejects(()=>f.flow.execute(CTX,{requestId:plan.requestId,planHash:plan.planHash}),{status:409});
+  assert.equal(f.state.executions,0);
+  await f.flow.execute(CTX,{requestId:plan.requestId,planHash:plan.planHash,confirmed:true});
+  assert.equal(f.state.lastCommand.input.expectedVersion,"b".repeat(64));assert.deepEqual(ids,["TASK-1"]);
+});
+
+test("W12 a readable terminal task is never accepted as an assignment target or looked up",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"ASSIGN",taskId:"TASK-1",assignee:OTHER};
+  const original=f.providers.catalog;f.providers.catalog=async scope=>({...await original(scope),assignmentTaskIds:[]});
+  let lookups=0;f.providers.readAssignmentVersion=async()=>{lookups++;throw Error("Ineligible task");};
+  await assert.rejects(()=>f.interpret(),{status:403});assert.equal(lookups,0);assert.equal(f.state.executions,0);
+});
+
+test("W12 planner cannot override a fresh authoritative assignment version",async t=>{
+  const f=fixture(t);f.state.admin=true;
+  f.state.next={action:"REASSIGN",taskId:"TASK-1",assignee:OTHER,reason:"Reviewed handover",expectedVersion:"a".repeat(64)};
+  f.providers.readAssignmentVersion=async(scope,taskId)=>({verified:true,erpSite:SITE,erpUser:scope.erpUser,taskId,version:"b".repeat(64)});
+  await assert.rejects(()=>f.interpret(),{status:409});assert.equal(f.state.executions,0);
+  const saved=f.db.prepare("SELECT state,plan_json FROM support_command_intents").get();
+  assert.equal(saved.state,"UNCERTAIN");assert.equal(saved.plan_json,null);
+});
+
+test("W12 native version binding rejects wrong site, owner, task and unverified proof",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"ASSIGN",taskId:"TASK-1",assignee:OTHER};
+  for(const [index,patch]of[{erpSite:"https://foreign.fixture.test"},{erpUser:OTHER},{taskId:"TASK-FOREIGN"},
+    {verified:false},{version:"not-a-version"}].entries()){
+    f.providers.readAssignmentVersion=async(scope,taskId)=>({verified:true,erpSite:SITE,erpUser:scope.erpUser,taskId,version:"b".repeat(64),...patch});
+    await assert.rejects(()=>f.interpret({requestId:"binding-proof-denied-"+index}),{status:502});
+  }
+  assert.equal(f.state.executions,0);assert.ok(f.db.prepare("SELECT plan_json FROM support_command_intents").all().every(row=>row.plan_json===null));
+});
+
+test("W12 Admin revocation during selected native version lookup cannot create an actionable plan",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"ASSIGN",taskId:"TASK-1",assignee:OTHER};
+  f.providers.readAssignmentVersion=async(scope,taskId)=>{
+    f.state.admin=false;return{verified:true,erpSite:SITE,erpUser:scope.erpUser,taskId,version:"b".repeat(64)};
+  };
+  await assert.rejects(()=>f.interpret(),{status:403});assert.equal(f.state.executions,0);
+  assert.equal(f.db.prepare("SELECT plan_json FROM support_command_intents").get().plan_json,null);
+});
+
+test("W12 assignment eligibility is rechecked before executing the already reviewed bound version",async t=>{
+  const f=fixture(t);f.state.admin=true;f.state.next={action:"ASSIGN",taskId:"TASK-1",assignee:OTHER};
+  let lookups=0;f.providers.readAssignmentVersion=async(scope,taskId)=>{lookups++;return{
+    verified:true,erpSite:SITE,erpUser:scope.erpUser,taskId,version:"b".repeat(64)};};
+  const plan=await f.interpret();const original=f.providers.catalog;
+  f.providers.catalog=async scope=>({...await original(scope),assignmentTaskIds:[]});
+  await assert.rejects(()=>f.flow.execute(CTX,{requestId:plan.requestId,planHash:plan.planHash,confirmed:true}),{status:403});
+  assert.equal(f.state.executions,0);assert.equal(lookups,1);
+});
+
+test("W12 assignment catalog cannot advertise a task outside the readable authorized context",async t=>{
+  const f=fixture(t);f.state.admin=true;const original=f.providers.catalog;
+  f.providers.catalog=async scope=>({...await original(scope),assignmentTaskIds:["TASK-FOREIGN"]});
+  await assert.rejects(()=>f.interpret(),{status:503});assert.equal(f.state.plans,0);assert.equal(f.state.executions,0);
 });

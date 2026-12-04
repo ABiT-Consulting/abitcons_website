@@ -27,6 +27,28 @@ const freeze = value => {
 const failure = (message, status = 503) => Object.assign(new Error(message),
   { status, code: "SUPPORT_CATALOG_UNAVAILABLE" });
 
+// Presentation-scope identity excludes only read timestamps and time totals.
+// Native assignment identities are supplied as the seed, so revoke/reassign
+// changes invalidate display totals even when a Task itself was not modified.
+export function supportAssignmentScopeRevision(catalog, seed = null) {
+  const ignored = new Set(["verifiedAt", "fetchedAt", "generatedAt", "ownTimeSeconds", "ownTimeStatus"]);
+  const stable = (value, depth = 0) => Array.isArray(value) ? value.map(item => stable(item, depth + 1))
+    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort()
+      .filter(key => !ignored.has(key) && (depth > 0 || !["revision", "assignmentScopeRevision"].includes(key)))
+      .map(key => [key, stable(value[key], depth + 1)])) : value;
+  return hash([seed, stable(catalog)]);
+}
+
+export function supportPersonalReadOptions(url) {
+  const values = url.searchParams.getAll("include_time");
+  if (!values.length) return { includeOwnTime: true };
+  if (values.length !== 1 || !["0", "1"].includes(values[0]) ||
+      [...url.searchParams.keys()].some(key => key !== "include_time")) {
+    throw Object.assign(new Error("Invalid assigned-task time option."), { status: 422 });
+  }
+  return { includeOwnTime: values[0] === "1" };
+}
+
 // A completely paged fresh read can contain individually unavailable references.
 // It grants actions only on its verified rows; it never grants missing rows.
 export function supportAssignmentRowsActionable(catalog) {
@@ -287,6 +309,9 @@ export function createSupportAssignmentCatalog({
       counts: { assignedTasks: taskIds.length, readableTasks: tasks.length,
         availableTasks: tasks.filter(task => task.available).length, projects: projects.length,
         missingTasks: missingTaskIds.length, missingProjects: missingProjectIds.length } };
+    value.assignmentScopeRevision = supportAssignmentScopeRevision(value, [scope.key,
+      assignments.map(row => [row.name, row.reference_type, row.reference_name]).sort((a, b) =>
+        JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
     value.revision = hash([scope.key,
       assignments.map(row => [row.name, row.reference_type, row.reference_name]).sort((a, b) =>
         JSON.stringify(a).localeCompare(JSON.stringify(b))), tasks, projects,

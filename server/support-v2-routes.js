@@ -1,3 +1,4 @@
+import { supportPersonalReadOptions } from "./support-assignment-catalog.js";
 import { createSupportSpeechRoutes } from "./support-speech.js";
 import { createSupportPlatformRoutes } from "./support-platforms.js";
 import { createSupportCommandRoutes } from "./support-command-routes.js";
@@ -63,7 +64,7 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
     try {
       const options = { query: url.searchParams.get("q") || "" };
       if (url.pathname === "/api/support/my-tasks") {
-        sendJson(response, 200, await service.myTasks(request));
+        sendJson(response, 200, await service.myTasks(request, supportPersonalReadOptions(url)));
       } else if (url.pathname === "/api/support/tasks") {
         sendJson(response, 200, await service.taskList(request, options));
       } else if (url.pathname === "/api/support/tasks/export") {

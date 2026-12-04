@@ -31,7 +31,7 @@ const barrier = () => { let release; const promise = new Promise(done => { relea
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
 const calls = [];
-const state = { signInGate: null, overviewGate: null, personalGate: null, overviewStatus: 200, workspaceRegression: false };
+const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
 let tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const staff = role !== "Client", admin = role === "Admin";
@@ -44,7 +44,7 @@ const identity = role => {
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
     clientCode: admin ? "ADMIN" : role.toUpperCase(), externalTimeTracking: null };
 };
-const catalog = user => state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
+const baseCatalog = user => state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
   erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
   freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(), revision: "synthetic-login-revision",
   counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 }, errors: [], notices: [],
@@ -53,18 +53,31 @@ const catalog = user => state.workspaceRegression ? workspaceRegressionCatalog(u
     projectName: "Synthetic project", application: { id: "fixture-app", name: "Fixture application" },
     source: "INTERNAL", origin: "INTERNAL", status: "Open", stage: "Open", priority: "Medium",
     available: true, canStart: true, ownTimeSeconds: 0, ownTimeStatus: "verified" }] });
-const overview = user => state.workspaceRegression ? workspaceRegressionOverview(user) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
+const catalog = (user, includeOwnTime = true) => {
+  const value = baseCatalog(user);
+  return { ...value, verifiedAt: Date.now(), ownTimeStatus: includeOwnTime ? "verified" : "unavailable",
+    tasks: value.tasks.map(task => ({ ...task, ownTimeStatus: includeOwnTime ? "verified" : "unavailable",
+      ownTimeSeconds: includeOwnTime ? state.totalsSeconds : null })) };
+};
+const personal = (user, includeOwnTime = true) => {
+  const value = catalog(user, includeOwnTime);
+  return { catalog: value, tasks: value.tasks, ownTimeDeferred: !includeOwnTime && value.tasks.length > 0,
+    ownTimeScopeRevision: digest(JSON.stringify([user.erpSite, user.erpUser, state.workspaceRegression,
+      value.tasks.map(task => [task.id, task.status, task.projectId, task.application?.id])])) };
+};
+const overview = (user, includeOwnTime = true) => state.workspaceRegression ? workspaceRegressionOverview(user) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
   summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
-  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? { catalog: catalog(user), tasks: catalog(user).tasks } : {}) });
+  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) });
 const send = (res, status, body) => {
   if (!res.destroyed) { res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify(body)); }
 };
 const server = createServer(async (req, res) => {
   try {
-    const path = new URL(req.url, "http://127.0.0.1").pathname;
+    const url = new URL(req.url, "http://127.0.0.1"), path = url.pathname;
+    const includeOwnTime = url.searchParams.get("include_time") !== "0";
     if (path.startsWith("/api/")) {
       const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
-      calls.push({ path, method: req.method, token });
+      calls.push({ path, query: url.search, method: req.method, token });
       if (path === "/api/health") return send(res, 200, { ok: true });
       if (path === "/api/signin" && req.method === "POST") {
         let raw = ""; for await (const bytes of req) { raw += bytes; assert.ok(raw.length < 4096); }
@@ -83,15 +96,18 @@ const server = createServer(async (req, res) => {
         if (state.overviewStatus !== 200)
           return send(res, state.overviewStatus, { error: "The identity service is temporarily unavailable.",
             code: "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE" });
-        return send(res, 200, overview(user));
+        return send(res, 200, overview(user, includeOwnTime));
       }
       if (path === "/api/support/my-tasks") {
-        if (state.personalGate) await state.personalGate.promise;
-        return send(res, 200, { ...overview(user), catalog: catalog(user), tasks: catalog(user).tasks });
+        if (!includeOwnTime && state.personalGate) await state.personalGate.promise;
+        if (includeOwnTime && state.totalsGate) await state.totalsGate.promise;
+        return send(res, 200, { ...overview(user, includeOwnTime), ...personal(user, includeOwnTime) });
       }
       if (path === "/api/support/time")
         return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true, externalTimeTracking: null,
-          serverNow: new Date().toISOString(), active: [], history: [], catalog: catalog(user),
+          serverNow: new Date().toISOString(), active: state.timeActive.map(row => ({
+            ...row, erpSite: site, erpUser: user.erpUser, serverNow: new Date().toISOString(),
+          })), history: [], catalog: catalog(user),
           activities: [{ name: "Development" }], multi: { available: false, active: [], history: [] } });
       return send(res, 404, { error: "No such synthetic API." });
     }
@@ -183,6 +199,7 @@ try {
       collection.push({ fileName, sha256: digest(bytes), bytes: bytes.length, synthetic: true });
     };
     const freshLogin = async () => {
+      state.totalsGate?.release(); state.totalsGate = null;
       state.overviewGate = null; state.personalGate = null; state.signInGate = null; state.overviewStatus = 200;
       await evaluate('localStorage.removeItem("abit-auth-user");true');
       const target = baseUrl + "/?fixture-case=" + (++navigationSequence) + "#support-portal";
@@ -276,11 +293,18 @@ try {
     assert.equal((await inspect()).shell, false);
     checkImmediate("Rejected credentials restore the form and username after the neutral pending shell");
 
-    await freshLogin(); const personalBeforeAssignee = count("/api/support/my-tasks"); await submit("fixture-assignee");
-    await wait(value => value.workspace && value.active.includes("my-tasks") && !value.personalLoading, "Assignee dashboard");
-    assert.equal(count("/api/support/my-tasks"), personalBeforeAssignee);
-    check("Assignee reuses exact scoped overview catalog without duplicate personal request");
+    await freshLogin(); const assigneeRequestStart = calls.length; state.totalsGate = barrier();
+    await submit("fixture-assignee");
+    await wait(value => value.workspace && value.active.includes("my-tasks") && !value.personalLoading, "Assignee dashboard before time totals");
+    for (let n = 0; n < 100 && !calls.slice(assigneeRequestStart).some(item =>
+      item.path === "/api/support/my-tasks" && item.query === "?include_time=1"); n++) await delay(25);
+    const assigneeReads = calls.slice(assigneeRequestStart).filter(item => item.path === "/api/support/my-tasks");
+    assert.deepEqual(assigneeReads.map(item => item.query), ["?include_time=1"]);
+    assert.match(await evaluate('document.querySelector("[data-support-personal-time-status]").textContent'), /Recorded time is loading/);
+    assert.equal(await evaluate('document.querySelector("[data-staff-own-time]").textContent'), "Loading…");
+    check("Assignee opens fast scoped overview while one separate totals read is delayed");
     await capture("mobile-assignee");
+    state.totalsGate.release(); state.totalsGate = null;
 
     await freshLogin(); const personalBeforeClient = count("/api/support/my-tasks"); await submit("fixture-client");
     await wait(value => value.workspace && value.active.includes("dashboard"), "Client dashboard");
@@ -323,7 +347,11 @@ try {
     // reuse this synthetic browser and publish their own independent register.
     assert.equal(record.checks.length, 10);
     await verifySupportWorkspaceBrowser({ call, evaluate, output, requests: () => calls,
-      enableFixture: () => { state.workspaceRegression = true; state.overviewStatus = 200; } });
+      enableFixture: () => { state.workspaceRegression = true; state.overviewStatus = 200; },
+      holdTotals: seconds => {
+        state.totalsGate = barrier(); state.totalsSeconds = seconds;
+        return () => { state.totalsGate?.release(); state.totalsGate = null; };
+      }, setTimeRows: rows => { state.timeActive = structuredClone(rows); } });
 
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;
@@ -331,7 +359,7 @@ try {
 } catch (error) {
   record.error = error.stack || error.message; throw error;
 } finally {
-  for (const gate of [state.signInGate, state.overviewGate, state.personalGate]) gate?.release();
+  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate]) gate?.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
