@@ -621,8 +621,8 @@ test("stopped precision evidence requires root-only exact bytes and unchanged le
   for (const change of [f => { f.evidenceUid = 999; }, f => { f.evidenceMode = 0o640; }, f => { f.evidenceMode = 0o644; }])
     stoppedDenied(change, "STOPPED_SAVE_EVIDENCE_OWNER_INVALID");
   stoppedDenied(f => { f.evidenceBytes = Buffer.concat([f.evidenceBytes, Buffer.from(" ")]); }, "STOPPED_SAVE_EVIDENCE_HASH_MISMATCH");
-  stoppedDenied(f => { f.evidence.ledger.identity.inode = "999"; }, "STOPPED_SAVE_LEDGER_NOT_BOUND", true);
-  stoppedDenied(f => { f.evidence.ledger.ownerIdentity = { device: "1", inode: "999", uid: 999 }; }, "STOPPED_SAVE_LEDGER_NOT_BOUND", true);
+  stoppedDenied(f => { f.evidence.ledger.identity.inode = "999"; }, "STOPPED_SAVE_LEDGER_SCOPE_INVALID", true);
+  stoppedDenied(f => { f.evidence.ledger.ownerIdentity = { device: "1", inode: "999", uid: 999 }; }, "STOPPED_SAVE_LEDGER_SCOPE_INVALID", true);
   stoppedDenied(f => { f.evidence.extra = true; }, "STOPPED_SAVE_EVIDENCE_SHAPE_INVALID", true);
   stoppedDenied(f => { f.evidence.sessionRow.updated_ms++; f.evidenceBytes = Buffer.from(JSON.stringify(f.evidence));
     f.upgrade.stoppedSavedPrecisionException.evidenceSha256 = digestBytes(f.evidenceBytes);
