@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestSupportApiResponse, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "../src/support-api-request.js";
+import { requestSupportApiResponse, withSupportPersonalReadDeadline, SUPPORT_PERSONAL_READ_TIMEOUT_MS, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "../src/support-api-request.js";
 
 test("read-only workspace fetch recovers one interrupted connection without changing URL or identity", async () => {
   const calls = [], waits = [], options = { method: "GET", headers: { Authorization: "Bearer synthetic-only" } };
@@ -72,4 +72,130 @@ test("a report-query connection failure offers safe retry without claiming an un
     fetcher:async()=>{calls++;throw new TypeError("network");},
   }), error=>error.retryable===true&&/records were not changed/.test(error.message)&&!/request status/.test(error.message));
   assert.equal(calls,1);
+});
+
+const deferredRead = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+const readDeadlineClock = () => {
+  let next = 0;
+  const pending = new Map(), delays = [];
+  return { pending, delays,
+    schedule(callback, delay) { const id = ++next; pending.set(id, callback); delays.push(delay); return id; },
+    cancel(id) { pending.delete(id); },
+    expire() { assert.equal(pending.size, 1); [...pending.values()][0](); },
+  };
+};
+
+test("personal read deadline settles a hung fetch once without aborting the session or replaying the GET", async () => {
+  const clock = readDeadlineClock(), started = deferredRead(), never = deferredRead();
+  const caller = new AbortController(), headers = { Authorization: "Bearer synthetic-only" };
+  let calls = 0, transportSignal;
+  const pending = withSupportPersonalReadDeadline("/api/support/my-tasks?private=not-in-error", {
+    method: "GET", headers, signal: caller.signal,
+  }, options => requestSupportApiResponse("/api/support/my-tasks", options, {
+    wait: async () => assert.fail("no automatic deadline retry"),
+    fetcher: async (url, actual) => {
+      calls++; transportSignal = actual.signal;
+      assert.equal(actual.headers, headers); started.resolve(); return never.promise;
+    },
+  }), clock);
+  await started.promise;
+  const rejected = assert.rejects(pending, error => error.code === "SUPPORT_READ_TIMEOUT" &&
+    error.requestPath === "/api/support/my-tasks" && error.retryable === true &&
+    error.deadlineMs === 15000 && error.name !== "AbortError" && error.status === undefined &&
+    /Select Refresh/.test(error.message) && !/private|Bearer/.test(error.message));
+  clock.expire(); await rejected;
+  assert.equal(calls, 1); assert.equal(caller.signal.aborted, false);
+  assert.equal(transportSignal.aborted, true); assert.equal(clock.pending.size, 0);
+  assert.deepEqual(clock.delays, [SUPPORT_PERSONAL_READ_TIMEOUT_MS]);
+  never.resolve(new Response("{}")); await never.promise; await Promise.resolve();
+  assert.equal(calls, 1);
+});
+
+test("personal read deadline includes response body parsing rather than ending at HTTP headers", async () => {
+  const clock = readDeadlineClock(), parsing = deferredRead(), body = deferredRead();
+  const pending = withSupportPersonalReadDeadline("/api/support/my-tasks", { method: "GET" }, async options => {
+    const response = await requestSupportApiResponse("/api/support/my-tasks", options, {
+      fetcher: async () => ({ status: 200, text: () => { parsing.resolve(); return body.promise; } }),
+    });
+    return JSON.parse(await response.text());
+  }, clock);
+  await parsing.promise;
+  const rejected = assert.rejects(pending, { code: "SUPPORT_READ_TIMEOUT" });
+  clock.expire(); await rejected;
+  body.resolve('{"revision":"late-old-catalog"}'); await body.promise; await Promise.resolve();
+  assert.equal(clock.pending.size, 0);
+});
+
+test("one personal read deadline covers retry backoff and prevents a cancelled second attempt", async () => {
+  const clock = readDeadlineClock(), enteredWait = deferredRead(), backoff = deferredRead();
+  let calls = 0;
+  const pending = withSupportPersonalReadDeadline("/api/support/my-tasks", {}, options =>
+    requestSupportApiResponse("/api/support/my-tasks", options, {
+      fetcher: async () => { calls++; throw new TypeError("interrupted first read"); },
+      wait: async milliseconds => { assert.equal(milliseconds, 350); enteredWait.resolve(); await backoff.promise; },
+    }), clock);
+  await enteredWait.promise;
+  const rejected = assert.rejects(pending, { code: "SUPPORT_READ_TIMEOUT" });
+  clock.expire(); await rejected; backoff.resolve(); await backoff.promise; await Promise.resolve();
+  assert.equal(calls, 1); assert.deepEqual(clock.delays, [15000]);
+});
+
+test("personal deadline never wraps Client overview, authentication, report POSTs or business mutations", async () => {
+  for (const [method, path] of [
+    ["GET", "/api/support/overview"], ["GET", "/api/support/tasks/TASK-CLIENT"],
+    ["POST", "/api/signin"], ["POST", "/api/support/time"],
+    ["POST", "/api/support/time-reports/query"], ["PATCH", "/api/support/my-tasks"],
+  ]) {
+    const options = { method }, result = {};
+    const actual = await withSupportPersonalReadDeadline(path, options, async original => {
+      assert.equal(original, options); return result;
+    }, { schedule: () => assert.fail("unrelated deadline"), cancel: () => assert.fail("unrelated cleanup") });
+    assert.equal(actual, result);
+  }
+});
+
+test("personal success removes its timer and caller listener before a later session cancellation", async () => {
+  const clock = readDeadlineClock(), caller = new AbortController(); let child;
+  const result = await withSupportPersonalReadDeadline("/api/support/my-tasks", { signal: caller.signal }, async options => {
+    child = options.signal; return { revision: "complete-current" };
+  }, clock);
+  assert.deepEqual(result, { revision: "complete-current" }); assert.equal(clock.pending.size, 0);
+  caller.abort(); assert.equal(child.aborted, false);
+});
+
+test("caller cancellation remains cancellation and cannot publish a personal timeout or start a stale read", async () => {
+  const clock = readDeadlineClock(), caller = new AbortController(), started = deferredRead(), never = deferredRead();
+  const reason = new DOMException("Session changed", "AbortError"); let child;
+  const pending = withSupportPersonalReadDeadline("/api/support/my-tasks", { signal: caller.signal }, options => {
+    child = options.signal; started.resolve(); return never.promise;
+  }, clock);
+  await started.promise;
+  const rejected = assert.rejects(pending, error => error === reason);
+  caller.abort(reason); await rejected;
+  assert.equal(child.aborted, true); assert.equal(child.reason, reason); assert.equal(clock.pending.size, 0);
+  await assert.rejects(withSupportPersonalReadDeadline("/api/support/my-tasks", { signal: caller.signal },
+    () => assert.fail("already-cancelled read"), clock), error => error === reason);
+  never.resolve({ revision: "obsolete" }); await never.promise; await Promise.resolve();
+});
+
+test("personal deadline feedback is a local read limit, never an invented HTTP rejection or logout", () => {
+  const feedback = supportWorkspaceRefreshFeedback({ code: "SUPPORT_READ_TIMEOUT", requestMethod: "GET",
+    requestPath: "/api/support/my-tasks", deadlineMs: 15000 }, "04 Dec, 15:30");
+  assert.match(feedback.message, /last loaded data.*04 Dec, 15:30/);
+  assert.match(feedback.diagnostic, /SUPPORT_READ_TIMEOUT.*GET.*my-tasks.*15000 ms read limit/);
+  assert.doesNotMatch(feedback.diagnostic, /HTTP|Bearer/);
+});
+
+test("a real personal authorization denial wins before the deadline and keeps its exact status", async () => {
+  for (const status of [401, 403, 409]) {
+    const clock = readDeadlineClock(), caller = new AbortController();
+    const denied = Object.assign(new Error("Current access rejected"), { status });
+    await assert.rejects(withSupportPersonalReadDeadline("/api/support/my-tasks", { signal: caller.signal },
+      async () => { throw denied; }, clock), error => error === denied && error.code === undefined);
+    assert.equal(clock.pending.size, 0); assert.equal(caller.signal.aborted, false);
+  }
 });

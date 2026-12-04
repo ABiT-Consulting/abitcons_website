@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment } from "../scripts/support-state-preserving-upgrade.mjs";
+import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -197,6 +197,161 @@ test("public manifest verification rejects unexpected fields, routes and icons e
   const malformed = Buffer.from("{invalid");
   assert.throws(() => supportPublicManifestExpectation(manifestPublication(malformed), malformed),
     error => error.code === "PWA_MANIFEST_INVALID");
+});
+
+
+
+const publicPackageBody=Buffer.from("reviewed public package\n");
+const publicPackageSpec=()=>({method:"GET",name:"bootstrap.js",bytes:publicPackageBody.length,
+ sha256:createHash("sha256").update(publicPackageBody).digest("hex")});
+const publicConnectFailure=()=>{
+ const ipv4=Object.assign(new Error("secret connection address must not enter the receipt"),{code:"ETIMEDOUT"});
+ const ipv6=Object.assign(new Error("secret IPv6 address must not enter the receipt"),{code:"ENETUNREACH"});
+ const cause=Object.assign(new AggregateError([ipv4,ipv6],"private transport details"),{code:"ETIMEDOUT"});
+ return Object.assign(new TypeError("fetch failed"),{cause});
+};
+
+test("public download HEAD retries a transient connect failure and retains sanitized cause and success evidence",async()=>{
+ const probes=[],waits=[],requests=[];let call=0;
+ const value=await probeSupportPublicPackage({method:"HEAD",name:"mac-arm64"},{
+  fetchImpl:async(url,options)=>{requests.push({url,method:options.method,redirect:options.redirect,body:options.body});
+   if(++call===1)throw publicConnectFailure();return new Response(null,{status:401});},
+  wait:async ms=>waits.push(ms),onProbe:probe=>probes.push(probe),
+ });
+ assert.equal(value.verified,true);assert.equal(value.status,401);assert.equal(value.attempt,2);
+ assert.deepEqual(waits,[1200]);assert.equal(requests.length,2);
+ for(const request of requests)assert.deepEqual(request,{url:"https://support.abit.ai/api/support/platforms/downloads/mac-arm64",method:"HEAD",redirect:"manual",body:undefined});
+ const complete=probes.filter(x=>x.completed);
+ assert.equal(complete.length,2);assert.equal(complete[0].errorCode,"PUBLIC_PACKAGE_TRANSPORT_FAILED");
+ assert.deepEqual(complete[0].causeCodes,["ETIMEDOUT","ENETUNREACH"]);assert.equal(complete[0].phase,"REQUEST");
+ assert.equal(complete[0].status,null);assert.equal(complete[0].retryable,true);
+ assert.equal(complete[1].errorCode,null);assert.deepEqual(complete[1].causeCodes,[]);assert.equal(complete[1].phase,"VERIFIED");
+ assert.equal(JSON.stringify(probes).includes("secret"),false);assert.equal(JSON.stringify(probes).includes("private transport"),false);
+});
+
+test("public package persistent transport failure stops after exactly four attempts with the final failed probe",async()=>{
+ const probes=[],waits=[];let calls=0;
+ await assert.rejects(probeSupportPublicPackage({method:"HEAD",name:"windows-x64"},{
+  fetchImpl:async()=>{calls++;throw publicConnectFailure();},wait:async ms=>waits.push(ms),onProbe:p=>probes.push(p),
+ }),error=>error.code==="PUBLIC_PACKAGE_TRANSPORT_FAILED"&&error.publicPackageProbe.attempt===4&&
+  error.publicPackageProbe.status===null&&error.publicPackageProbe.phase==="REQUEST"&&error.publicPackageProbe.retryable===false);
+ assert.equal(calls,4);assert.deepEqual(waits,[1200,1200,1200]);assert.equal(probes.filter(p=>p.completed).length,4);
+ assert.equal(probes.some(p=>p.verified),false);
+});
+
+test("all four reviewed installer HEAD endpoints require401 without optional Content-Length or reading a body",async()=>{
+ const requests=[];
+ for(const name of ["android","windows-x64","mac-arm64","mac-x64"]){
+  const value=await probeSupportPublicPackage({method:"HEAD",name},{
+   fetchImpl:async(url,options)=>{requests.push({url,method:options.method});return{status:401,
+    arrayBuffer:async()=>{throw new Error("HEAD must not read a body");}};},
+   wait:async()=>{throw new Error("No retry expected");},
+  });
+  assert.equal(value.status,401);assert.equal(value.verified,true);assert.equal(value.attempt,1);
+ }
+ assert.equal(requests.length,4);assert.equal(new Set(requests.map(x=>x.url)).size,4);
+ assert.ok(requests.every(x=>x.method==="HEAD"));
+});
+
+test("download status mismatches and redirects fail immediately even when a later fetch would return401",async()=>{
+ for(const status of [200,302,403,404,500]){
+  let calls=0,waits=0;
+  await assert.rejects(probeSupportPublicPackage({method:"HEAD",name:"android"},{
+   fetchImpl:async()=>new Response(null,{status:++calls===1?status:401}),wait:async()=>{waits++;},
+  }),error=>error.code==="DOWNLOAD_AUTHENTICATION_BOUNDARY_UNVERIFIED"&&
+   error.publicPackageProbe.status===status&&error.publicPackageProbe.phase==="RESPONSE_HEADERS");
+  assert.equal(calls,1);assert.equal(waits,0);
+ }
+});
+
+test("public PWA GET retries a connect failure only while preserving exact reviewed byte and SHA acceptance",async()=>{
+ let calls=0;const waits=[];
+ const value=await probeSupportPublicPackage(publicPackageSpec(),{
+  fetchImpl:async(_url,options)=>{assert.equal(options.method,"GET");assert.equal(options.redirect,"manual");
+   if(++calls===1)throw publicConnectFailure();return new Response(publicPackageBody,{status:200});},
+  wait:async ms=>waits.push(ms),
+ });
+ assert.equal(calls,2);assert.deepEqual(waits,[1200]);assert.equal(value.status,200);
+ assert.equal(value.bytes,publicPackageSpec().bytes);assert.equal(value.sha256,publicPackageSpec().sha256);
+});
+
+test("public PWA incomplete response-body transport failure retries without accepting partial bytes",async()=>{
+ let calls=0;const probes=[];
+ const value=await probeSupportPublicPackage(publicPackageSpec(),{
+  fetchImpl:async()=>++calls===1?{status:200,arrayBuffer:async()=>{
+   throw Object.assign(new TypeError("terminated"),{cause:Object.assign(new Error("private socket"),{code:"UND_ERR_SOCKET"})});
+  }}:new Response(publicPackageBody,{status:200}),
+  wait:async()=>{},onProbe:p=>probes.push(p),
+ });
+ assert.equal(calls,2);assert.equal(value.verified,true);
+ const failed=probes.find(p=>p.completed&&!p.verified);
+ assert.equal(failed.phase,"BODY");assert.equal(failed.status,200);
+ assert.deepEqual(failed.causeCodes,["UND_ERR_SOCKET"]);assert.equal(failed.errorCode,"PUBLIC_PACKAGE_TRANSPORT_FAILED");
+});
+
+test("public PWA status length and hash mismatches are terminal and cannot be hidden by a later correct response",async()=>{
+ const altered=Buffer.from(publicPackageBody);altered[0]^=1;
+ for(const first of [
+  ()=>new Response("upstream error",{status:503}),
+  ()=>new Response(Buffer.concat([publicPackageBody,Buffer.from("extra")]),{status:200}),
+  ()=>new Response(altered,{status:200}),
+ ]){
+  let calls=0,waits=0;
+  await assert.rejects(probeSupportPublicPackage(publicPackageSpec(),{
+   fetchImpl:async()=>++calls===1?first():new Response(publicPackageBody,{status:200}),wait:async()=>{waits++;},
+  }),error=>error.code==="PUBLIC_PWA_ASSET_DIFFERS"&&error.publicPackageProbe.retryable===false);
+  assert.equal(calls,1);assert.equal(waits,0);
+ }
+});
+
+test("public package probe internal request timeout retries only within its fixed read-only bound",async()=>{
+ let calls=0;
+ const value=await probeSupportPublicPackage({method:"HEAD",name:"mac-x64"},{
+  fetchImpl:async()=>{if(++calls===1)throw Object.assign(new Error("private timeout context"),{name:"TimeoutError"});
+   return new Response(null,{status:401});},wait:async()=>{},
+ });
+ assert.equal(calls,2);assert.equal(value.verified,true);
+});
+
+test("public package certificate and unexpected programming failures are not retried or mistaken for success",async()=>{
+ for(const error of [
+  Object.assign(new TypeError("fetch failed"),{cause:Object.assign(new Error("private certificate context"),{code:"DEPTH_ZERO_SELF_SIGNED_CERT"})}),
+  new TypeError("unexpected application bug"),
+ ]){
+  let calls=0,waits=0;
+  await assert.rejects(probeSupportPublicPackage({method:"HEAD",name:"android"},{
+   fetchImpl:async()=>{calls++;throw error;},wait:async()=>{waits++;},
+  }),value=>value.code==="PUBLIC_PACKAGE_PROBE_FAILED"&&value.publicPackageProbe.retryable===false);
+  assert.equal(calls,1);assert.equal(waits,0);
+ }
+});
+
+test("public package probes cannot send mutations credentials or unreviewed paths and cannot expand retry bounds",async()=>{
+ const cases=[
+  [{method:"POST",name:"android"},{}],
+  [{method:"GET",name:"android"},{}],
+  [{method:"HEAD",name:"../other"},{}],
+  [{method:"HEAD",name:"android?secret=value"},{}],
+  [{method:"HEAD",name:"android",body:"write"},{}],
+  [{method:"HEAD",name:"android",headers:{Authorization:"secret"}},{}],
+  [{method:"HEAD",name:"android"},{attempts:0}],
+  [{method:"HEAD",name:"android"},{attempts:5}],
+  [{method:"HEAD",name:"android"},{attempts:1.5}],
+  [{method:"HEAD",name:"android"},{timeoutMs:0}],
+  [{method:"HEAD",name:"android"},{timeoutMs:10001}],
+ ];
+ for(const [spec,options]of cases){
+  let calls=0;
+  await assert.rejects(probeSupportPublicPackage(spec,{...options,fetchImpl:async()=>{calls++;return new Response(null,{status:401});}}),
+   error=>error.code==="PUBLIC_PACKAGE_PROBE_SCOPE_INVALID");
+  assert.equal(calls,0);
+ }
+ for(const change of [spec=>{spec.bytes=0;},spec=>{spec.sha256="unverified";}]){
+  const spec=publicPackageSpec();change(spec);let calls=0;
+  await assert.rejects(probeSupportPublicPackage(spec,{fetchImpl:async()=>{calls++;return new Response(publicPackageBody);}}),
+   error=>error.code==="PUBLIC_PWA_EXPECTATION_INVALID");
+  assert.equal(calls,0);
+ }
 });
 
 

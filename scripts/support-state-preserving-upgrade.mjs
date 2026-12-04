@@ -40,6 +40,69 @@ export function supportPublicManifestExpectation(asset,bytes){
  return Object.freeze({fileName:asset.fileName,bytes:response.length,sha256:sha(response),publishedFileSha256:asset.sha256});
 }
 
+
+const PUBLIC_PWA_FILES=new Set(["manifest.webmanifest","bootstrap.js","sw.js","icon-192.png","icon-512.png","unconfigured.html"]);
+const PUBLIC_DOWNLOAD_IDS=new Set(["android","windows-x64","mac-arm64","mac-x64"]);
+const PUBLIC_TRANSPORT_CODES=new Set(["ETIMEDOUT","ECONNRESET","ECONNREFUSED","EPIPE","ENETUNREACH",
+ "EHOSTUNREACH","EAI_AGAIN","ENOTFOUND","UND_ERR_CONNECT_TIMEOUT","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT","UND_ERR_SOCKET"]);
+function publicProbeCauseCodes(error){
+ const codes=[],seen=new Set();
+ const visit=(value,depth)=>{if(!value||typeof value!=="object"||depth>3||seen.has(value)||seen.size>=16)return;
+  seen.add(value);if(/^[A-Z][A-Z0-9_]{0,63}$/.test(value.code||"")&&!codes.includes(value.code))codes.push(value.code);
+  visit(value.cause,depth+1);if(Array.isArray(value.errors))for(const child of value.errors.slice(0,4))visit(child,depth+1);
+ };visit(error,0);return codes;
+}
+/** Public reads only. Transport retries never turn a status/hash mismatch into acceptance.
+ * Injected functions are for offline unit tests; production uses fetch and fixed 1.2s waits.
+ * Probe receipts contain no response body, headers, URLs, credentials or raw error messages.
+ */
+export async function probeSupportPublicPackage(spec,{fetchImpl=fetch,
+ wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),onProbe=()=>{},attempts=4,timeoutMs=10000}={}){
+ const method=spec?.method,name=spec?.name,isGet=method==="GET",isHead=method==="HEAD";
+ fail(spec&&((isGet&&PUBLIC_PWA_FILES.has(name))||(isHead&&PUBLIC_DOWNLOAD_IDS.has(name)))&&
+  !Object.hasOwn(spec,"body")&&!Object.hasOwn(spec,"headers")&&
+  Number.isSafeInteger(attempts)&&attempts>=1&&attempts<=4&&
+  Number.isSafeInteger(timeoutMs)&&timeoutMs>=1&&timeoutMs<=10000&&
+  typeof fetchImpl==="function"&&typeof wait==="function"&&typeof onProbe==="function","PUBLIC_PACKAGE_PROBE_SCOPE_INVALID");
+ if(isGet)fail(Number.isSafeInteger(spec.bytes)&&spec.bytes>0&&digest(spec.sha256),"PUBLIC_PWA_EXPECTATION_INVALID");
+ const url="https://support.abit.ai/"+(isGet?"support-app/":"api/support/platforms/downloads/")+name;
+ const mismatchCode=isGet?"PUBLIC_PWA_ASSET_DIFFERS":"DOWNLOAD_AUTHENTICATION_BOUNDARY_UNVERIFIED";
+ for(let attempt=1;attempt<=attempts;attempt++){
+  const started=Date.now(),probe={method,name,attempt,status:null,phase:"REQUEST",completed:false,
+   verified:false,errorCode:null,causeCodes:[]};
+  onProbe(Object.freeze({...probe,causeCodes:[]}));
+  let response,bytes;
+  try{
+   response=await fetchImpl(url,{method,redirect:"manual",signal:AbortSignal.timeout(timeoutMs)});
+   probe.status=response.status;probe.phase="RESPONSE_HEADERS";
+   if(response.status!==(isGet?200:401)){
+    try{await response.body?.cancel();}catch{}
+    fail(false,mismatchCode);
+   }
+   if(isGet){probe.phase="BODY";bytes=Buffer.from(await response.arrayBuffer());probe.phase="VERIFY";
+    fail(bytes.length===spec.bytes&&sha(bytes)===spec.sha256,mismatchCode);
+   }
+  }catch(error){
+   const causeCodes=publicProbeCauseCodes(error);
+   const transport=probe.phase!=="VERIFY"&&!causeCodes.includes(mismatchCode)&&
+    (causeCodes.some(code=>PUBLIC_TRANSPORT_CODES.has(code))||error?.name==="TimeoutError");
+   const errorCode=/^[A-Z][A-Z0-9_]{0,63}$/.test(error?.code||"")&&
+    !PUBLIC_TRANSPORT_CODES.has(error.code)?error.code:
+    transport?"PUBLIC_PACKAGE_TRANSPORT_FAILED":"PUBLIC_PACKAGE_PROBE_FAILED";
+   const failed=Object.freeze({...probe,completed:true,verified:false,errorCode,causeCodes,
+    errorName:/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error?.name||"")?error.name:"Error",
+    retryable:transport&&attempt<attempts,elapsedMs:Date.now()-started});
+   onProbe(failed);
+   if(transport&&attempt<attempts){await wait(1200);continue;}
+   throw Object.assign(new Error(errorCode),{code:errorCode,publicPackageProbe:failed,cause:error});
+  }
+  const complete=Object.freeze({...probe,phase:"VERIFIED",completed:true,verified:true,
+   elapsedMs:Date.now()-started,...(isGet?{bytes:bytes.length,sha256:sha(bytes)}:{})});
+  onProbe(complete);
+  return complete;
+ }
+}
+
 const ASSISTANT_REFERENCE="relayConfigurationFile";
 const ASSISTANT_PATH=CONFIG+"/support-relay-master-20261204.json";
 const ASSISTANT_SCOPE=Object.freeze({erpSite:"https://erp.abit.ai",namespace:"abit:support",
@@ -177,8 +240,12 @@ async function health(origin,expected,attempts=1){let last;for(let n=0;n<attempt
  const r=await fetch(origin+"/api/health",{redirect:"error",signal:AbortSignal.timeout(10000)});status=r.status;const text=await r.text();
  fail(text.length<=32768,"HEALTH_TOO_LARGE");const b=JSON.parse(text);
  fail(r.ok&&b.ok===true&&b.runtime?.sourceRevision===expected.sourceRevision&&b.runtime.releaseId===expected.releaseId&&String(b.runtime.buildId)===String(expected.buildId)&&b.runtime.timerMode==="PRODUCTION_HANDOFF"&&b.runtime.ownsTimerWriter===true,"HEALTH_IDENTITY_MISMATCH");
+ result.lastHealthProbe={origin,status,attempt:n+1,verified:true,errorCode:null,causeCodes:[]};
+ (result.healthProbes??=[]).push(result.lastHealthProbe);persist();
  return {url:origin,status,sourceRevision:b.runtime.sourceRevision,releaseId:b.runtime.releaseId,buildId:String(b.runtime.buildId),timerMode:b.runtime.timerMode,ownsTimerWriter:true};
- }catch(e){last=e;result.lastHealthProbe={origin,status,attempt:n+1,errorCode:/^[A-Z0-9_]+$/.test(e.code||"")?e.code:"HEALTH_FETCH_FAILED"};persist();if(n+1<attempts)await new Promise(r=>setTimeout(r,1500));}}throw last;}
+ }catch(e){last=e;result.lastHealthProbe={origin,status,attempt:n+1,verified:false,
+  errorCode:/^[A-Z0-9_]+$/.test(e.code||"")?e.code:"HEALTH_FETCH_FAILED",causeCodes:publicProbeCauseCodes(e)};
+ (result.healthProbes??=[]).push(result.lastHealthProbe);persist();if(n+1<attempts)await new Promise(r=>setTimeout(r,1500));}}throw last;}
 function reviewedConfiguration(old,newer,review){
  fail(!Object.hasOwn(old,"timerIntegration")&&!Object.hasOwn(newer,"timerIntegration"),"UNEXPECTED_TIMER_MODE_OVERRIDE");
  const expected=expectedUpgradeConfiguration(old,newer,plan);
@@ -440,20 +507,23 @@ function proof(phase){
  const value=JSON.parse(raw.trim());fail(value.verified===true&&value.phase===phase,"LEDGER_PROOF_NOT_VERIFIED");return value;
 }
 async function publicPackages(publication){
- const verified=[];
+ const verified=[],onProbe=probe=>{
+  result.lastPublicPackageProbe=probe;
+  if(probe.completed)(result.publicPackageProbes??=[]).push(probe);
+  persist();
+ };
  for(const name of ["manifest.webmanifest","bootstrap.js","sw.js","icon-192.png","icon-512.png","unconfigured.html"]){
-  const a=publication.assets.find(x=>x.fileName===name);fail(Boolean(a),"PWA_ASSET_NOT_REVIEWED");let done=false,last,expected=a;
+  const a=publication.assets.find(x=>x.fileName===name);fail(Boolean(a),"PWA_ASSET_NOT_REVIEWED");let expected=a;
   if(name==="manifest.webmanifest"){
    const path=plan.appRoot+"/"+name;exact(path,a.sha256,0);
    expected=supportPublicManifestExpectation(a,readFileSync(path));
   }
-  for(let n=0;n<4&&!done;n++){try{const r=await fetch("https://support.abit.ai/support-app/"+name,{redirect:"error",signal:AbortSignal.timeout(10000)});const b=Buffer.from(await r.arrayBuffer());fail(r.status===200&&b.length===expected.bytes&&sha(b)===expected.sha256,"PUBLIC_PWA_ASSET_DIFFERS");verified.push({fileName:name,status:r.status,sha256:expected.sha256,...(name==="manifest.webmanifest"?{publishedFileSha256:a.sha256}:{})});done=true;}
-   catch(e){last=e;if(n<3)await new Promise(r=>setTimeout(r,1200));}}
-  if(!done)throw last;
+  const probe=await probeSupportPublicPackage({method:"GET",name,bytes:expected.bytes,sha256:expected.sha256},{onProbe});
+  verified.push({fileName:name,status:probe.status,sha256:expected.sha256,...(name==="manifest.webmanifest"?{publishedFileSha256:a.sha256}:{})});
  }
  const denied=[];for(const entry of publication.catalog.entries){
-  const r=await fetch("https://support.abit.ai/api/support/platforms/downloads/"+entry.id,{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(10000)});
-  fail(r.status===401,"DOWNLOAD_AUTHENTICATION_BOUNDARY_UNVERIFIED");denied.push({id:entry.id,signedOutHeadStatus:r.status});
+  const probe=await probeSupportPublicPackage({method:"HEAD",name:entry.id},{onProbe});
+  denied.push({id:entry.id,signedOutHeadStatus:probe.status});
  }
  return {pwaAssets:verified,staffDownloadAuthentication:denied,nativeDeviceInstallationAccepted:false};
 }
@@ -529,8 +599,11 @@ async function main(){
  result.afterProof=proof("after");result.sameLedgerVerified=true;result.ownerIdentityPreserved=true;persist();
  result.stage="RESTORING_EXISTING_PUBLIC_TRANSPORTS";persist();ctl("start",TRANSPORT,RETIREMENT);
  for(const [u,h]of [[TRANSPORT,plan.prior.transportUnitSha256],[RETIREMENT,plan.prior.retirementUnitSha256]]){exact("/etc/systemd/system/"+u,h,0);fail(prop(u,"ActiveState")==="active"&&prop(u,"UnitFileState")==="enabled","PUBLIC_TRANSPORT_UNVERIFIED");}
- result.transportVerified=true;result.stage="VERIFYING_PUBLIC_SOURCE_AND_PRESERVED_APPS";persist();
- result.publicHealth=await health("https://support.abit.ai",plan,12);result.devpulseRetirement=await retirement();result.retirementVerified=true;
+ result.transportVerified=true;result.stage="VERIFYING_PUBLIC_HEALTH";persist();
+ result.publicHealth=await health("https://support.abit.ai",plan,12);
+ result.stage="VERIFYING_DEVPULSE_RETIREMENT";persist();
+ result.devpulseRetirement=await retirement();result.retirementVerified=true;
+ result.stage="VERIFYING_PRESERVED_PUBLIC_PACKAGES";persist();
  result.publicPackages=await publicPackages(publication);result.publicOriginVerified=true;result.productionVerified=true;
  result.stage="LIVE_STATE_PRESERVING_UPGRADE_VERIFIED";result.verifiedAt=new Date().toISOString();persist();
  const keys=["version","evidenceKind","stage","releaseId","sourceRevision","buildId","artifactId","artifactDigest","configSha256","backendIdentityVerified",
@@ -547,6 +620,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main()
  if(transportsStopped&&!backendStopAttempted){try{exact("/etc/systemd/system/"+BACKEND,plan.prior.backendUnitSha256,0);await health("http://127.0.0.1:18190",plan.prior);ctl("start",TRANSPORT,RETIREMENT);result.unchangedPriorIngressRestored=true;}catch{result.unchangedPriorIngressRestored=false;}}
  try{persist();}catch{}
  console.error(JSON.stringify({releaseId:plan?.releaseId||null,stage:result.stage,failedStage:result.failedStage,errorCode:result.errorCode,
- ledgerProofFailure:result.ledgerProofFailure||null,lastHealthProbe:result.lastHealthProbe||null,privateEvidence:privatePath||null,
+ ledgerProofFailure:result.ledgerProofFailure||null,lastHealthProbe:result.lastHealthProbe||null,
+ lastPublicPackageProbe:result.lastPublicPackageProbe||null,privateEvidence:privatePath||null,
  automaticDatabaseRestore:false,automaticOldWriterRestart:false,liveReleaseUnchanged:!transportsStopped&&!backendStopAttempted}));process.exitCode=1;
 });

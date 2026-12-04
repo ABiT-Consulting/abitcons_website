@@ -1,7 +1,7 @@
 import { supportStaffActivityLabel } from "./support-activity-ui.js";
 import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
-import { requestSupportApiResponse, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
+import { requestSupportApiResponse, withSupportPersonalReadDeadline, supportWorkspaceRefreshFeedback, canReplaceSupportActionAlert } from "./support-api-request.js";
 import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./support-timer-display.js";
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
@@ -99,47 +99,49 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
     ...(payload ? { body: JSON.stringify(payload) } : {}),
   };
 
-  let response = await requestSupportApiResponse(path, requestOptions, { baseUrl: apiBaseUrl });
-  let { data, rawBody } = await parseApiResponse(response);
-  if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody)) {
-    const fallbackPath = phpApiFallbackRoutes.get(path);
-    response = await requestSupportApiResponse(fallbackPath, requestOptions, { baseUrl: apiBaseUrl });
-    ({ data, rawBody } = await parseApiResponse(response));
-  }
-
-  const trimmedBody = rawBody.trim();
-  if (response.ok && trimmedBody && !trimmedBody.startsWith("{") && !trimmedBody.startsWith("[")) {
-    throw new Error("Account server returned an invalid response.");
-  }
-
-  if (!response.ok) {
-    const rawError = typeof data.error === "string" ? data.error : "";
-    const message = /frappe\.exceptions\.PermissionError|frappe\.exceptions\.AuthenticationError/i.test(rawError)
-      ? "ERPNext refused the support account permission check. Please use your exact ERPNext username or ask your administrator to verify Support Admin access."
-      : rawError ||
-        (response.status === 429
-          ? "Too many sign-in attempts. Please try again after the ERPNext rate limit expires."
-          : response.status >= 500
-            ? "Temporary support service error (HTTP " + response.status + "). Please retry."
-            : "Request was rejected (HTTP " + response.status + ").");
-    const error = new Error(message);
-    error.status = response.status;
-    if ((response.status === 409 && data.code === "SUPPORT_ROLE_CHANGED") ||
-        (response.status === 503 && data.code === "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE")) error.code = data.code;
-    if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
-      error.result = data.result;
+  return withSupportPersonalReadDeadline(path, requestOptions, async readOptions => {
+    let response = await requestSupportApiResponse(path, readOptions, { baseUrl: apiBaseUrl });
+    let { data, rawBody } = await parseApiResponse(response);
+    if (allowPhpFallback && shouldTryPhpApiFallback(path, response, rawBody)) {
+      const fallbackPath = phpApiFallbackRoutes.get(path);
+      response = await requestSupportApiResponse(fallbackPath, readOptions, { baseUrl: apiBaseUrl });
+      ({ data, rawBody } = await parseApiResponse(response));
     }
-    if (data.assignment && typeof data.assignment === "object") error.assignment = data.assignment;
-    if (data.timer && typeof data.timer === "object") error.timer = data.timer;
-    if (data.manual && typeof data.manual === "object") error.manual = data.manual;
-    if (withResponseMeta && (path === "/api/support/tickets" || path.startsWith("/api/support/ticket-intake/"))) {
-      if (data.intake && typeof data.intake === "object") error.intake = data.intake;
-      if (data.intakeRecorded === false) error.intakeRecorded = false;
-    }
-    throw error;
-  }
 
-  return withResponseMeta ? { status: response.status, data } : data;
+    const trimmedBody = rawBody.trim();
+    if (response.ok && trimmedBody && !trimmedBody.startsWith("{") && !trimmedBody.startsWith("[")) {
+      throw new Error("Account server returned an invalid response.");
+    }
+
+    if (!response.ok) {
+      const rawError = typeof data.error === "string" ? data.error : "";
+      const message = /frappe\.exceptions\.PermissionError|frappe\.exceptions\.AuthenticationError/i.test(rawError)
+        ? "ERPNext refused the support account permission check. Please use your exact ERPNext username or ask your administrator to verify Support Admin access."
+        : rawError ||
+          (response.status === 429
+            ? "Too many sign-in attempts. Please try again after the ERPNext rate limit expires."
+            : response.status >= 500
+              ? "Temporary support service error (HTTP " + response.status + "). Please retry."
+              : "Request was rejected (HTTP " + response.status + ").");
+      const error = new Error(message);
+      error.status = response.status;
+      if ((response.status === 409 && data.code === "SUPPORT_ROLE_CHANGED") ||
+          (response.status === 503 && data.code === "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE")) error.code = data.code;
+      if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
+        error.result = data.result;
+      }
+      if (data.assignment && typeof data.assignment === "object") error.assignment = data.assignment;
+      if (data.timer && typeof data.timer === "object") error.timer = data.timer;
+      if (data.manual && typeof data.manual === "object") error.manual = data.manual;
+      if (withResponseMeta && (path === "/api/support/tickets" || path.startsWith("/api/support/ticket-intake/"))) {
+        if (data.intake && typeof data.intake === "object") error.intake = data.intake;
+        if (data.intakeRecorded === false) error.intakeRecorded = false;
+      }
+      throw error;
+    }
+
+    return withResponseMeta ? { status: response.status, data } : data;
+  });
 };
 
 const loadScript = (src) =>

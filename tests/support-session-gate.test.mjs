@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSupportSessionGate } from "../src/support-session-gate.js";
+import { withSupportPersonalReadDeadline, requestSupportApiResponse } from "../src/support-api-request.js";
 import { loadSupportWorkspaceOverview, loadSupportPersonalCatalog, loadVerifiedSupportWorkspace,
   renderSupportMyTasks, supportMyTaskCatalog } from "../src/support-staff-ui.js";
 
@@ -182,4 +183,72 @@ test("personal loading state contains no false empty list or task actions", () =
   assert.match(html, /data-support-personal-loading/);
   assert.match(html, /Loading your assigned tasks/);
   assert.doesNotMatch(html, /No tasks are currently|0 assigned|data-staff-open-task|data-staff-track-time/);
+});
+
+const personalDeadlineClock = () => {
+  let sequence = 0;
+  const pending = new Map();
+  return { pending, schedule(callback, delay) {
+    assert.equal(delay, 15000); const id = ++sequence; pending.set(id, callback); return id;
+  }, cancel(id) { pending.delete(id); }, expire() {
+    assert.equal(pending.size, 1); [...pending.values()][0]();
+  } };
+};
+
+test("personal deadline clears loading once and permits a fresh same-session retry without late catalog overwrite", async () => {
+  const f = fixture("A"), clock = personalDeadlineClock(), oldBody = deferred(), firstRead = deferred();
+  const workspace = await loadSupportWorkspaceOverview(async () => admin);
+  const publications = [], signals = []; let background, calls = 0;
+  const run = () => f.gate.runWorkspace("A", context => {
+    const request = path => withSupportPersonalReadDeadline(path, {
+      method: "GET", signal: context.signal, headers: { Authorization: "Bearer " + context.token },
+    }, async options => {
+      const response = await requestSupportApiResponse(path, options, { fetcher: async (url, actual) => {
+        calls++; signals.push(actual.signal); assert.equal(actual.headers.Authorization, "Bearer A");
+        if (calls === 1) return { status: 200, text: () => { firstRead.resolve(); return oldBody.promise; } };
+        return new Response(JSON.stringify(scoped(admin, { revision: "fresh-retry-r2" })));
+      } });
+      return JSON.parse(await response.text());
+    }, clock);
+    background = loadSupportPersonalCatalog(request, workspace).then(result => {
+      if (context.isCurrent()) publications.push(result);
+      return result;
+    });
+    context.hold(background); return "verified-shell";
+  });
+  assert.equal(await run(), "verified-shell"); await firstRead.promise;
+  assert.equal(f.gate.workspacePending(), true); clock.expire(); await background; await Promise.resolve();
+  assert.equal(publications.length, 1); assert.equal(publications[0].myTasksLoading, false);
+  assert.match(publications[0].myTasksError, /took too long.*Select Refresh/);
+  assert.equal(publications[0].overview, admin); assert.equal(publications[0].myTasks, null);
+  assert.equal(f.readToken(), "A"); assert.equal(f.gate.workspacePending(), false);
+  const html = renderSupportMyTasks(null, admin, publications[0].myTasksError, {}, false);
+  assert.match(html, /data-staff-refresh/); assert.doesNotMatch(html, /data-support-personal-loading|No tasks are currently/);
+  assert.equal(await run(), "verified-shell"); await background; await Promise.resolve();
+  assert.equal(publications.length, 2); assert.equal(publications[1].myTasks.catalog.revision, "fresh-retry-r2");
+  assert.equal(publications[1].myTasksLoading, false); assert.equal(publications[1].myTasksError, "");
+  assert.notEqual(signals[0], signals[1]); assert.equal(signals[0].aborted, true);
+  oldBody.resolve(JSON.stringify(scoped(admin, { revision: "late-old-r1" })));
+  await oldBody.promise; await Promise.resolve(); await Promise.resolve();
+  assert.equal(publications.length, 2); assert.equal(publications[1].myTasks.catalog.revision, "fresh-retry-r2");
+  assert.equal(calls, 2); assert.equal(f.readToken(), "A"); assert.equal(f.gate.workspacePending(), false);
+});
+
+test("a new session cancels the pending personal deadline without publishing an old error or result", async () => {
+  const f = fixture("A"), clock = personalDeadlineClock(), started = deferred(), obsolete = deferred();
+  const workspace = await loadSupportWorkspaceOverview(async () => admin), publications = [];
+  let oldBackground;
+  await f.gate.runWorkspace("A", context => {
+    oldBackground = loadSupportPersonalCatalog(path => withSupportPersonalReadDeadline(path,
+      { method: "GET", signal: context.signal }, () => { started.resolve(); return obsolete.promise; }, clock), workspace)
+      .then(result => { if (context.isCurrent()) publications.push(result); })
+      .catch(error => { assert.equal(error.name, "AbortError"); assert.equal(context.isCurrent(), false); });
+    context.hold(oldBackground); return "verified-old-shell";
+  });
+  await started.promise; f.setToken("B");
+  await f.gate.runWorkspace("B", context => { assert.equal(context.token, "B"); publications.push("current-B"); });
+  await oldBackground; assert.equal(clock.pending.size, 0);
+  obsolete.resolve(scoped(admin, { revision: "late-A" })); await obsolete.promise; await Promise.resolve();
+  assert.deepEqual(publications, ["current-B"]); assert.equal(f.readToken(), "B");
+  assert.equal(f.gate.workspacePending(), false);
 });
