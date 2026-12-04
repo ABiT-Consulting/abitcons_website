@@ -1261,6 +1261,50 @@ test("W12 Admin filtered Submitted report preserves native lifecycle while Clien
   },{nativeTimer:true});
 });
 
+test("Team exports deny Admin-to-Assignee revocation during their final native authorization read", async () => {
+  await withFixture(async f => {
+    const staff = await f.login(STAFF), admin = await f.login(ADMIN);
+    const timer = await startReportTime(f, staff.request, "report-final-role-revoke-01");
+    f.advance(60); await f.service.timeAction(staff.request, timer.id, "stop", {});
+    const response = await queryReport(f, admin.request, { scope: "TEAM", userIds: [STAFF] });
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.value.totals.seconds, 60);
+    const beforeWrites = f.events.filter(event => event.method === "POST").length;
+    for (const format of ["CSV", "PDF"]) {
+      f.users[ADMIN].custom_support_admin = 1;
+      let ownerLists = 0, armed = false, revoked = false;
+      f.controls.onGet = url => {
+        const path = decodeURIComponent(url.pathname);
+        const filters = JSON.parse(url.searchParams.get("filters") || "[]");
+        if (path === "/api/resource/User" && filters.some(filter => filter[0] === "custom_support_admin")) {
+          // Export authorizes before formatting and again immediately before returning bytes.
+          // Change only the final lookup of the second authorization, after its owner catalog.
+          if (++ownerLists === 2) armed = true;
+        }
+        if (armed && path === "/api/resource/User/" + ADMIN) {
+          f.users[ADMIN].custom_support_admin = 0;
+          armed = false; revoked = true;
+        }
+      };
+      const exported = await f.route("/api/support/time-reports/export", admin.request, { method: "POST", body: {
+        reportId: response.value.reportId, reportHash: response.value.reportHash, format,
+      } });
+      assert.equal(ownerLists, 2, "Revocation targets the final, not the initial, export authorization.");
+      assert.equal(revoked, true);
+      assert.equal(exported.status, 403, exported.text);
+      assert.equal(exported.value?.entries, undefined);
+      assert.equal(exported.value?.totals, undefined);
+      assert.equal(exported.headers["x-support-report-hash"], undefined);
+      f.controls.onGet = null;
+      const options = await f.route("/api/support/time-reports", admin.request);
+      assert.equal(options.status, 200, options.text);
+      assert.deepEqual(options.value.scopes, ["OWN"], "The actor remains a valid ordinary Assignee.");
+    }
+    assert.equal(f.events.filter(event => event.method === "POST").length, beforeWrites);
+    assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true });
+});
+
 test("W12 native service uncertainty stays Needs Review until exact read-only native proof covers it without double counting",async()=>{
   await withFixture(async f=>{
     const staff=await f.login(STAFF);

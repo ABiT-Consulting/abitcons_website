@@ -2157,8 +2157,11 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (filters.scope === "TEAM") requireCapability(current, "admin:manage");
     const users = filters.scope === "TEAM" ? (await applicationOwners(scope.request)).map(row => row.erpUser) : [current.erpUser];
     if (!users.includes(current.erpUser)) users.push(current.erpUser);
-    await timeIdentity(scope);
-    return { verified: true, erpSite, erpUser: current.erpUser, isAdmin: current.isSupportAdmin, allowedUsers: users };
+    const fresh = await timeIdentity(scope);
+    // A former Admin can remain a valid Assignee while this native catalog loads.
+    // Verify the requested Team capability on the final identity before disclosure.
+    if (filters.scope === "TEAM") requireCapability(fresh, "admin:manage");
+    return { verified: true, erpSite, erpUser: fresh.erpUser, isAdmin: fresh.isSupportAdmin, allowedUsers: users };
   };
   const reportService = createSupportReportService({ erpSite, providers: {
     authorize: reportAuthorization,
