@@ -394,3 +394,168 @@ The immutable prior completed review retains SHA-256
 36f92992e839dcaf3589a68800b2d8ccf2bfc22d45880ceb8d0bd684532206f0;
 this later checkpoint supplies the full byte verification and explicit owner
 release approval without rewriting its historical observations.
+
+## Assignee Dashboard/Reports production release — 5 December 2026
+
+**Production release completed.** The owner's repeated `live kro` and
+`pehle kesay live kia hy wese kr do` authorize this exact Dashboard/Reports
+release. The existing Azure 196 state-preserving process deployed validated
+candidate **10976 / artifact 6196 / 5ccb5ece927480a80cb292e9864f605b5bd7554e**.
+[Deployment 10980](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10980)
+**succeeded at 01:20:45 Asia/Dubai, 5 December 2026**.
+The root release receipt reached **LIVE_STATE_PRESERVING_UPGRADE_VERIFIED**
+at 01:20:32 Dubai. No application source changed during this release preparation.
+
+### Corrected access finding and actual preparation
+
+The earlier access-blocker conclusion relied on connector metadata reporting
+`sudo:false`. A direct existing-policy check established that the connected
+`jimran@abitcons.com` identity already has passwordless sudo; an actual
+`sudo -n /usr/bin/id -u` returned 0. No account, ACL, group, sudo policy,
+credential or service infrastructure change was made to obtain this access.
+The earlier capability/handoff records remain historical evidence; their
+conclusion that no authorized privileged route was available is superseded.
+
+A fresh root baseline at **00:51:48 Dubai** verified the actual prior 10933
+configuration, units, references, state file identities, sole timer writer and
+global zero-work state. Existing ledger records and settled reconciliation
+evidence were preserved. The full candidate archive, all 3,493 manifest files,
+source/manifest/content digests and exact Azure evidence were reverified.
+Root sealed the exact candidate release, validation, technical/owner review and
+rollback review. This reused the tested installer and existing rollback
+contract; it does not claim a new recovery rehearsal.
+
+The newly sealed runtime configuration changes release/source bindings and
+their exact derived reference hashes. It preserves the existing native
+authority, legacy enrollment mode, messaging settings, Assistant reference,
+session and application databases, sole timer ledger and owner lock, and
+published native/PWA assets from apps 10897. No candidate DEV publication was
+activated.
+
+The existing exited oneshot release controller was reset only after confirming
+zero process IDs, no stop hooks or stop-propagation relationships. Installing
+the reviewed helper and exact new plan preserved all application service PIDs.
+Root backups and an exclusive installation receipt were retained. One Azure 196
+queue request then invoked `statePreservingUpgrade`; it was not retried.
+
+### Live release and state preservation
+
+Installed release:
+`/opt/abit-support/releases/build-10976-5ccb5ece`;
+release ID `support-prod-20261205-5ccb5ece`.
+
+The successful root receipt verifies production/backend identity, transport,
+public origin, same ledger, package assets, DevPulse retirement and zero-work
+gate; `noUserTimerPaused=true`, `stateReimported=false`,
+`applicationsReseeded=false`, and `capabilitiesExpanded=false`.
+
+An independent read-only state comparison, before interactive browser reads,
+passed **27 checks**. All prior portal/session table row counts, column metadata
+hashes and row hashes were preserved with the same database inodes. The only
+new table is the expected empty `support_assignee_policy_reviews` in
+`sessions.sqlite`, with its exact five columns and composite primary key.
+Enrollment rows remained unchanged. Messaging remained revision 1, all three
+switches off. The ledger/owner identities, exclusive new writer, stopped prior
+writer, original fence and settled global time were verified.
+
+The state verifier's remaining `nativeScopeUnchanged` assertion compared the
+entire native-scope object and therefore rejected the approved derived
+`clientScopeSha256` change. Its original failed receipt is preserved.
+A separate pinned read-only reconciliation reproduced both hash contracts:
+raw reference-file hashes and the runtime Node `JSON.stringify` digest.
+It proved that the client-scope file differs **only in sourceRevision**
+(7acd033e to 5ccb5ece), and nativeScope differs **only in the corresponding
+re-derived clientScopeSha256**. All permission, project, user and review fields
+are identical. Reconciliation passed; no configuration or database repair was
+performed. The baseline covers table column metadata and rows, not a historical
+full DDL/index/trigger snapshot.
+
+### Browser readback
+
+At **01:28:43 Asia/Dubai**, the existing normal Ruman Admin browser session
+verified production **10976 / 5ccb5ece** through public health and build metadata.
+Fresh public HTML and the loaded document referenced the exact tested bundles:
+JS `index-CyqUuE2t.js` (280,899 bytes, SHA256
+`b15caf8454faacb03b53d077134426ff5d3cd4d7d3a54e83dc4e0efa525a2dd0`)
+and CSS `index-U4Qvgskp.css` (150,251 bytes, SHA256
+`81a840b6cc2f15f7351a6c1b533cd8cd551948aa5e0ff73e3acb107dd45d5022`).
+
+Normal Overview, My Tasks and Applications responses were all **HTTP 200**.
+Actual visible My Tasks and Applications navigation was verified. All 106
+returned personal tasks were uniquely identified and assigned to the
+authenticated Ruman ERP User. The catalog explicitly reported **partial**
+with 9 missing task IDs; this is not a complete personal task total and no
+missing rows were invented or repaired. Applications returned 4 applications
+and 5 canonical unique eligible owners, with Kamran present exactly once.
+
+This is an actual existing **Ruman/Admin** readback, not a Kamran password login
+or live non-Admin role-isolation test. Ordinary Assignee behavior remains covered
+by the exact-build Azure tests and selected visual evidence, together with the
+owner's prior normal STAFF-login screenshot.
+
+The first two readback attempts were stopped by their overly strict treatment
+of blocked background analytics POSTs. The first tab-close acknowledgment
+preceded target-list propagation; a subsequent independent inventory confirmed
+that temporary target was absent and the original tab was preserved.
+Both failed receipts remain unchanged. The final reviewed verifier continued
+only after blocking exact known analytics destinations and waited for actual
+tab closure. It issued no non-read request: one same-origin RUM POST was
+blocked, no unexpected destination occurred, its temporary tab closed, and
+the original tab/session/context remained intact. No role injection, cookie,
+authentication header or session-storage extraction occurred.
+
+Final browser receipt:
+`support-assignee-postdeploy-browser-readonly-10976-2026-12-04T21-28-43-146Z-0db9ebe6-fe3b-4216-8663-e73570019845.json`,
+SHA256 **222f933fdfbfc84c2fe76aaa173d54b1893efb6785ed6207936aa29f5042a752**.
+The preserved earlier receipts have SHA256
+**d453062230fd4a22239322c5a11da7d9f0c986d7bf14ddc57ff0a2e16f9de25f**
+and **2b7d4cd891d649aa8b74c02664f069ed1026ea1257b55e05636982825da6a054**.
+
+Live ordinary-Assignee routes:
+[My Dashboard](https://support.abit.ai/#support-portal/STAFF?view=dashboard)
+and [Reports](https://support.abit.ai/#support-portal/STAFF?view=task-reports).
+These require the actual eligible Staff session; the URL does not grant a role.
+
+### Evidence custody
+
+Root-owned evidence is retained under `/opt/abit-support/evidence`:
+
+| File | SHA-256 |
+| --- | --- |
+| final-validation-10976.json | dd774d153abc47986ae2c39afff6b5912bbf552ccb3a7fd9bf3c7c666837d9af |
+| support-state-preserving-review-10976-5ccb5ece.json | 6cdcd12a65e4ecb939902a94d76f70fd0d5cc106981765f376962b85ccae2666 |
+| support-state-preserving-rollback-review-10976-5ccb5ece.json | c42b81179734e15d594be89c10ff59114f2c52d316b896d0348a264d4b13cb91 |
+| support-assignee-plan-10976-5ccb5ece.json | ec8b2232e5c83c09be9b0f2d3760129211b4fbe3f704a37e861718bf00e9f457 |
+| support-control-installed-10976-5ccb5ece.json | b896936008487b6e367f13a26b448594f956f6f2b26ae758c0885594c837bb95 |
+| production-state-preserving-upgrade-10976-5ccb5ece.json | 507bac4b8ced422a07e4dacfdcd5775c7d6746959cfea73f17d82de8731f0955 |
+
+Additional receipts in the existing operational logs directory,
+`/srv/abit-dev-linux/support-portal-dev/logs`:
+
+| File | SHA-256 |
+| --- | --- |
+| support-assignee-release-baseline-10933-20261205.json | 77ecfef3ca7af973656042a36bffac7a73b3a3b8f578e4851821c9b7b45d138c |
+| support-state-preserving-upgrade-queue-10976.json | 9a2e193c822cf227be01a1b684560f1c59ef70e2fc48443dbc07cb1eff135e0b |
+| azure-state-preserving-upgrade-10980-build.json | 6c6c8b44f37b4fe0b89be123a7a8262fce659c1be2088744eabff5c73ccd1e35 |
+| support-assignee-post-deploy-state-10976-20261205.json (original assertion failure retained) | 97ec8455750eff83619af803ac26688e9d38557d3c52fda29f19187dd3159219 |
+| support-assignee-native-scope-reconciliation-10976-20261205.json | 60f3c2f3fe2b866d0dea6588baaae53b32b75a338531fbc8e63e36e63002c98e |
+
+The exact Azure 194 validation remains **1,359/1,359 passed**, workspace 24/24,
+login 10/10, immediate-login 5/5, assignment 5/5 and installed-preview 10/10.
+Automated component captures 44/44 and 16 selected visual reviews remain the
+ordinary-Assignee UI/role acceptance evidence for this source. No local build
+or source test suite was run during deployment.
+
+### Scope retained after this release
+
+This release makes the personal Dashboard and general task Reports available
+with My Tasks and DevPulse. The current owner's Kamran STAFF screenshot remains
+the normal-login evidence; deployment verification does not invent a password
+login or inject an Assignee role.
+
+General checkbox-enforced authorization remains inactive under the existing
+legacy mode; the new policy-review table is empty and no enrollmentsFile
+reference was added. WhatsApp sender activation remains pending, with all
+messaging switches off and no messagingConfigurationFile reference. No ERP User
+or role update, timer command, real-recipient message, or unrelated application
+deployment was performed during this release.
