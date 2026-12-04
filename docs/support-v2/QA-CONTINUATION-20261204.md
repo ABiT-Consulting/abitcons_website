@@ -244,3 +244,18 @@ installed. The existing root-owned release sealing boundary remains. Azure 196
 executes sealed plans and cannot prepare a new candidate plan through this MCP
 identity. No release gate, runtime configuration, timer or message setting is
 changed by this source checkpoint.
+
+### First Dashboard validation attempt — Azure 10974
+
+Exact source da1e94a5e91c959b2dd3f309f8d69f998a13092e passed all 1,359
+source tests (TestRun 1002706), 44 automated component captures, 24 workspace
+browser cases, 10 login cases and 5 immediate-login checks. The run then failed
+in the older assignment browser harness: its ordinary-Assignee case still
+waited for My Tasks to be the default landing view. The observed authenticated
+view was the new Dashboard. Four preceding assignment cases passed.
+
+The correction retains the original permission-denial checks and explicitly
+opens My Tasks after verifying Dashboard landing. No application behavior is
+weakened to satisfy the old expectation. Build 10974 is retained as failed; no
+candidate package or deployment success is claimed. The corrected exact source
+requires another Azure run.

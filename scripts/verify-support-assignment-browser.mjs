@@ -40,14 +40,15 @@ const sessions = new Map(), calls = [], posts = [], pending = new Map();
 let postGate = null, tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const admin = role === "Admin", staff = role !== "Client";
+  const clientCode = admin ? "ADMIN" : staff ? "STAFF" : role.toUpperCase();
   return { erpSite: SITE, erpUser: role.toLowerCase() + "@assignment-fixture.example.test",
     login: "fixture-" + role.toLowerCase(), name: "Fixture " + role, accountKind: staff ? "Staff" : "Client",
     roles: admin ? ["Admin", "Assignee"] : [role],
     capabilities: staff ? ["staff:tasks:read", "staff:task:create", "staff:time:record",
       ...(admin ? ["admin:manage"] : [])] : ["client:portal", "client:task:create"],
-    company: { name: "Synthetic Company", code: admin ? "ADMIN" : role.toUpperCase() },
+    company: { name: "Synthetic Company", code: clientCode },
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
-    clientCode: admin ? "ADMIN" : role.toUpperCase(), externalTimeTracking: null };
+    clientCode, externalTimeTracking: null };
 };
 const catalog = user => ({ schemaVersion: "support-personal-catalog-v1", erpSite: SITE, erpUser: user.erpUser,
   status: "complete", complete: true, freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(),
@@ -192,7 +193,14 @@ try {
     assert.equal(posts.length, 2); assert.equal(posts[1].id, TASK_B); assert.equal(posts[1].body.expectedVersion, "c".repeat(64));
     check("Reassign requires a reason; duplicate submit and row switching cannot replace an uncertain command or replay its POST");
 
-    await signIn("assignee"); await wait(value => value.active.includes("my-tasks"), "Assignee task list");
+    await signIn("assignee");
+    const assigneeDashboard = await wait(value => value.active.includes("dashboard"), "Assignee personal Dashboard");
+    assert.match(assigneeDashboard.href, /#support-portal\/STAFF\?view=dashboard$/);
+    assert.equal(assigneeDashboard.rows.length, 0); assert.equal(assigneeDashboard.nav, false);
+    assert.equal(await evaluate('document.querySelector(\'[data-support-view="dashboard"] [data-assignee-metric="outstanding"]\')?.textContent'), "1");
+    await evaluate('(()=>{const e=document.querySelector(\'[data-support-tab="my-tasks"]\');const d=e.closest("details");if(d&&!d.open)d.querySelector("summary").click();e.click();return true})()');
+    await wait(value => value.active.includes("my-tasks"), "Assignee task list");
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(\'[data-support-view="my-tasks"] [data-staff-open-task]:not(:disabled)\')].map(e=>e.dataset.staffOpenTask)'), [TASK_B]);
     assert.equal((await inspect()).rows.length, 0); assert.equal((await inspect()).nav, false);
     await signIn("client"); await evaluate('document.querySelector(\'[data-support-tab="tasks"]\').click();true');
     await wait(value => value.active.includes("tasks"), "Client task list");
