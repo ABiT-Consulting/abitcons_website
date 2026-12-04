@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeErpSite } from "./support-work-items.js";
+import { validateSupportNotificationDispatchPolicy } from "./support-notification-dispatch-policy.js";
 
 const CHANNELS = Object.freeze(["whatsapp", "email"]);
 const FINISHED = new Set(["ACCEPTED", "DELIVERED", "BOUNCED", "REVOKED"]);
@@ -63,10 +64,14 @@ function ticketPayload(input) {
  */
 export function createTicketNotificationOutbox({
   db, erpSite: configuredSite, providers = {}, clock = Date.now, leaseMs = 120000,
+  environment = "PRODUCTION", dispatchPolicy = null,
 } = {}) {
   const erpSite = normalizeErpSite(configuredSite);
   if (!db || !providers || typeof providers !== "object" || typeof clock !== "function" ||
-      !Number.isInteger(leaseMs) || leaseMs < 1 || leaseMs > 900000) {
+      !Number.isInteger(leaseMs) || leaseMs < 1 || leaseMs > 900000 ||
+      !["DEV", "PRODUCTION"].includes(environment) ||
+      dispatchPolicy !== null && typeof dispatchPolicy !== "function" &&
+        (typeof dispatchPolicy !== "object" || Array.isArray(dispatchPolicy))) {
     throw failure("Invalid notification outbox configuration.");
   }
   const now = () => {
@@ -74,6 +79,25 @@ export function createTicketNotificationOutbox({
     if (!Number.isSafeInteger(value) || value < 0) throw failure("Invalid outbox server clock.", 503);
     return value;
   };
+  let policyFingerprint;
+  const dispatchSelection = selectedChannels => {
+    const policy = validateSupportNotificationDispatchPolicy(
+      typeof dispatchPolicy === "function" ? dispatchPolicy() : dispatchPolicy, { erpSite, environment });
+    const fingerprint = digest(policy);
+    if (policyFingerprint !== undefined && policyFingerprint !== fingerprint)
+      throw Object.assign(failure("Notification activation policy changed; reload its reviewed configuration.", 503),
+        { code: "SUPPORT_NOTIFICATION_POLICY_CHANGED" });
+    policyFingerprint = fingerprint;
+    const approved = policy?.channels || CHANNELS;
+    const channels = selectedChannels === undefined ? approved : selectedChannels;
+    if (!Array.isArray(channels) || channels.length > CHANNELS.length ||
+        new Set(channels).size !== channels.length ||
+        channels.some(channel => !approved.includes(channel)))
+      throw failure("Active notification channels must be a subset of the reviewed policy.");
+    return { policy, channels: CHANNELS.filter(channel => channels.includes(channel)) };
+  };
+  const isInDispatchScope = (event, selection) =>
+    Boolean(event && selection.channels.length && event.created_ms >= (selection.policy?.notBeforeMs || 0));
   atomic(db, () => {
     db.exec([
       "CREATE TABLE IF NOT EXISTS support_ticket_outbox_schema (singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);",
@@ -386,7 +410,10 @@ export function createTicketNotificationOutbox({
     return status(row.event_id);
   });
 
-  const processDelivery = async (deliveryId, reviewed) => {
+  const processDelivery = async (deliveryId, reviewed, selectedChannels) => {
+    const currentSelection = dispatchSelection(selectedChannels), before = deliveryRow(deliveryId);
+    if (!before || !currentSelection.channels.includes(before.channel) ||
+        !isInDispatchScope(eventRow(before.event_id), currentSelection)) return;
     const claim = claimDelivery(deliveryId, reviewed);
     if (!claim) return;
     const { row, token, uncertain } = claim;
@@ -449,6 +476,11 @@ export function createTicketNotificationOutbox({
           reason_code: eligible === "revoked" ? "ADMIN_REVOKED" : "ADMIN_VERIFICATION_UNAVAILABLE" }, "ADMIN_ELIGIBILITY_CHANGED");
         return;
       }
+      // The policy source is server-owned and checked again after awaited
+      // authority/contact reads. A changed policy never releases an old intent.
+      const finalSelection = dispatchSelection(selectedChannels);
+      if (!finalSelection.channels.includes(row.channel) ||
+          !isInDispatchScope(eventRow(row.event_id), finalSelection)) return;
       const attempt = startAttempt(row, token, "SEND");
       if (!attempt) return;
       let proof = null;
@@ -466,29 +498,48 @@ export function createTicketNotificationOutbox({
     }
   };
 
-  const process = async eventId => {
-    await expand(eventId);
-    if (eventRow(eventId).roster_status !== "EXPANDED") return status(eventId);
-    const rows = db.prepare("SELECT delivery_id,channel,template_version FROM support_ticket_notification_deliveries WHERE erp_site=? AND event_id=? ORDER BY delivery_id")
-      .all(erpSite, eventId);
-    const reviewed = rows.some(row => !row.template_version) ? await templates(eventId) : {};
-    // Start the WhatsApp lane first. Email has an independent lane, so blocked,
-    // failing or slow WhatsApp cannot prevent its delivery attempt.
-    const lane = async channel => {
-      for (const row of rows) if (row.channel === channel) await processDelivery(row.delivery_id, reviewed);
-    };
-    const results = await Promise.allSettled(CHANNELS.map(lane));
-    if (results.some(result => result.status === "rejected")) throw failure("Notification processing requires review.", 503);
-    return status(eventId);
+  const process = async (eventId, { channels } = {}) => {
+    const selection = dispatchSelection(channels), event = knownEvent(eventId);
+    if (!isInDispatchScope(event, selection)) return immutable({ ...status(eventId),
+      dispatchSkipped: true, reasonCode: selection.channels.length ? "BEFORE_ACTIVATION" : "NO_ACTIVE_NOTIFICATION_CHANNELS" });
+    try {
+      await expand(eventId);
+      if (eventRow(eventId).roster_status !== "EXPANDED") return status(eventId);
+      const rows = db.prepare("SELECT delivery_id,channel,template_version FROM support_ticket_notification_deliveries WHERE erp_site=? AND event_id=? ORDER BY delivery_id")
+        .all(erpSite, eventId).filter(row => selection.channels.includes(row.channel));
+      const reviewed = rows.some(row => !row.template_version) ? await templates(eventId) : {};
+      // WhatsApp remains first; only active approved lanes participate. An
+      // inactive channel retains its existing evidence without blocking others.
+      const lane = async channel => {
+        for (const row of rows) if (row.channel === channel)
+          await processDelivery(row.delivery_id, reviewed, selection.channels);
+      };
+      const results = await Promise.allSettled(selection.channels.map(lane));
+      if (results.some(result => result.status === "rejected")) throw failure("Notification processing requires review.", 503);
+      return status(eventId);
+    } finally {
+      // Existing timestamps/revision provide a durable fair scheduling cursor.
+      // A permanently blocked recipient must not monopolize each batch. This
+      // records a visit, never delivery success, and never touches old exclusions.
+      atomic(db, () => {
+        const current = eventRow(eventId);
+        if (current && !active(current)) writeEvent(current, {}, "NOTIFICATION_SCHEDULER_VISITED");
+      });
+    }
   };
-  const processPending = async ({ limit = 20 } = {}) => {
+  const processPending = async ({ limit = 20, channels } = {}) => {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw failure("Invalid pending event limit.");
-    const rows = db.prepare("SELECT e.event_id FROM support_ticket_notification_events e WHERE e.erp_site=? AND " +
+    const selection = dispatchSelection(channels);
+    if (!selection.channels.length) return immutable({ processed: 0, events: [], reasonCode: "NO_ACTIVE_NOTIFICATION_CHANNELS" });
+    const placeholders = selection.channels.map(() => "?").join(",");
+    const rows = db.prepare("SELECT e.event_id FROM support_ticket_notification_events e WHERE e.erp_site=? AND e.created_ms>=? AND " +
       "(e.roster_status!='EXPANDED' OR EXISTS(SELECT 1 FROM support_ticket_notification_deliveries d " +
-      "WHERE d.erp_site=e.erp_site AND d.event_id=e.event_id AND d.status NOT IN ('ACCEPTED','DELIVERED','BOUNCED','REVOKED'))) " +
-      "ORDER BY e.created_ms,e.event_id LIMIT ?").all(erpSite, limit);
+      "WHERE d.erp_site=e.erp_site AND d.event_id=e.event_id AND d.channel IN (" + placeholders + ") " +
+      "AND d.status NOT IN ('ACCEPTED','DELIVERED','BOUNCED','REVOKED'))) " +
+      "ORDER BY e.updated_ms,e.revision,e.created_ms,e.event_id LIMIT ?")
+      .all(erpSite, selection.policy?.notBeforeMs || 0, ...selection.channels, limit);
     const events = [];
-    for (const row of rows) events.push(await process(row.event_id));
+    for (const row of rows) events.push(await process(row.event_id, { channels: selection.channels }));
     return immutable({ processed: rows.length, events });
   };
   return Object.freeze({ erpSite, schemaVersion: 1, enqueueTicketCreated, expand, process, processPending, status, recordReceipt });

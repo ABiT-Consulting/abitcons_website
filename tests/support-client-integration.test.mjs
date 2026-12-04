@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "../server/erp-support.js";
+import { createConfiguredSupportMessaging } from "../server/support-messaging-config.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
 import { createApplicationRegistry } from "../server/support-applications.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
@@ -240,6 +241,7 @@ async function withFixture(run, config = {}) {
   };
   const openService = () => {
     const options = { rootDir: root, ticketNotifications: transport, messagingTransport,
+      ...(config.messagingFactory ? { messagingFactory: config.messagingFactory } : {}),
       assertNativeMutationAdmission: Object.hasOwn(config, "assertNativeMutationAdmission")
         ? config.assertNativeMutationAdmission : assertSyntheticMutationAdmission,
       ...(config.timer ? { internalTaskTimer: { available: true, supportsIdempotency: true,
@@ -858,4 +860,77 @@ test("root trusted email and signed WhatsApp share one native assignment and ind
     assert.equal(f.messageSends.length, 4); assert.equal(f.assignmentWrites().length, 1);
     assert.equal((await f.route("GET", "/api/support/tasks", client)).value.total, 1);
   }, { workflow: true, notifications: true, messaging: true });
+});
+
+
+test("actual Client intake route composes the native ERP contact directory, durable outbox and local WhatsApp adapter exactly once", async t => {
+  const root = mkdtempSync(join(tmpdir(), "support-native-alert-composition-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const now = Date.now(), secondAdmin = "second-admin@intake.test";
+  const accountId = "synthetic-existing-whatsapp-account", endpoint = "http://127.0.0.1:18789/tools/invoke";
+  const templatesRef = join(root, "templates.json"), requests = [];
+  const document = extra => ({ version: 1, application: "support", erpSite: SITE, environment: "DEV",
+    reviewed: true, reviewId: "synthetic-native-intake-alert-review", reviewedBy: ADMIN,
+    expiresAt: new Date(now + 3600000).toISOString(), ...extra });
+  writeFileSync(templatesRef, JSON.stringify(document({ templates: {
+    TICKET_CREATED: { whatsapp: { version: "native-client-alert-v1",
+      textBody: "New ticket {{payload.ticketId}}: {{payload.subject}}\nERP task {{payload.taskId}}" } },
+  } })), { mode: 0o600 });
+  const configuration = document({
+    recipientSource: { provider: "ERP_USER_DIRECTORY", reviewed: true, erpSite: SITE },
+    templatesRef, secretRefs: { "gateway-token": { path: join(root, "gateway-token") } },
+    whatsapp: { provider: "OPENCLAW_GATEWAY_HTTP", reviewed: true, accountVerified: true,
+      supportRoutingReviewed: true, agentId: "abit-support", sessionKey: "agent:abit-support:support-notifications",
+      accountId, endpoint, gatewayTokenRef: "gateway-token", timeoutMs: 5000 },
+    dispatchEnabled: true, dispatchApproval: { reviewed: true, reviewId: "synthetic-recipients",
+      expiresAt: new Date(now + 3600000).toISOString(), approvedRecipientUserIds: [ADMIN, secondAdmin] },
+    worker: { enabled: false, dispatchPolicy: { version: 1, application: "support", erpSite: SITE,
+      environment: "DEV", reviewed: true, reviewId: "prospective-only", notBeforeMs: now,
+      allowedKinds: ["TICKET_CREATED"], channels: ["whatsapp"] } },
+  });
+  const messagingFactory = options => createConfiguredSupportMessaging({ ...options, configuration, bindings: {
+    resolveSecret: async scope => {
+      assert.equal(scope.reference, "gateway-token");
+      return "synthetic-native-client-gateway-secret";
+    },
+    fetch: async (url, init) => {
+      assert.equal(url, endpoint);
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const details = { channel: "whatsapp", accountId, to: body.args.target, via: "gateway",
+        result: { runId: body.idempotencyKey, messageId: "native-alert-" + requests.length,
+          channel: "whatsapp", toJid: body.args.target.slice(1) + "@s.whatsapp.net" } };
+      return json(200, { ok: true, result: { details, content: [{ type: "text", text: JSON.stringify(details) }] } });
+    },
+  } });
+  await withFixture(async f => {
+    f.users[ADMIN].mobile_no = "+923000000201";
+    f.addAdmin(secondAdmin); f.users[secondAdmin].mobile_no = "+923000000202";
+    const admin = await f.login(ADMIN), client = await f.login(CLIENT);
+    const current = await f.service.messagingSettings.get(f.request(admin));
+    await f.service.messagingSettings.update(f.request(admin), {
+      expectedRevision: current.revision, whatsappEnabled: true, emailEnabled: false, workerEnabled: false,
+    });
+    const payload = f.payload();
+    assert.equal((await post(f, client, payload)).status, 201);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.inspectDb.prepare("SELECT count(*) AS n FROM support_ticket_notification_events").get().n, 1);
+    assert.equal(requests.length, 0, "The Client commit queues durable intent without sending inside its transaction.");
+    const processed = await f.service.processTicketNotifications({ limit: 20, channels: ["whatsapp"] });
+    assert.equal(processed.processed, 1);
+    assert.equal(processed.events[0].channels.whatsapp.ACCEPTED, 2);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests.map(request => request.args.target).sort(), ["+923000000201", "+923000000202"]);
+    assert.ok(requests.every(request => request.tool === "message" && request.action === "send" &&
+      request.agentId === "abit-support" && request.sessionKey === "agent:abit-support:support-notifications" &&
+      request.args.accountId === accountId && request.args.message.includes(f.tasks[0].name)));
+    assert.equal(new Set(requests.map(request => request.idempotencyKey)).size, 2);
+    assert.equal((await post(f, client, payload)).status, 201);
+    await f.service.processTicketNotifications({ limit: 20, channels: ["whatsapp"] });
+    assert.equal(requests.length, 2);
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.assignmentWrites().length, 0);
+    assert.equal(f.inspectDb.prepare("SELECT count(*) AS n FROM support_transport_intents WHERE state='ACCEPTED'").get().n, 2);
+    assert.equal(f.inspectDb.prepare("SELECT count(*) AS n FROM support_transport_intents WHERE channel='email'").get().n, 0);
+  }, { messagingFactory });
 });

@@ -2510,7 +2510,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     return { complete: true, admins };
   };
-  const ticketOutbox = createTicketNotificationOutbox({ db, erpSite, providers: {
+  const ticketOutbox = createTicketNotificationOutbox({ db, erpSite, environment: nativeEnvironment,
+    dispatchPolicy: () => messagingIntegration?.workerConfiguration()?.dispatchPolicy,
+    providers: {
     dispatchEnabled: ticketNotifications?.dispatchEnabled === true,
     listAdmins: activeNotificationAdmins,
     verifyAdmin: async ({ erpUser }) => {
@@ -2749,6 +2751,38 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (messagingIntegration) messagingIntegration.attachWorkflowHooks({
     isChannelEnabled: channel => messagingSettings.isChannelEnabled(channel),
     isWorkerEnabled: () => messagingSettings.isWorkerEnabled(),
+    listEligibleStaff: async scope => {
+      if (scope.application !== "support" || scope.erpSite !== erpSite)
+        throw applicationError("Notification directory scope is invalid.", 403);
+      const owners = await applicationOwners(null), staff = [];
+      for (let offset = 0; offset < owners.length; offset += 5) {
+        const batch = await Promise.all(owners.slice(offset, offset + 5).map(async owner => {
+          try {
+            const identity = await validateMappedUser(exactIdentifier(owner.erpUser, "notification Staff user"));
+            requireCapability(identity, "staff:tasks:read");
+            return { erpUser: identity.erpUser, active: true, isAdmin: identity.isSupportAdmin === true,
+              isAssignee: true, accountKind: "Staff" };
+          } catch (error) {
+            if (error.code === "SUPPORT_ACCESS_DENIED") return null;
+            throw applicationError("The current notification Staff directory is unavailable.", 503);
+          }
+        }));
+        staff.push(...batch.filter(Boolean));
+      }
+      return { application: "support", erpSite, verified: true, complete: true, staff };
+    },
+    readUser: async scope => {
+      if (scope.erpSite !== erpSite) throw applicationError("Notification User scope is invalid.", 403);
+      const erpUser = exactIdentifier(scope.erpUser, "notification ERP User");
+      // Keep native contacts inside the transport boundary. Frontend application
+      // and assignee directory responses retain their existing non-contact fields.
+      const rows = await erpList("User", { fields: ["name", "enabled", "mobile_no", "email"],
+        filters: [["name", "=", erpUser]], limit: 2 });
+      if (rows.length !== 1 || rows[0].name !== erpUser)
+        throw applicationError("The exact native notification User could not be verified.", 409);
+      const user = rows[0];
+      return { name: user.name, enabled: user.enabled, mobile_no: user.mobile_no, email: user.email };
+    },
     prepareTicketAlert: async scope => {
       if (scope.erpSite !== erpSite || scope.application !== "support" ||
           !["whatsapp", "email"].includes(scope.channel))

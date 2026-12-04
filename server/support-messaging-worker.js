@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeErpSite } from "./support-work-items.js";
+import { validateSupportNotificationDispatchPolicy } from "./support-notification-dispatch-policy.js";
 
 const fail = (message, code = "SUPPORT_MESSAGING_WORKER_UNAVAILABLE") =>
   Object.assign(new Error(message), { code, status: 503 });
@@ -23,7 +24,7 @@ export function createSupportMessagingWorker({
     throw fail("The existing store, runtime drain hooks and exact Support scope are required.");
   let desired = false, stopping = false, running = false, timer = null, heartbeat = null;
   let activeToken = null, leaseLost = false, installedSchema = false;
-  let lastCycle = null, lastError = null, configuredWorkerId = null;
+  let lastCycle = null, lastError = null, configuredWorkerId = null, policyFingerprint;
   const now = () => {
     const value = clock();
     if (!Number.isSafeInteger(value) || value < 0) throw fail("Invalid worker clock.");
@@ -42,8 +43,13 @@ export function createSupportMessagingWorker({
       throw fail("The enabled worker configuration or exclusive consumer review is invalid.");
     if (configuredWorkerId && configuredWorkerId !== config.workerId)
       throw fail("Live worker ownership cannot be changed in place.", "SUPPORT_MESSAGING_WORKER_OWNER_CHANGED");
+    const dispatchPolicy = validateSupportNotificationDispatchPolicy(config.dispatchPolicy, { erpSite, environment });
+    const fingerprint = JSON.stringify(dispatchPolicy);
+    if (policyFingerprint !== undefined && policyFingerprint !== fingerprint)
+      throw fail("Notification activation scope cannot change in a running worker.", "SUPPORT_NOTIFICATION_POLICY_CHANGED");
+    policyFingerprint = fingerprint;
     configuredWorkerId = config.workerId;
-    return { ...config, configuredEnabled: true };
+    return { ...config, dispatchPolicy, configuredEnabled: true };
   }
   function schema() {
     if (installedSchema) return;
@@ -114,6 +120,11 @@ export function createSupportMessagingWorker({
       heartbeat.unref?.();
       const limit = config.batchSize || 20;
       const lane = async (name, operation, channel = null) => {
+        // The initial reviewed activation authorizes prospective Admin ticket
+        // alerts only. Do not flush old replies, ACKs or assignment notices.
+        if (config.dispatchPolicy && name !== "ticket-notifications") {
+          results.push({ lane: name, state: "POLICY_DISABLED" }); return;
+        }
         if (typeof operation !== "function") { results.push({ lane: name, state: "UNCONFIGURED" }); return; }
         if (stopping || !ownsLease()) { state = "QUIESCED"; return; }
         let current, capabilities;
@@ -122,6 +133,11 @@ export function createSupportMessagingWorker({
           if (!current.enabled) { state = "PAUSED"; return; }
           capabilities = messaging.configuration();
           if (channel && capabilities.channels?.[channel]?.enabled !== true) {
+            results.push({ lane: name, state: "PAUSED_OR_UNCONFIGURED" }); return;
+          }
+          if (current.dispatchPolicy && name === "ticket-notifications" &&
+              !current.dispatchPolicy.channels.some(value =>
+                capabilities.channels?.[value]?.configured === true && capabilities.channels?.[value]?.enabled === true)) {
             results.push({ lane: name, state: "PAUSED_OR_UNCONFIGURED" }); return;
           }
         } catch { state = "CONFIGURATION_EXPIRED"; return; }
@@ -134,7 +150,10 @@ export function createSupportMessagingWorker({
         }
       };
       await lane("ticket-notifications", typeof service.processTicketNotifications === "function"
-        ? () => service.processTicketNotifications({ limit }) : null);
+        ? capabilities => service.processTicketNotifications(config.dispatchPolicy ? {
+          limit, channels: config.dispatchPolicy.channels.filter(channel =>
+            capabilities.channels?.[channel]?.configured === true && capabilities.channels?.[channel]?.enabled === true),
+        } : { limit }) : null);
       await lane("ticket-alert-correlation", typeof service.bindTicketCreatedMessageReceipt === "function"
         ? () => messaging.bindPendingTicketAlerts(service.bindTicketCreatedMessageReceipt, { limit }) : null);
       await lane("whatsapp-replies", typeof service.receiveSupportRelayWhatsApp === "function"

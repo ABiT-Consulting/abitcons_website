@@ -5,6 +5,9 @@ import { normalizeErpSite } from "./support-work-items.js";
 import { createSupportEmailTransport, validateSupportEmailTransportSettings } from "./support-email-transport.js";
 import { createSupportEmailGatewayVerifier, validateSupportEmailGatewaySettings } from "./support-email-ingress.js";
 import { createSupportDkimEmailVerifier, validateSupportDkimEmailSettings } from "./support-email-dkim-ingress.js";
+import { createSupportOpenClawWhatsAppTransport, validateSupportOpenClawWhatsAppSettings } from "./support-openclaw-whatsapp.js";
+import { createSupportErpNotificationContacts } from "./support-erp-notification-contacts.js";
+import { validateSupportNotificationDispatchPolicy } from "./support-notification-dispatch-policy.js";
 
 const SEND_PATH = "Services/ABitMetaAPI/Execute";
 const INBOX_PATH = "ReceivedText/MessageById";
@@ -76,9 +79,17 @@ function currentDocument(value, erpSite, environment, now) {
 function validateConfiguration(value, erpSite, environment, now = Date.now()) {
   if (!["DEV", "PRODUCTION"].includes(environment) ||
       !currentDocument(value, erpSite, environment, now) || normalizeErpSite(erpSite) !== erpSite ||
-      !isAbsolute(value.recipientMappingsRef || "") || !isAbsolute(value.templatesRef || "") ||
+      !isAbsolute(value.templatesRef || "") ||
       !value.secretRefs || typeof value.secretRefs !== "object" || Array.isArray(value.secretRefs))
     throw fail("An exact reviewed Support messaging configuration is required.");
+  const erpContacts = value.recipientSource, fileContacts = value.recipientMappingsRef;
+  if ((erpContacts !== undefined) === (fileContacts !== undefined) ||
+      fileContacts !== undefined && !isAbsolute(fileContacts || "") ||
+      erpContacts !== undefined && (!erpContacts || typeof erpContacts !== "object" ||
+        Array.isArray(erpContacts) || erpContacts.provider !== "ERP_USER_DIRECTORY" ||
+        erpContacts.reviewed !== true || erpContacts.erpSite !== erpSite ||
+        Object.keys(erpContacts).some(key => !["provider", "reviewed", "erpSite"].includes(key))))
+    throw fail("Exactly one reviewed ERP recipient source or private mapping reference is required.");
   for (const [key, ref] of Object.entries(value.secretRefs)) {
     if (!id(key) || !ref || !isAbsolute(ref.path || "") || (ref.key !== undefined && !id(ref.key)))
       throw fail("A configured secret reference is invalid.");
@@ -86,7 +97,12 @@ function validateConfiguration(value, erpSite, environment, now = Date.now()) {
   const wa = value.whatsapp, mail = value.email;
   if (!wa && !mail) throw fail("No reviewed messaging channel is configured.");
   if (wa) {
-    if (wa.reviewed !== true || !id(wa.accountId) || wa.provider !== "ABIT_META_PROXY" ||
+    if (wa.provider === "OPENCLAW_GATEWAY_HTTP") {
+      validateSupportOpenClawWhatsAppSettings(wa);
+      if (!Object.hasOwn(value.secretRefs, wa.gatewayTokenRef) ||
+          ["baseUrl", "sendPath", "agentIdRef", "webhook", "relayInbox"].some(key => Object.hasOwn(wa, key)))
+        throw fail("The local WhatsApp route requires its own reviewed credential and outbound-only account scope.");
+    } else if (wa.reviewed !== true || !id(wa.accountId) || wa.provider !== "ABIT_META_PROXY" ||
         !httpsBase(wa.baseUrl) || wa.sendPath !== SEND_PATH || !id(wa.agentIdRef) ||
         !Object.hasOwn(value.secretRefs, wa.agentIdRef) ||
         !Number.isInteger(wa.timeoutMs) || wa.timeoutMs < 5000 || wa.timeoutMs > 120000)
@@ -143,6 +159,11 @@ function validateConfiguration(value, erpSite, environment, now = Date.now()) {
           new Set(a.approvedRecipientUserIds).size === a.approvedRecipientUserIds.length))
       throw fail("Real-recipient dispatch requires its explicit unexpired reviewed scope.");
   }
+  if (value.worker?.dispatchPolicy !== undefined || wa?.provider === "OPENCLAW_GATEWAY_HTTP" ||
+      environment === "PRODUCTION" && (value.dispatchEnabled === true || value.worker?.enabled === true))
+    validateSupportNotificationDispatchPolicy(value.worker?.dispatchPolicy, {
+      erpSite, environment, required: wa?.provider === "OPENCLAW_GATEWAY_HTTP" || environment === "PRODUCTION",
+    });
   return value;
 }
 
@@ -229,7 +250,8 @@ export function createConfiguredSupportMessaging({
   };
   check();
   const channelSettings = channel => channel === "whatsapp" ? config.whatsapp : channel === "email" ? config.email : null;
-  const hooks = { prepareTicketAlert: null, isChannelEnabled: null, isWorkerEnabled: null };
+  const hooks = { prepareTicketAlert: null, isChannelEnabled: null, isWorkerEnabled: null,
+    listEligibleStaff: null, readUser: null };
   const channelEnabled = channel => typeof hooks.isChannelEnabled !== "function" || hooks.isChannelEnabled(channel) === true;
   const workerEnabled = () => typeof hooks.isWorkerEnabled !== "function" || hooks.isWorkerEnabled() === true;
   const requireChannel = channel => {
@@ -255,6 +277,23 @@ export function createConfiguredSupportMessaging({
     if (typeof value !== "string" || !value.length || value.length > 65536) throw fail("The authorized secret reference is unavailable.");
     return value;
   };
+  const openClaw = config.whatsapp?.provider === "OPENCLAW_GATEWAY_HTTP"
+    ? createSupportOpenClawWhatsAppTransport({ settings: config.whatsapp, erpSite, environment,
+      resolveSecret, checkConfiguration: check, fetchImpl: bindings.fetch || globalThis.fetch }) : null;
+  const erpContacts = config.recipientSource ? createSupportErpNotificationContacts({
+    erpSite, accountIds: Object.fromEntries(["whatsapp", "email"].filter(channel => channelSettings(channel))
+      .map(channel => [channel, channelSettings(channel).accountId])),
+    listEligibleStaff: scope => {
+      check();
+      if (typeof hooks.listEligibleStaff !== "function") throw fail("The current ERP Staff directory is unavailable.");
+      return hooks.listEligibleStaff(scope);
+    },
+    readUser: scope => {
+      check();
+      if (typeof hooks.readUser !== "function") throw fail("The current native ERP contact reader is unavailable.");
+      return hooks.readUser(scope);
+    },
+  }) : null;
   const gatewayFactory = config.email?.gateway?.provider === "DKIM_ALIGNED"
     ? createSupportDkimEmailVerifier : createSupportEmailGatewayVerifier;
   const gatewayVerifier = bindings.emailGatewayVerifier ?? (config.email?.gateway ? gatewayFactory({
@@ -276,10 +315,19 @@ export function createConfiguredSupportMessaging({
     if (!Array.isArray(rows) || rows.length > 20000) throw fail("Complete reviewed contact mappings are required.");
     return rows;
   };
-  const mapping = ({ channel, accountId, erpUser, senderId }) => {
+  const mapping = async scope => {
     check();
+    const { channel, accountId, erpUser, senderId } = scope;
     const settings = channelSettings(channel);
-    if (!settings || settings.accountId !== accountId) throw fail("The contact account is outside Support scope.");
+    if (!settings || settings.accountId !== accountId ||
+        scope.erpSite !== undefined && scope.erpSite !== erpSite ||
+        scope.application !== undefined && scope.application !== "support")
+      throw fail("The contact account is outside Support scope.");
+    if (erpContacts) {
+      const proof = await erpContacts.resolve({ ...scope, application: "support", erpSite });
+      check();
+      return freeze({ ...proof, current: true });
+    }
     const rows = readContacts().filter(row => row?.channel === channel && row.accountId === accountId &&
       row.active === true && (erpUser === undefined || row.erpUser === erpUser) &&
       (senderId === undefined || contact(channel, row.recipient) === contact(channel, senderId)));
@@ -287,6 +335,16 @@ export function createConfiguredSupportMessaging({
     const recipient = contact(channel, rows[0].recipient);
     return freeze({ verified: true, current: true, application: "support", erpSite, channel, accountId,
       erpUser: rows[0].erpUser, senderId: recipient, recipient });
+  };
+  const allowMessageKind = (kind, channel, row = null) => {
+    check();
+    const policy = validateSupportNotificationDispatchPolicy(config.worker?.dispatchPolicy, {
+      erpSite, environment, required: environment === "PRODUCTION" || Boolean(openClaw),
+    });
+    if (policy && (!policy.allowedKinds.includes(kind) || !policy.channels.includes(channel)))
+      throw fail("This message kind or channel is outside the reviewed activation.", "SUPPORT_NOTIFICATION_SCOPE_DISABLED", 403);
+    if (policy && row && row.created_ms < policy.notBeforeMs)
+      throw fail("This retained delivery predates the reviewed activation.", "SUPPORT_NOTIFICATION_BEFORE_ACTIVATION", 403);
   };
   const allowDispatch = scope => {
     check();
@@ -344,7 +402,7 @@ export function createConfiguredSupportMessaging({
     const settings = channelSettings(scope.channel);
     if (!row || scope.erpSite !== erpSite || row.erp_user !== scope.erpUser || row.channel !== scope.channel ||
         row.account_id !== settings?.accountId || row.idempotency_key !== scope.idempotencyKey ||
-        row.payload_hash !== digest(scope.payload)) throw fail("The exact immutable transport intent does not match.", "SUPPORT_TRANSPORT_IDENTITY_CONFLICT", 409);
+        row.kind !== (scope.kind || "TICKET_CREATED") || row.payload_hash !== digest(scope.payload)) throw fail("The exact immutable transport intent does not match.", "SUPPORT_TRANSPORT_IDENTITY_CONFLICT", 409);
     return row;
   };
   const tokenKey = async () => {
@@ -380,11 +438,12 @@ export function createConfiguredSupportMessaging({
       throw fail("An exact durable Support delivery scope is required.");
     const settings = channelSettings(scope.channel);
     if (!settings) throw fail("This channel is unconfigured.");
-    const recipient = mapping({ ...scope, accountId: settings.accountId });
     const kind = scope.kind || "TICKET_CREATED";
     if (!["TICKET_CREATED", "ACK", "ASSIGNEE"].includes(kind)) throw fail("Unknown Support delivery kind.");
-    const template = templateFor(kind, scope.channel, scope.templateVersion);
     let row = rowFor(scope);
+    allowMessageKind(kind, scope.channel, row);
+    const recipient = await mapping({ ...scope, accountId: settings.accountId });
+    const template = templateFor(kind, scope.channel, scope.templateVersion);
     if (!row) {
       let alert = null, tokenCipher = null;
       if (kind === "TICKET_CREATED") {
@@ -398,7 +457,15 @@ export function createConfiguredSupportMessaging({
         if (scope.channel === "email") tokenCipher = await sealToken(randomBytes(32).toString("base64url"), scope.idempotencyKey);
       }
       let message;
-      if (scope.channel === "whatsapp") {
+      if (scope.channel === "whatsapp" && openClaw) {
+        const text = render(template.textBody, { ...scope, kind });
+        if (!text.trim() || text.length > 3500 || Buffer.byteLength(text, "utf8") > 16384 ||
+            Buffer.from(text, "utf8").toString("utf8") !== text ||
+            /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text) ||
+            !id(scope.idempotencyKey, 200) || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(scope.idempotencyKey))
+          throw fail("A bounded reviewed plain WhatsApp alert and exact delivery key are required.");
+        message = { type: "text", text };
+      } else if (scope.channel === "whatsapp") {
         if (!id(template.name, 512) || !id(template.languageCode, 40) ||
             !Array.isArray(template.bodyParameters) || template.bodyParameters.length > 100)
           throw fail("The approved WhatsApp template is invalid.");
@@ -419,7 +486,7 @@ export function createConfiguredSupportMessaging({
           inReplyTo: reply, references: reply ? [reply] : [], headers: kind === "ACK"
             ? { "X-Support-ACK": "1", "Auto-Submitted": "auto-replied" } : {} };
       }
-      check();
+      allowMessageKind(kind, scope.channel);
       db.prepare("INSERT OR IGNORE INTO " + intentTable +
         "(erp_site,channel,account_id,idempotency_key,delivery_id,kind,erp_user,recipient,payload_hash,template_version," +
         "message_json,expected_version,alert_expires_ms,reply_token_cipher,state,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'PREPARED',?,?)")
@@ -429,6 +496,7 @@ export function createConfiguredSupportMessaging({
       row = rowFor(scope);
     }
     assertRow(row, scope);
+    allowMessageKind(row.kind, row.channel, row);
     if (row.recipient !== recipient.recipient || row.template_version !== template.version)
       throw fail("Contact or template changed; retain and review the original delivery intent.", "SUPPORT_TRANSPORT_REFERENCE_CHANGED", 409);
     const proof = Object.freeze({ deliveryId: row.delivery_id });
@@ -459,6 +527,7 @@ export function createConfiguredSupportMessaging({
   async function sendDelivery(scope) {
     allowDispatch(scope);
     let row = assertRow(rowFor(scope), scope);
+    allowMessageKind(row.kind, row.channel, row);
     if (["ACCEPTED", "DELIVERED", "BOUNCED"].includes(row.state)) return resultFor(row, scope);
     if (row.state !== "PREPARED") throw fail("The original send is uncertain; reconcile without resending.", "SUPPORT_SEND_UNCERTAIN", 409);
     const supplied = scope.routingProof?.routingProof || scope.routingProof, proof = routingProofs.get(supplied);
@@ -466,12 +535,20 @@ export function createConfiguredSupportMessaging({
         proof.recipient !== row.recipient || clock() - proof.preparedAt > 120000)
       throw fail("A current server-prepared routing proof is required.", "SUPPORT_ROUTING_PROOF_INVALID", 403);
     const settings = channelSettings(row.channel);
-    const fresh = mapping({ channel: row.channel, accountId: row.account_id, erpUser: row.erp_user });
+    const fresh = await mapping({ channel: row.channel, accountId: row.account_id, erpUser: row.erp_user });
     if (fresh.recipient !== row.recipient) throw fail("The recipient mapping changed.", "SUPPORT_CONTACT_CHANGED", 409);
     const message = JSON.parse(row.message_json);
     let credential = null, emailRequest = null;
-    if (row.channel === "whatsapp") credential = await resolveSecret(settings.agentIdRef);
-    else {
+    if (row.channel === "whatsapp") {
+      if (openClaw) {
+        try { credential = await resolveSecret(settings.gatewayTokenRef); }
+        catch { throw fail("The reviewed private Gateway credential is unavailable.", "SUPPORT_OPENCLAW_CREDENTIAL_UNAVAILABLE"); }
+        // Resolve and validate before claiming SENDING. The adapter resolves the
+        // same reference again immediately before its single native HTTP attempt.
+        if (!id(credential, 4096) || credential.length < 16 || /\s/u.test(credential))
+          throw fail("The reviewed private Gateway credential is unavailable.", "SUPPORT_OPENCLAW_CREDENTIAL_UNAVAILABLE");
+      } else credential = await resolveSecret(settings.agentIdRef);
+    } else {
       const client = emailClient;
       if (client?.reviewed !== true || client.reference !== settings.transportRef ||
           client.preservesMessageId !== true || client.preservesReplyTo !== true ||
@@ -484,15 +561,26 @@ export function createConfiguredSupportMessaging({
         idempotencyKey: row.idempotency_key, message: { ...message, replyTo } };
     }
     allowDispatch(scope);
-    const latest = mapping({ channel: row.channel, accountId: row.account_id, erpUser: row.erp_user });
+    const latest = await mapping({ channel: row.channel, accountId: row.account_id, erpUser: row.erp_user });
     if (latest.recipient !== row.recipient) throw fail("The recipient mapping changed before dispatch.", "SUPPORT_CONTACT_CHANGED", 409);
+    allowDispatch(scope);
+    allowMessageKind(row.kind, row.channel, row);
     const claimed = db.prepare("UPDATE " + intentTable + " SET state='SENDING',updated_ms=? WHERE erp_site=? AND delivery_id=? AND state='PREPARED'")
       .run(clock(), erpSite, row.delivery_id);
     if (claimed.changes !== 1) throw fail("Another worker claimed this send; reconcile its existing outcome.", "SUPPORT_SEND_UNCERTAIN", 409);
     routingProofs.delete(supplied);
     try {
       let receipt;
-      if (row.channel === "whatsapp") {
+      if (row.channel === "whatsapp" && openClaw) {
+        const recipient = "+" + row.recipient;
+        const result = await openClaw.send({ application: "support", erpSite, accountId: row.account_id,
+          channel: "whatsapp", recipient, text: message.text, idempotencyKey: row.idempotency_key });
+        if (result?.state !== "ACCEPTED" || result.accountId !== row.account_id ||
+            result.channel !== row.channel || result.recipient !== recipient ||
+            result.idempotencyKey !== row.idempotency_key || !id(result.messageId, 500))
+          throw fail("The exact local WhatsApp acceptance proof is unverified.");
+        receipt = { providerId: result.messageId, status: "ACCEPTED" };
+      } else if (row.channel === "whatsapp") {
         const url = new URL(settings.sendPath, settings.baseUrl.replace(/\/?$/, "/")).toString();
         const response = await boundedHttp(url, { method: "POST", headers: {
           "Content-Type": "application/json", AgentId: credential }, body: JSON.stringify(message) }, settings.timeoutMs);
@@ -553,8 +641,8 @@ export function createConfiguredSupportMessaging({
         proof.verifiedAtMs <= clock() && clock() - proof.verifiedAtMs <= 120000;
     },
     resolveSender: scope => mapping(scope),
-    verifySenderBinding: scope => {
-      const channel = String(scope.channel).toLowerCase(), found = mapping({ ...scope, channel });
+    verifySenderBinding: async scope => {
+      const channel = String(scope.channel).toLowerCase(), found = await mapping({ ...scope, channel });
       if (digest(JSON.stringify(found.senderId)) !== scope.senderHash)
         throw fail("The sender hash does not match the current contact.", "SUPPORT_SENDER_CHANGED", 403);
       return { ...found, channel: scope.channel, senderHash: scope.senderHash };
@@ -745,11 +833,14 @@ export function createConfiguredSupportMessaging({
     attachWorkflowHooks(value) {
       if (hooks.prepareTicketAlert || typeof value?.prepareTicketAlert !== "function" ||
           value.isChannelEnabled !== undefined && typeof value.isChannelEnabled !== "function" ||
-          value.isWorkerEnabled !== undefined && typeof value.isWorkerEnabled !== "function")
-        throw fail("Ticket alert preparation and settings policy may be bound once to the server workflow.");
+          value.isWorkerEnabled !== undefined && typeof value.isWorkerEnabled !== "function" ||
+          config.recipientSource && (typeof value.listEligibleStaff !== "function" || typeof value.readUser !== "function"))
+        throw fail("Ticket alert preparation, recipient readers and settings policy may be bound once to the server workflow.");
       hooks.prepareTicketAlert = value.prepareTicketAlert;
       hooks.isChannelEnabled = value.isChannelEnabled || null;
       hooks.isWorkerEnabled = value.isWorkerEnabled || null;
+      hooks.listEligibleStaff = value.listEligibleStaff || null;
+      hooks.readUser = value.readUser || null;
     },
     bindPendingTicketAlerts, lookupWhatsAppReply, pollWhatsAppReplies,
     isVerifiedRelayReply: transport.isVerifiedRelayReply,

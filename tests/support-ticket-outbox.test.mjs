@@ -62,6 +62,7 @@ function fixture(t, options = {}) {
     ...options.providers,
   };
   const make = () => createTicketNotificationOutbox({ db, erpSite: SITE, providers,
+    environment: options.environment || "DEV", dispatchPolicy: options.dispatchPolicy ?? null,
     clock: () => state.now, leaseMs: options.leaseMs || 1000 });
   outbox = make();
   t.after(() => {
@@ -397,4 +398,139 @@ test("receipt callback rejects unsent, cross-site, wrong-user/channel/key/provid
     error => error.status === 409);
   assert.equal(f.outbox.status(event.eventId).deliveries.find(row => row.channel === "whatsapp").status, "DELIVERED");
   assert.equal(f.state.sends.length, 2);
+});
+
+const prospectivePolicy = (extra = {}) => ({
+  version: 1, application: "support", erpSite: SITE, environment: "PRODUCTION", reviewed: true,
+  reviewId: "support-new-ticket-alerts", notBeforeMs: 1000, allowedKinds: ["TICKET_CREATED"],
+  channels: ["whatsapp"], ...extra,
+});
+const ticketIdentity = index => ({
+  ticketId: "POLICY-TICKET-" + index, requestId: "policy-request-" + index, taskId: "POLICY-TASK-" + index,
+});
+const eventSnapshot = (db, eventId) => JSON.stringify({
+  event: db.prepare("SELECT * FROM support_ticket_notification_events WHERE event_id=?").get(eventId),
+  deliveries: db.prepare("SELECT * FROM support_ticket_notification_deliveries WHERE event_id=? ORDER BY delivery_id").all(eventId),
+  attempts: db.prepare("SELECT * FROM support_ticket_notification_attempts WHERE event_id=? ORDER BY attempt_id").all(eventId),
+  audit: db.prepare("SELECT * FROM support_ticket_notification_audit WHERE event_id=? ORDER BY id").all(eventId),
+});
+
+test("production dispatch fails closed without a reviewed policy while ticket acceptance remains durable", async t => {
+  const f = fixture(t, { environment: "PRODUCTION" }), event = f.enqueue();
+  const before = eventSnapshot(f.db, event.eventId);
+  await assert.rejects(f.outbox.processPending(), error => error.code === "SUPPORT_NOTIFICATION_POLICY_REQUIRED");
+  await assert.rejects(f.outbox.process(event.eventId), error => error.code === "SUPPORT_NOTIFICATION_POLICY_REQUIRED");
+  // An omitted environment must also be safe; legacy tests opt in to DEV.
+  const omitted = createTicketNotificationOutbox({ db: f.db, erpSite: SITE, providers: f.providers, clock: () => f.state.now });
+  await assert.rejects(omitted.processPending(), error => error.code === "SUPPORT_NOTIFICATION_POLICY_REQUIRED");
+  assert.equal(f.state.sends.length, 0);
+  assert.equal(f.state.rosterReads, 0);
+  assert.equal(eventSnapshot(f.db, event.eventId), before);
+});
+
+test("persisted activation cutoff survives restart and excludes old queued or expanded tickets without changing their evidence", async t => {
+  const f = fixture(t, { persistent: true, environment: "PRODUCTION",
+    dispatchPolicy: prospectivePolicy({ notBeforeMs: 2000 }) });
+  const oldPending = f.enqueue(ticketIdentity("old-pending"));
+  const oldExpanded = f.enqueue(ticketIdentity("old-expanded"));
+  await f.outbox.expand(oldExpanded.eventId);
+  const pendingBefore = eventSnapshot(f.db, oldPending.eventId);
+  const expandedBefore = eventSnapshot(f.db, oldExpanded.eventId);
+  f.state.now = 2000;
+  const eligible = f.enqueue(ticketIdentity("at-cutoff"));
+  await f.outbox.processPending({ channels: ["whatsapp"] });
+  assert.equal(f.state.sends.length, 1);
+  assert.equal(f.state.sends[0].eventId, eligible.eventId);
+  f.state.now = 2500;
+  const persisted = f.enqueue(ticketIdentity("before-restart"));
+  f.restart(); f.state.now = 9000;
+  await f.outbox.processPending({ channels: ["whatsapp"] });
+  assert.equal(f.state.sends.length, 2);
+  assert.equal(f.state.sends[1].eventId, persisted.eventId);
+  assert.equal((await f.outbox.process(oldPending.eventId)).reasonCode, "BEFORE_ACTIVATION");
+  assert.equal(eventSnapshot(f.db, oldPending.eventId), pendingBefore);
+  assert.equal(eventSnapshot(f.db, oldExpanded.eventId), expandedBefore);
+});
+
+test("more than two batches deliver WhatsApp while an unconfigured email lane stays untouched and cannot starve new tickets", async t => {
+  const f = fixture(t, { environment: "PRODUCTION", dispatchPolicy: prospectivePolicy() });
+  f.state.templates = { reviewed: true, whatsapp: "ticket_created_wa_v1" };
+  for (let i = 0; i < 45; i++) f.enqueue(ticketIdentity(i));
+  const processed = [];
+  for (let i = 0; i < 3; i++) processed.push((await f.outbox.processPending({ limit: 20, channels: ["whatsapp"] })).processed);
+  assert.deepEqual(processed, [20, 20, 5]);
+  assert.equal(f.state.sends.length, 45);
+  assert.equal(new Set(f.state.sends.map(row => row.eventId)).size, 45);
+  assert.ok(f.state.sends.every(row => row.channel === "whatsapp"));
+  assert.equal((await f.outbox.processPending({ limit: 20, channels: ["whatsapp"] })).processed, 0);
+  const mail = f.db.prepare("SELECT status,reason_code,attempt_count FROM support_ticket_notification_deliveries WHERE channel='email'").all();
+  assert.equal(mail.length, 45);
+  assert.ok(mail.every(row => row.status === "BLOCKED" && row.reason_code === "TEMPLATE_UNCONFIGURED" && row.attempt_count === 0));
+});
+
+test("durable fair ordering rotates permanently blocked contacts so later tickets receive an attempt within a bounded batch", async t => {
+  const f = fixture(t, { environment: "PRODUCTION", dispatchPolicy: prospectivePolicy() });
+  f.state.admins = [admin(ADMIN), admin(OTHER)];
+  f.state.prepareHook = scope => ({ verified: true, erpUser: scope.erpUser, channel: scope.channel,
+    templateVersion: scope.templateVersion, ready: scope.erpUser === OTHER, reasonCode: "MISSING_CONTACT" });
+  for (let i = 0; i < 30; i++) f.enqueue(ticketIdentity("blocked-" + i));
+  await f.outbox.processPending({ limit: 20 });
+  await f.outbox.processPending({ limit: 20 });
+  assert.equal(f.state.sends.length, 30);
+  f.state.now = 4000;
+  const recent = f.enqueue(ticketIdentity("recent"));
+  await f.outbox.processPending({ limit: 20 });
+  await f.outbox.processPending({ limit: 20 });
+  assert.equal(f.state.sends.filter(row => row.eventId === recent.eventId && row.erpUser === OTHER).length, 1);
+  assert.ok(f.state.sends.every(row => row.erpUser === OTHER));
+  const blocked = f.db.prepare("SELECT status,reason_code,attempt_count FROM support_ticket_notification_deliveries WHERE erp_user=? AND channel='whatsapp'").all(ADMIN);
+  assert.equal(blocked.length, 31);
+  assert.ok(blocked.every(row => row.status === "BLOCKED" && row.reason_code === "MISSING_CONTACT" && row.attempt_count === 0));
+});
+
+test("prospective WhatsApp retries preserve uncertain sends across restarts without a second provider call", async t => {
+  const f = fixture(t, { persistent: true, environment: "PRODUCTION", dispatchPolicy: prospectivePolicy() });
+  f.state.sendHook = () => { throw new Error("Synthetic provider response lost after dispatch"); };
+  f.providers.reconcile = async scope => { f.state.reconciliations.push(scope); return null; };
+  const event = f.enqueue();
+  await f.outbox.processPending();
+  assert.equal(f.state.sends.length, 1);
+  f.restart(); f.state.now += 3000;
+  await f.outbox.processPending(); await f.outbox.processPending();
+  assert.equal(f.state.sends.length, 1);
+  assert.equal(f.state.reconciliations.length, 2);
+  const row = f.outbox.status(event.eventId).deliveries.find(row => row.channel === "whatsapp");
+  assert.equal(row.status, "UNCERTAIN"); assert.equal(row.attempts, 1);
+});
+
+test("active channels only narrow the reviewed scope and policy changes cannot reopen a running outbox", async t => {
+  let policy = prospectivePolicy();
+  const f = fixture(t, { environment: "PRODUCTION", dispatchPolicy: () => policy });
+  const event = f.enqueue(), before = eventSnapshot(f.db, event.eventId);
+  await assert.rejects(f.outbox.processPending({ channels: ["email"] }), /subset/);
+  assert.equal((await f.outbox.processPending({ channels: [] })).processed, 0);
+  assert.equal(eventSnapshot(f.db, event.eventId), before);
+  await f.outbox.processPending({ channels: ["whatsapp"] });
+  assert.equal(f.state.sends.length, 1);
+  policy = { ...policy, notBeforeMs: 1 };
+  await assert.rejects(f.outbox.processPending(), error => error.code === "SUPPORT_NOTIFICATION_POLICY_CHANGED");
+  assert.equal(f.state.sends.length, 1);
+});
+
+test("activation does not replay or relabel historical uncertain delivery evidence", async t => {
+  const f = fixture(t);
+  f.state.templates = { reviewed: true, whatsapp: "ticket_created_wa_v1" };
+  f.state.sendHook = () => { throw new Error("Synthetic earlier response lost"); };
+  const old = f.enqueue(ticketIdentity("historical-uncertain"));
+  await f.outbox.process(old.eventId);
+  const before = eventSnapshot(f.db, old.eventId);
+  assert.equal(f.state.sends.length, 1);
+  const activated = createTicketNotificationOutbox({ db: f.db, erpSite: SITE, environment: "PRODUCTION",
+    dispatchPolicy: prospectivePolicy({ notBeforeMs: 2000 }), providers: f.providers, clock: () => f.state.now });
+  f.state.now = 3000; f.state.sendHook = scope => accepted(scope);
+  const current = activated.enqueueTicketCreated(payload(ticketIdentity("current")));
+  await activated.processPending();
+  assert.equal(f.state.sends.length, 2);
+  assert.equal(f.state.sends[1].eventId, current.eventId);
+  assert.equal(eventSnapshot(f.db, old.eventId), before);
 });

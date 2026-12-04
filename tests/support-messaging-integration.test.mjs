@@ -72,7 +72,7 @@ async function fixture(t, options = {}) {
       state.rows = state.rows.filter(row => !scope.toDoIds.includes(row.name));
     },
   } });
-  const outbox = createTicketNotificationOutbox({ db, erpSite: SITE, clock: () => state.now, providers: {
+  const outbox = createTicketNotificationOutbox({ db, erpSite: SITE, environment: "DEV", clock: () => state.now, providers: {
     dispatchEnabled: true,
     listAdmins: async () => ({ complete: true, admins: [{ erpUser: ADMIN, active: true, isAdmin: true }] }),
     verifyAdmin: async scope => ({ verified: true, erpUser: scope.erpUser, active: true, isAdmin: state.admin }),
