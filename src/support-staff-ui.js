@@ -233,7 +233,9 @@ export function filterSupportMyTasks(catalog, filters = {}) {
 
 export function ownTaskTime(task, timeState = {}) {
   if (task.ownTimeStatus !== "verified" || !Number.isFinite(task.ownTimeSeconds) || task.ownTimeSeconds < 0) return timeState.status === "loading" ? "Loading…" : "Unavailable";
-  const seconds = Math.floor(task.ownTimeSeconds);
+  // Native decimal-hour serialization can be just below an exact second.
+  // Round only this display value; retain the verified raw total unchanged.
+  const seconds = Math.round(task.ownTimeSeconds);
   return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
 }
 

@@ -316,3 +316,25 @@ test("supplement with unavailable or malformed time never manufactures a zero an
     assert.equal(ownTaskTime(shown.at(-1).result.myTasks.catalog.tasks[0]),"Unavailable");
   }
 });
+
+
+test("My Tasks displays observed native fractional hours without losing a second or changing raw totals", () => {
+  const response = progressiveTaskResponse({ full: true, seconds: 0.429444 * 3600 });
+  const before = structuredClone(response);
+  const html = renderSupportMyTasks(response, admin);
+  assert.match(html, /0h 25m 46s/);
+  assert.doesNotMatch(html, /0h 25m 45s/);
+  assert.deepEqual(response, before, "Presentation must not alter native stored-hour totals.");
+});
+
+test("Recorded time presentation handles fractional minute boundaries while preserving zero and unavailable states", () => {
+  for (const [seconds, expected] of [
+    [0, "0h 0m 0s"], [59.499, "0h 0m 59s"], [59.5, "0h 1m 0s"], [3599.9984, "1h 0m 0s"],
+  ]) assert.equal(ownTaskTime({ ownTimeStatus: "verified", ownTimeSeconds: seconds }), expected);
+  for (const seconds of [null, NaN, Infinity, -1]) {
+    const task = { ownTimeStatus: "verified", ownTimeSeconds: seconds };
+    assert.equal(ownTaskTime(task), "Unavailable");
+    assert.equal(ownTaskTime(task, { status: "loading" }), "Loading…");
+  }
+  assert.equal(ownTaskTime({ ownTimeStatus: "unavailable", ownTimeSeconds: 0 }), "Unavailable");
+});
