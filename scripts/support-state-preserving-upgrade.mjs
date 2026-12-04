@@ -24,6 +24,22 @@ function exact(path,h,uid,privateMode=false){file(path,uid,privateMode);fail(dig
 function json(path,uid,privateMode=true){file(path,uid,privateMode,1048576);return JSON.parse(readFileSync(path,"utf8"));}
 function equal(a,b,code){try{assert.deepEqual(a,b);}catch{throw Object.assign(new Error(code),{code});}}
 
+/** Bind the generated HTTP manifest to the exact reviewed on-disk publication. */
+export function supportPublicManifestExpectation(asset,bytes){
+ fail(asset?.fileName==="manifest.webmanifest"&&Number.isSafeInteger(asset.bytes)&&asset.bytes>0&&asset.bytes<=65536&&
+  digest(asset.sha256)&&Buffer.isBuffer(bytes)&&bytes.length===asset.bytes&&sha(bytes)===asset.sha256,"PWA_MANIFEST_DISK_DIFFERS");
+ let manifest;try{manifest=JSON.parse(bytes.toString("utf8"));}catch{fail(false,"PWA_MANIFEST_INVALID");}
+ // The production platform route emits these fields in this order using compact JSON.
+ // Keep the disk digest above: formatting is translated only for the HTTP expectation.
+ const expected={id:"/support-app",name:"ABiT Support Portal",short_name:"Support",
+  start_url:"/#support-portal",scope:"/",display:"standalone",background_color:"#ffffff",theme_color:"#0b3c68",
+  icons:[{src:"/support-app/icon-192.png",sizes:"192x192",type:"image/png"},
+   {src:"/support-app/icon-512.png",sizes:"512x512",type:"image/png"}]};
+ equal(manifest,expected,"PWA_MANIFEST_FIELDS_DIFFER");
+ const response=Buffer.from(JSON.stringify(expected)+"\n");
+ return Object.freeze({fileName:asset.fileName,bytes:response.length,sha256:sha(response),publishedFileSha256:asset.sha256});
+}
+
 /** Pure plan admission for Azure review tests; importing this module performs no I/O. */
 export function validateStatePreservingUpgradePlan(value,now=Date.now()){
  fail(value&&value.version===2&&value.purpose==="SUPPORT_STATE_PRESERVING_UPGRADE"&&value.approved===true,"UPGRADE_PLAN_INVALID");
@@ -350,8 +366,12 @@ function proof(phase){
 async function publicPackages(publication){
  const verified=[];
  for(const name of ["manifest.webmanifest","bootstrap.js","sw.js","icon-192.png","icon-512.png","unconfigured.html"]){
-  const a=publication.assets.find(x=>x.fileName===name);fail(Boolean(a),"PWA_ASSET_NOT_REVIEWED");let done=false,last;
-  for(let n=0;n<4&&!done;n++){try{const r=await fetch("https://support.abit.ai/support-app/"+name,{redirect:"error",signal:AbortSignal.timeout(10000)});const b=Buffer.from(await r.arrayBuffer());fail(r.status===200&&b.length===a.bytes&&sha(b)===a.sha256,"PUBLIC_PWA_ASSET_DIFFERS");verified.push({fileName:name,status:r.status,sha256:a.sha256});done=true;}
+  const a=publication.assets.find(x=>x.fileName===name);fail(Boolean(a),"PWA_ASSET_NOT_REVIEWED");let done=false,last,expected=a;
+  if(name==="manifest.webmanifest"){
+   const path=plan.appRoot+"/"+name;exact(path,a.sha256,0);
+   expected=supportPublicManifestExpectation(a,readFileSync(path));
+  }
+  for(let n=0;n<4&&!done;n++){try{const r=await fetch("https://support.abit.ai/support-app/"+name,{redirect:"error",signal:AbortSignal.timeout(10000)});const b=Buffer.from(await r.arrayBuffer());fail(r.status===200&&b.length===expected.bytes&&sha(b)===expected.sha256,"PUBLIC_PWA_ASSET_DIFFERS");verified.push({fileName:name,status:r.status,sha256:expected.sha256,...(name==="manifest.webmanifest"?{publishedFileSha256:a.sha256}:{})});done=true;}
    catch(e){last=e;if(n<3)await new Promise(r=>setTimeout(r,1200));}}
   if(!done)throw last;
  }

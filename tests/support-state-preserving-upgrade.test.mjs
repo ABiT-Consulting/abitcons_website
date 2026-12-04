@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateStatePreservingUpgradePlan } from "../scripts/support-state-preserving-upgrade.mjs";
+import { createHash } from "node:crypto";
+import { supportPublicManifestExpectation, validateStatePreservingUpgradePlan } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -133,4 +134,67 @@ test("same-ledger admission refuses another ledger, owner-lock initialization or
   denied(value => { value.ledger.initializeOwnerLock = true; }, "LEDGER_SCOPE_INVALID");
   denied(value => { delete value.ledger.initializeOwnerLock; }, "LEDGER_SCOPE_INVALID");
   denied(value => { delete value.ledger.fenceReceiptSha256; }, "LEDGER_SCOPE_INVALID");
+});
+
+
+const publishedManifest = () => ({
+  id: "/support-app", name: "ABiT Support Portal", short_name: "Support",
+  start_url: "/#support-portal", scope: "/", display: "standalone",
+  background_color: "#ffffff", theme_color: "#0b3c68",
+  icons: [
+    { src: "/support-app/icon-192.png", sizes: "192x192", type: "image/png" },
+    { src: "/support-app/icon-512.png", sizes: "512x512", type: "image/png" },
+  ],
+});
+const manifestPublication = bytes => ({
+  fileName: "manifest.webmanifest", bytes: bytes.length,
+  sha256: createHash("sha256").update(bytes).digest("hex"),
+});
+
+test("public manifest verification preserves the sealed disk hash and matches the actual compact runtime response", () => {
+  // Reproduces the 457-byte publication / 349-byte HTTP response observed in release 10913.
+  const disk = Buffer.from(JSON.stringify(publishedManifest(), null, 2) + "\n");
+  const asset = manifestPublication(disk), original = structuredClone(asset);
+  assert.equal(disk.length, 457);
+  assert.equal(asset.sha256, "edfe89dffd1f5d53dc190bc466644cb0f0af390dd4872ffb88a6039ea45ba6a2");
+  const expected = supportPublicManifestExpectation(asset, disk);
+  assert.equal(expected.bytes, 349);
+  assert.equal(expected.sha256, "6df0b5fa1e7c5dfe6394bb561939fe498845d7add8385905bb1a1ebfbc26bb45");
+  assert.equal(expected.publishedFileSha256, asset.sha256);
+  assert.notEqual(expected.sha256, asset.sha256);
+  assert.equal(Object.isFrozen(expected), true);
+  assert.deepEqual(asset, original);
+});
+
+test("public manifest normalization cannot bypass the reviewed file name, byte count or disk hash", () => {
+  const disk = Buffer.from(JSON.stringify(publishedManifest(), null, 2) + "\n");
+  const asset = manifestPublication(disk);
+  for (const [changedAsset, changedBytes] of [
+    [{ ...asset, fileName: "bootstrap.js" }, disk],
+    [{ ...asset, bytes: asset.bytes + 1 }, disk],
+    [{ ...asset, sha256: "0".repeat(64) }, disk],
+    [asset, Buffer.concat([disk, Buffer.from(" ")])],
+  ]) {
+    assert.throws(() => supportPublicManifestExpectation(changedAsset, changedBytes),
+      error => error.code === "PWA_MANIFEST_DISK_DIFFERS");
+  }
+});
+
+test("public manifest verification rejects unexpected fields, routes and icons even with matching disk evidence", () => {
+  for (const edit of [
+    value => { value.start_url = "/#support-portal/ADMIN"; },
+    value => { value.scope = "/support-app/"; },
+    value => { value.name = "Unreviewed application"; },
+    value => { value.icons[0].src = "https://unreviewed.example/icon.png"; },
+    value => { value.icons.push({ src: "/other.png", sizes: "128x128", type: "image/png" }); },
+    value => { value.unreviewed = true; },
+  ]) {
+    const value = publishedManifest(); edit(value);
+    const disk = Buffer.from(JSON.stringify(value, null, 2) + "\n");
+    assert.throws(() => supportPublicManifestExpectation(manifestPublication(disk), disk),
+      error => error.code === "PWA_MANIFEST_FIELDS_DIFFER");
+  }
+  const malformed = Buffer.from("{invalid");
+  assert.throws(() => supportPublicManifestExpectation(manifestPublication(malformed), malformed),
+    error => error.code === "PWA_MANIFEST_INVALID");
 });
