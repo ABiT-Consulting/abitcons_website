@@ -251,6 +251,12 @@ preservation of existing enrollment, audit and adopted-policy rows through
 clone/replay/restore. The authoritative timer ledger is a separate database
 and is untouched; no release table-hash exception is added.
 
-These are source changes and regression declarations until the exact Azure
-run is recorded. Native field installation, ordinary live Assignee acceptance
-and production activation remain unexecuted.
+Exact [Azure definition 194 build 10958](https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10958) completed successfully at **20:59:41 Asia/Dubai on 4 December 2026** for source `48a462d2b84a11fb078c76c57879add280572920`. TestRun 1002674 recorded **1,337/1,337 passed**, including the 23 new regressions, with no failed build steps. Evidence artifact 6180 confirms zero failures/errors/skips; candidate artifact 6179 is published.
+
+Bundled workspace 19/19, login 10/10, assignment 5/5 and installed Azure preview 10/10 also passed, with npm audit 0. The eight selected PNG and renderer-HTML hashes are identical to the reviewed 10952 captures; this comparison covers the Portal components, not the uninstalled ERP User field.
+
+The candidate artifact does not support the bounded HTTP range retrieval used for independent manifest inspection. Its complete payload/manifest bytes were not downloaded; that limitation is retained, with no full-archive fallback or production deployment.
+
+These results validate the source candidate. Native User-field installation, effective live field permissions, approved existing-Staff backfill, ordinary live Assignee acceptance, an enforcing recovery target and production policy activation remain unexecuted. Any subsequent documentation-only commit is evidence bookkeeping, not a different tested application source.
+
+All 16 source migration tests passed, including the additive enrollment/policy preservation case. The consolidated exact-build review is `azure-hotfix-10958-selected-review-20261204T170427Z.json`, SHA-256 `7541c2ffb2a1fe6406b753e2410c1b051a2356dc42f51dccb116ff1d2464e0e1`; the migration result receipt is `azure-hotfix-10958-migration-test-review-20261204T170354Z.json`, SHA-256 `b44ef705a6469611f7324234f234ec25798e29dd898618ae60f5da3434cec809`. Both remain in the existing `support-portal-dev/logs` directory. These migration results do not represent a native ERP schema change.
