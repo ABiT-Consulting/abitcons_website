@@ -5,8 +5,10 @@
   "applicationId": "ai.abit.supportportal",
   "origin": "https://support.abit.ai",
   "startPath": "/#support-portal",
-  "externalOrigins": [],
-  "reviewId": "support-internal-app-distribution-20261203",
-  "reviewedBy": "ABIT technical release review",
+  "externalOrigins": [
+    "https://erp.abit.ai"
+  ],
+  "reviewId": "support-audit36-native-candidate-20261205",
+  "reviewedBy": "ABiT Support source remediation review",
   "expiresAt": "2027-12-03T09:00:00.000Z"
 }

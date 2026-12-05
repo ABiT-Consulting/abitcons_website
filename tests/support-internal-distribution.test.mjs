@@ -57,8 +57,24 @@ test("prepared internal Android version is explicit while source/default signing
   await prepareProductionConfiguration({config,platform:"android",targetRoot:root,expectedOrigin:config.origin,
     applicationId:config.applicationId,distributionReview:review});
   const profile=JSON.parse(await readFile(join(root,"android/support-build-profile.json")));
-  assert.equal(profile.version,"1.0.0");assert.equal(profile.versionCode,1);
+  assert.equal(profile.version,"1.0.1");assert.equal(profile.versionCode,2);
   assert.equal(profile.origin,"https://support.abit.ai");
   const gradle=await readFile(new URL("../platforms/support-dev/android/app/build.gradle",import.meta.url),"utf8");
   assert.match(gradle,/!signingAvailable/);assert.match(gradle,/SUPPORT_PLATFORM_RELEASE_REVIEW_ID/);
+});
+
+test("FE16 production password reset handoff is limited to the official ERP origin",()=>{
+  const {config,review}=inputs();
+  assert.deepEqual(config.externalOrigins,["https://erp.abit.ai"]);
+  assert.equal(validateInternalDistribution(review,config).origin,"https://support.abit.ai");
+  for(const externalOrigins of [[],["https://evil.test"],["https://erp.abit.ai","https://evil.test"],["https://devpulse.abit.ai"]])
+    assert.throws(()=>validateInternalDistribution(review,{...config,externalOrigins}));
+});
+test("FE17 Electron runtime dependency and lock resolve to the same exact supported stable version",async()=>{
+  const metadata=JSON.parse(await readFile(new URL("../platforms/support-dev/desktop/package.json",import.meta.url)));
+  const lock=JSON.parse(await readFile(new URL("../platforms/support-dev/desktop/package-lock.json",import.meta.url)));
+  assert.equal(metadata.devDependencies.electron,"45.6.1");
+  assert.equal(lock.packages[""].devDependencies.electron,metadata.devDependencies.electron);
+  assert.equal(lock.packages["node_modules/electron"].version,metadata.devDependencies.electron);
+  assert.match(lock.packages["node_modules/electron"].integrity,/^sha512-/);
 });

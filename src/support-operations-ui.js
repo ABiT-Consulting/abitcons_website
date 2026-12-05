@@ -3,6 +3,19 @@ import { formatSupportTimerSeconds, supportTimerDisplayKey } from "./support-tim
 const esc = value => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const fail = message => { throw new Error(message); };
+const timeRepresentationReviewMessage = row => row?.status === "needs_review" && row.saveState === "NOT_REQUESTED" &&
+  row.verified === false && ["SINGLE", "INDEPENDENT"].includes(row.mode) &&
+  (row.timesheet == null || row.timesheet === "") && typeof row.endedAt === "string" &&
+  /^\d{4}-\d{2}-\d{2}T/.test(row.endedAt) && Number.isFinite(Date.parse(row.endedAt)) &&
+  ["NATIVE_INTERVAL_LIMIT_EXCEEDED", "NATIVE_INTERVAL_REVIEW_REQUIRED"].includes(row.errorCode)
+    ? row.errorCode === "NATIVE_INTERVAL_LIMIT_EXCEEDED"
+      ? "Time retained; too many recorded intervals for one native save. No ERP write was sent. Review this timer."
+      : "Time retained; the recorded intervals need review before a native save. No ERP write was sent. Review this timer."
+    : "";
+const timeRepresentationReviewNotice = row => {
+  const message = timeRepresentationReviewMessage(row);
+  return message ? '<p role="status" data-time-representation-review>'+esc(message)+'</p>' : "";
+};
 const assignmentHandoffMessage = row => !row.assignmentBoundary ? "" :
   row.assignmentBoundary.requiresReview === true
     ? "Time retained at an assignment handoff. Review the assignment boundary before saving; this interval cannot resume."
@@ -293,11 +306,12 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (options.background && previousState !== timeSnapshotKey(result)) {
       if (!state.error && /^(?:Timer (?:started|paused|running)|Independent timer started|Shared timer (?:running|paused))\.$/.test(state.notice))
         state.notice = "";
-      const pending = [...result.active, ...result.history, ...(result.multi?.active || []), ...(result.multi?.history || [])]
-        .some(row => ["syncing", "needs_review"].includes(row.status));
+      const retained = [...result.active, ...result.history, ...(result.multi?.active || []), ...(result.multi?.history || [])];
+      const pending = retained.some(row => ["syncing", "needs_review"].includes(row.status) && !timeRepresentationReviewMessage(row));
+      const reviewMessage = retained.map(timeRepresentationReviewMessage).find(Boolean);
       state.timeSyncNotice = result.available !== true ? "Time tracking availability could not be verified. Existing drafts are retained and new actions are disabled."
         : pending ? "The server reports time awaiting ERP verification. Use Verify ERP result for the retained record."
-        : "Timer state refreshed from the server.";
+        : reviewMessage || "Timer state refreshed from the server.";
     }
     emit({ background: options.background === true }); return result;
   };
@@ -428,6 +442,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (action !== "reconcile" && state.time?.available !== true) fail("Only retained-request verification is available while time tracking is unavailable.");
     const known = [...(state.time?.active || []), ...(state.time?.history || [])].find(row => row.id === id);
     if (!known) fail("Timer is unavailable.");
+    if (timeRepresentationReviewMessage(known)) fail(timeRepresentationReviewMessage(known));
     if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
     if (action === "stop" && ["syncing","needs_review"].includes(known.status) && known.saveState !== "PENDING") {
       fail("The original save may have been dispatched. Use Verify ERP result before another action.");
@@ -446,15 +461,15 @@ export function createSupportOperationsController({ request, onChange = () => {}
         if (retained.id === id && retained.erpUser === identity.erpUser && retained.erpSite === identity.erpSite &&
             sameBinding && retained.verified === false && !retained.timesheet &&
             ["syncing","needs_review"].includes(retained.status) &&
-            ["PENDING","DISPATCHED","UNCERTAIN"].includes(retained.saveState) &&
+            (["PENDING","DISPATCHED","UNCERTAIN"].includes(retained.saveState) || timeRepresentationReviewMessage(retained)) &&
             Number.isSafeInteger(retained.elapsedSeconds) && retained.elapsedSeconds >= 0 &&
             !(Number.isFinite(oldTime) && (!Number.isFinite(receiptTime) || receiptTime < oldTime))) {
           state.time.active = state.time.active.filter(row => row.id !== id);
           state.time.history = state.time.history.filter(row => row.id !== id);
           state.time.active.push(copy(retained));
-          state.notice = retained.saveState === "PENDING"
+          state.notice = timeRepresentationReviewMessage(retained) || (retained.saveState === "PENDING"
             ? "Elapsed time retained. Save has not been dispatched; retry the same save when its prerequisite is restored."
-            : "Elapsed time retained. Native ERP confirmation is pending.";
+            : "Elapsed time retained. Native ERP confirmation is pending.");
         } else {
           state.notice = "The retained timer receipt could not be verified. Refresh server time before continuing.";
         }
@@ -470,9 +485,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
     state.time.history = state.time.history.filter(row => row.id !== id);
     if (["running","paused","syncing","needs_review"].includes(result.status)) state.time.active.push(result);
     else state.time.history.unshift(result);
-    state.notice = result.status === "completed" ? "Draft non-billable ERP time verified: " + result.timesheet
+    state.notice = timeRepresentationReviewMessage(result) || (result.status === "completed" ? "Draft non-billable ERP time verified: " + result.timesheet
       : result.status === "needs_review" ? "Elapsed time retained. Native ERP confirmation is pending."
-      : result.status === "discarded" ? "Zero elapsed seconds; no ERP time entry was created." : "Timer " + result.status + ".";
+      : result.status === "discarded" ? "Zero elapsed seconds; no ERP time entry was created." : "Timer " + result.status + ".");
     if (result.status === "completed") onVerified({ kind: "time", result });
     emit(); return result;
   });
@@ -778,11 +793,11 @@ function renderSupportTimeContent(state) {
     '<button class="sp-plain-btn" type="submit"'+(canStart?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
     '<div data-time-single-records>'+rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+
-      assignmentHandoffNotice(row)+
+      (timeRepresentationReviewNotice(row) || assignmentHandoffNotice(row))+
       (row.status==='running'?'<button class="sp-plain-btn" type="button" data-time-action="pause" data-time-id="'+esc(row.id)+'"'+busy+'>Pause</button> ':'')+
       (row.status==='paused'&&!row.assignmentBoundary?'<button class="sp-plain-btn" type="button" data-time-action="resume" data-time-id="'+esc(row.id)+'"'+busy+'>Resume</button> ':'')+
       (['running','paused'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Stop and save</button>':'')+
-      (['syncing','needs_review'].includes(row.status)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+
+      (['syncing','needs_review'].includes(row.status)&&!timeRepresentationReviewMessage(row)?'<button class="sp-plain-btn" type="button" data-time-action="reconcile" data-time-id="'+esc(row.id)+'"'+busy+'>Verify ERP result</button>':'')+
       (['syncing','needs_review'].includes(row.status)&&row.saveState==='PENDING'?'<button class="sp-plain-btn" type="button" data-time-action="stop" data-time-id="'+esc(row.id)+'"'+busy+'>Retry same save</button>':'')+'</article>').join('')+'</div></section>'+renderSupportMultiTime(state);
 }
 
@@ -886,7 +901,7 @@ function renderRetainedTimeRecovery(state) {
   const rows = [...singles.map(row => ({ row, multi: false })), ...multis.map(row => ({ row, multi: true }))];
   const records = rows.filter(({ row, multi }, index, all) => all.findIndex(other => other.multi === multi && other.row.id === row.id) === index)
     .map(({ row, multi }) => {
-      const canReconcile = ["syncing", "needs_review"].includes(row.status) && Boolean(row.id) &&
+      const canReconcile = ["syncing", "needs_review"].includes(row.status) && !timeRepresentationReviewMessage(row) && Boolean(row.id) &&
         (!multi || ["SHARED", "MANUAL"].includes(row.mode) && (row.mode !== "MANUAL" || row.requestId));
       const attrs = multi ? 'data-multi-kind="' + esc(row.mode) + '" data-multi-id="' +
         esc(row.mode === "MANUAL" ? row.requestId : row.id) + '" data-multi-action="reconcile"'
@@ -894,6 +909,7 @@ function renderRetainedTimeRecovery(state) {
       return '<article class="sp-panel"><h3>' + esc(row.taskId || row.mode || "Time record") +
         '</h3><p>Retained reference: ' + esc(row.requestId || row.id) + '</p><p>Last recorded state: ' +
         esc(row.status) + ' · ' + esc(row.saveState || "Confirmation pending") + '</p>' +
+        timeRepresentationReviewNotice(row) +
         (row.timesheet && row.verified === true && row.saveState === "VERIFIED" ? '<p>Verified ERP Timesheet: ' + esc(row.timesheet) + '</p>' : '') +
         (canReconcile ? '<button type="button" class="sp-plain-btn" ' + attrs + locked + '>Verify retained result</button>' : '') + '</article>';
     }).join("");

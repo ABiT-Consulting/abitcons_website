@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import { createWorkItemRegistry } from '../server/support-work-items.js';
 import { createApplicationRegistry } from '../server/support-applications.js';
 import { createSupportEnrollmentStore } from '../server/support-enrollments.js';
-import { createClientIntakeWorkflow } from '../server/support-client-intake.js';
+import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS } from '../server/support-client-intake.js';
 import { TimeSessionStore } from '../server/vendor/devpulse/time-session-store.mjs';
 import { SharedTimeService } from '../server/vendor/devpulse/shared-time.mjs';
 import { captureCandidateSnapshot, compareCandidatePreservation, rehearseCandidateMigration,
-  evaluateWriterHandoff } from '../scripts/support-v2-migration.mjs';
+  evaluateWriterHandoff, validateClientIntakeRecoveryReceipt } from '../scripts/support-v2-migration.mjs';
 
 const SITE = 'https://migration-fixture.test';
 const AT = Date.UTC(2026, 11, 2, 8, 0, 0);
@@ -343,4 +343,166 @@ test('W14 additive identity migration preserves existing enrollment and adopted 
       assert.deepEqual(snapshot(db), original);
     } finally { db.close(); }
   });
+});
+
+
+async function seedLegacyRetention(db) {
+  const ctx = { erpUser: 'retention@fixture.test', erpSite: SITE };
+  const input = { requestId: '11c1f906-e743-4d38-a0c5-7fdf35898201', subject: 'Retention fixture', message: 'Private retention fixture',
+    projectId: 'RETENTION-PROJECT', attachments: ['verified fixture bytes', 'unresolved fixture bytes'].map((text, index) =>
+      ({ fileName: 'retention-' + index + '.txt', contentType: 'text/plain', contentBase64: Buffer.from(text).toString('base64') })) };
+  const workflow = createClientIntakeWorkflow({ db, erpSite: SITE, clock: () => AT, providers: {
+    validate: () => ({ customer: 'Retention Customer', company: 'Retention Company', projectId: input.projectId, projectTitle: 'Retention Project' }),
+    createTask: () => ({ taskId: 'RETENTION-TASK' }),
+    verifyTask: (_ctx, value) => ({ verified: true, taskId: value.taskId, projectId: value.projectId,
+      subject: value.payload.subject, status: 'Open', modified: new Date(AT).toISOString() }),
+    commitTicket: () => ({ verified: true }),
+    uploadAttachment: (_ctx, value) => ({ verified: true, fileId: 'RETENTION-FILE-' + value.index, taskId: value.taskId, hash: value.hash }),
+  } });
+  await workflow.execute(ctx, input);
+  // Synthetic historical bytes use the known old guard, while the separate
+  // intake tests execute the SHA-bound actual prior production/branch factories.
+  db.exec('DROP TRIGGER support_client_file_identity_immutable');
+  for (let index = 0; index < input.attachments.length; index++) db.prepare(
+    'UPDATE support_client_intake_files SET content_base64=?,state=? WHERE request_id=? AND file_index=?')
+    .run(input.attachments[index].contentBase64, index ? 'UNCERTAIN' : 'VERIFIED', input.requestId, index);
+  db.exec(CLIENT_INTAKE_FILE_GUARDS[1]);
+  db.exec('UPDATE support_client_intake_schema SET version=1');
+  return input;
+}
+function initializeRetention(db) {
+  return createClientIntakeWorkflow({ db, erpSite: SITE, providers: { validate: forbidden, createTask: forbidden,
+    verifyTask: forbidden, commitTicket: forbidden } });
+}
+
+test('B09 rehearsal proves only the schema2 byte transformation, exact source/backup restore and pending recovery preservation', async () => {
+  await temporary(async directory => {
+    const source = join(directory, 'retention.sqlite'), db = supportFixture(source);
+    try {
+      const input = await seedLegacyRetention(db), before = snapshot(db);
+      assert.equal(before.clientIntakeRetention.version, 1);
+      assert.equal(before.clientIntakeRetention.eligibleFileCount, 1);
+      const candidate = { sourceRevision: 'a'.repeat(40), buildId: 12010, artifactDigest: 'b'.repeat(64) };
+      const result = await rehearseCandidateMigration({ sourcePath: source, outputDirectory: join(directory, 'retention-rehearsal'),
+        manifest: manifest({ candidate }) });
+      assert.equal(result.verified, true, JSON.stringify({ error: result.errorCode, preservation: result.preservation }));
+      assert.equal(result.restoreExact, true); assert.equal(result.originalUnchanged, true); assert.equal(result.replayIdempotent, true);
+      assert.equal(result.after.clientIntakeRetention.version, 2); assert.equal(result.after.clientIntakeRetention.eligibleFileCount, 0);
+      assert.equal(result.clientIntakeSchemaEvidence.candidateReopenVerified, true);
+      assert.deepEqual(result.clientIntakeSchemaEvidence.candidate, candidate);
+      assert.equal(result.clientIntakeSchemaEvidence.priorSourceReopenCompatible, null);
+      assert.equal(result.clientIntakeSchemaEvidence.priorRefusalPreservesState, null);
+      assert.equal(result.clientIntakeSchemaEvidence.productionActivationReady, false);
+      assert.equal(result.clientIntakeSchemaEvidence.automaticDatabaseRestore, false);
+      assert.equal(result.clientIntakeSchemaEvidence.automaticPriorRestart, false);
+      assert.equal(result.clientIntakeSchemaEvidence.recoveryArtifact, null);
+      assert.equal(result.nativeOperations, 0); assert.equal(result.runtimeChanges, 0);
+      assert.deepEqual(snapshot(db), before);
+      const clone = new DatabaseSync(result.paths.candidate);
+      try {
+        const files = clone.prepare('SELECT state,content_base64,file_id FROM support_client_intake_files ORDER BY file_index').all();
+        assert.deepEqual(files.map(row => [row.state, row.content_base64, row.file_id]),
+          [['VERIFIED', '', 'RETENTION-FILE-0'], ['UNCERTAIN', input.attachments[1].contentBase64, 'RETENTION-FILE-1']]);
+      } finally { clone.close(); }
+      const serialized = JSON.stringify(result);
+      for (const hidden of ['Private retention fixture', 'Retention Customer', 'RETENTION-FILE-', ...input.attachments.map(file => file.contentBase64)])
+        assert.equal(serialized.includes(hidden), false, 'Rehearsal metadata must not emit private row bodies.');
+    } finally { db.close(); }
+  });
+});
+
+test('B09 preservation rejects every neighboring row, byte, receipt and guard alteration', async () => {
+  for (const change of ['native-id', 'hash', 'restore-bytes', 'pending-bytes', 'delete-file', 'audit', 'guard', 'version', 'history']) {
+    const db = supportFixture(':memory:');
+    try {
+      await seedLegacyRetention(db);
+      const before = snapshot(db);
+      initializeRetention(db);
+      assert.equal(compareCandidatePreservation(before, snapshot(db, { baselineColumns: columns(before) })).preserved, true);
+      if (['native-id', 'hash', 'restore-bytes', 'pending-bytes'].includes(change)) {
+        db.exec('DROP TRIGGER support_client_file_identity_immutable');
+        const sql = { 'native-id': "file_id='UNRELATED-FILE'", hash: "content_hash='changed'",
+          'restore-bytes': "content_base64='YQ=='", 'pending-bytes': "content_base64=''" }[change];
+        db.exec('UPDATE support_client_intake_files SET ' + sql + ' WHERE file_index=' + (change === 'pending-bytes' ? 1 : 0));
+        db.exec(CLIENT_INTAKE_FILE_GUARDS[2]);
+      } else if (change === 'delete-file') db.exec('DELETE FROM support_client_intake_files WHERE file_index=0');
+      else if (change === 'audit') db.exec("DELETE FROM support_client_intake_audit WHERE event='ATTACHMENT_VERIFIED'");
+      else if (change === 'guard') db.exec('DROP TRIGGER support_client_file_identity_immutable');
+      else if (change === 'version') db.exec('UPDATE support_client_intake_schema SET version=3');
+      else db.exec("UPDATE preserved_history SET payload='tampered'");
+      assert.equal(compareCandidatePreservation(before, snapshot(db, { baselineColumns: columns(before) })).preserved, false, change);
+    } finally { db.close(); }
+  }
+});
+
+const recoveryReceiptFixture = () => {
+  const candidate = { sourceRevision: 'a'.repeat(40), buildId: '12010', artifactDigest: 'a'.repeat(64) };
+  const prior = { sourceRevision: 'b'.repeat(40), buildId: 12009 };
+  return { candidate, prior, now: AT, receipt: {
+    version: 1, purpose: 'SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY', schema: 'support_client_intake', store: 'SUPPORT_SESSION_DB',
+    reviewed: true, candidate: { ...candidate }, prior: { ...prior }, beforeVersion: 1, afterVersion: 2,
+    candidateReopenVerified: true, priorSourceReopenCompatible: false, priorRefusalPreservesState: true,
+    automaticDatabaseRestore: false, automaticPriorRestart: false, reviewedBy: 'Synthetic Release Reviewer',
+    reviewedAt: new Date(AT - 1000).toISOString(), expiresAt: new Date(AT + 3600000).toISOString(),
+    rehearsalEvidenceSha256: 'c'.repeat(64), recoveryArtifact: { sourceRevision: 'd'.repeat(40), buildId: 12011,
+      artifactDigest: 'e'.repeat(64), supportedSchemaVersions: [2], reopenVerified: true, testEvidenceSha256: 'f'.repeat(64) },
+  } };
+};
+
+test('B09 recovery validator requires exact reviewed candidate/prior and a tested schema2-compatible artifact', () => {
+  const fixture = recoveryReceiptFixture(), before = structuredClone(fixture);
+  const result = validateClientIntakeRecoveryReceipt(fixture);
+  assert.equal(result.requiredSchemaVersion, 2); assert.equal(result.priorRestartAllowed, false);
+  assert.equal(result.automaticDatabaseRestore, false); assert.equal(result.priorSourceReopenCompatible, false);
+  assert.deepEqual(result.recoveryArtifact, fixture.receipt.recoveryArtifact);
+  assert.deepEqual(fixture, before, 'Read-only validation does not mutate its receipt.');
+  assert.ok(Object.isFrozen(result)); assert.ok(Object.isFrozen(result.recoveryArtifact));
+  const compatible = recoveryReceiptFixture();
+  compatible.receipt.beforeVersion = 2; compatible.receipt.priorSourceReopenCompatible = true;
+  compatible.receipt.priorRefusalPreservesState = null;
+  compatible.receipt.recoveryArtifact.sourceRevision = compatible.prior.sourceRevision;
+  compatible.receipt.recoveryArtifact.buildId = compatible.prior.buildId;
+  assert.equal(validateClientIntakeRecoveryReceipt(compatible).priorSourceReopenCompatible, true);
+});
+
+test('B09 recovery validator denies unreviewed, missing, expired, misbound or schema1-only restart claims', () => {
+  const changes = [
+    f => { f.receipt = null; }, f => { f.receipt.reviewed = false; }, f => { f.receipt.beforeVersion = 0; },
+    f => { f.receipt.afterVersion = 1; }, f => { f.receipt.candidateReopenVerified = false; },
+    f => { f.receipt.priorSourceReopenCompatible = true; }, f => { f.receipt.priorRefusalPreservesState = false; },
+    f => { f.receipt.automaticDatabaseRestore = true; }, f => { f.receipt.automaticPriorRestart = true; },
+    f => { f.receipt.candidate.sourceRevision = '0'.repeat(40); }, f => { f.receipt.candidate.buildId = 12012; },
+    f => { f.receipt.candidate.artifactDigest = '0'.repeat(64); }, f => { f.receipt.prior.sourceRevision = '0'.repeat(40); },
+    f => { f.receipt.prior.buildId = 1; }, f => { f.receipt.rehearsalEvidenceSha256 = 'missing'; },
+    f => { f.receipt.reviewedBy = ''; }, f => { f.receipt.reviewedAt = new Date(AT + 1).toISOString(); },
+    f => { f.receipt.expiresAt = new Date(AT).toISOString(); }, f => { f.receipt.expiresAt = new Date(AT + 86400001).toISOString(); },
+    f => { f.receipt.recoveryArtifact = null; }, f => { f.receipt.recoveryArtifact.supportedSchemaVersions = [1]; },
+    f => { f.receipt.recoveryArtifact.reopenVerified = false; }, f => { f.receipt.recoveryArtifact.testEvidenceSha256 = null; },
+    f => { f.receipt.recoveryArtifact.sourceRevision = f.prior.sourceRevision; },
+    f => { f.receipt.recoveryArtifact.buildId = '12011\n'; }, f => { f.receipt.recoveryArtifact.artifactDigest += '\n'; },
+    f => { f.receipt.restoreBusinessData = true; }, f => { f.receipt.store = 'portal.sqlite'; },
+    f => { f.now = NaN; }, f => { f.receipt.beforeVersion = 2; },
+  ];
+  for (const change of changes) {
+    const fixture = recoveryReceiptFixture(); change(fixture);
+    assert.throws(() => validateClientIntakeRecoveryReceipt(fixture), { code: 'CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED' });
+  }
+});
+
+
+test('B09 schema2 compatibility permits a reviewed same-source redeployment with exact build and recovery binding', () => {
+  const fixture = recoveryReceiptFixture();
+  fixture.prior.sourceRevision = fixture.candidate.sourceRevision;
+  fixture.receipt.prior.sourceRevision = fixture.prior.sourceRevision;
+  fixture.receipt.beforeVersion = 2;
+  fixture.receipt.priorSourceReopenCompatible = true;
+  fixture.receipt.priorRefusalPreservesState = null;
+  fixture.receipt.recoveryArtifact = { ...fixture.candidate, supportedSchemaVersions: [2], reopenVerified: true,
+    testEvidenceSha256: 'f'.repeat(64) };
+  const result = validateClientIntakeRecoveryReceipt(fixture);
+  assert.equal(result.priorSourceReopenCompatible, true);
+  assert.equal(result.priorRestartAllowed, false);
+  assert.equal(result.recoveryArtifact.artifactDigest, fixture.candidate.artifactDigest);
+  fixture.receipt.recoveryArtifact.artifactDigest = '0'.repeat(64);
+  assert.throws(() => validateClientIntakeRecoveryReceipt(fixture), { code: 'CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED' });
 });

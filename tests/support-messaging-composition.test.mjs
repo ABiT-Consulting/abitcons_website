@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { createConfiguredSupportMessaging } from "../server/support-messaging-config.js";
+import { createTicketNotificationOutbox } from "../server/support-ticket-outbox.js";
 
 const SITE = "https://composition-support.test";
 const ADMIN = "admin@composition.test", STAFF = "assignee@composition.test";
@@ -329,4 +330,79 @@ test("legacy email still preserves native Message-ID and Reply-To with the now-a
   assert.match(sent.message.replyTo, /^support-reply\+[A-Za-z0-9_-]{32,128}@reply\.composition\.test$/);
   assert.equal(result.providerId, sent.message.messageId);
   assert.equal(f.state.http.length, 0);
+});
+
+const initializeAlertBindingOutbox = f => createTicketNotificationOutbox({
+  db: f.db, erpSite: SITE, clock: () => f.state.now,
+});
+const acceptedBindingAlert = async (f, deliveryId, { channel = "whatsapp", deliverySite = SITE,
+  deliveryStatus = "ACCEPTED", wrongProvider = false } = {}) => {
+  const scope = f.scope({ deliveryId, eventId: "event:" + deliveryId, channel });
+  const prepared = await f.messaging.transport.prepareDelivery(scope);
+  const accepted = await f.messaging.transport.sendDelivery({ ...scope, routingProof: prepared.routingProof });
+  f.db.prepare("INSERT INTO support_ticket_notification_deliveries " +
+    "(erp_site,delivery_id,event_id,erp_user,channel,template_version,idempotency_key,status,provider_id,created_ms,updated_ms,revision) " +
+    "VALUES(?,?,?,?,?,?,?,?,?,?,?,1)").run(deliverySite, deliveryId, scope.eventId, scope.erpUser, channel,
+      scope.templateVersion, scope.idempotencyKey, deliveryStatus,
+      wrongProvider ? "different-provider-receipt" : accepted.providerId, f.state.now, f.state.now);
+  return f.row(deliveryId);
+};
+
+test("expired ticket alerts cannot consume the binding batch ahead of fresh accepted receipts", async t => {
+  const f = fixture(t);
+  initializeAlertBindingOutbox(f);
+  const expiredIds = Array.from({ length: 20 }, (_, index) => "expired-alert-" + String(index).padStart(2, "0"));
+  for (const id of expiredIds) await acceptedBindingAlert(f, id);
+  const expired = expiredIds.map(id => ({ ...f.row(id) }));
+  f.state.now += 600000; // Exact expiry is ineligible, not only times strictly after it.
+  await acceptedBindingAlert(f, "fresh-alert-a");
+  await acceptedBindingAlert(f, "fresh-alert-b");
+  const transportCalls = f.state.http.length, bound = [];
+  const first = await f.messaging.bindPendingTicketAlerts(async receipt => bound.push(receipt), { limit: 1 });
+  const second = await f.messaging.bindPendingTicketAlerts(async receipt => bound.push(receipt), { limit: 1 });
+  assert.deepEqual(first, { processed: 1, results: [{ deliveryId: "fresh-alert-a", bound: true }] });
+  assert.deepEqual(second, { processed: 1, results: [{ deliveryId: "fresh-alert-b", bound: true }] });
+  assert.deepEqual(bound.map(row => row.deliveryId), ["fresh-alert-a", "fresh-alert-b"]);
+  assert.equal(f.row("fresh-alert-a").alert_bound, 1);
+  assert.equal(f.row("fresh-alert-b").alert_bound, 1);
+  assert.deepEqual(expiredIds.map(id => ({ ...f.row(id) })), expired);
+  assert.deepEqual(await f.messaging.bindPendingTicketAlerts(() => assert.fail("expired receipt binding")), { processed: 0, results: [] });
+  assert.equal(f.state.http.length, transportCalls);
+});
+
+test("alert binding retains exact site, provider and accepted-delivery correlation while filtering expiry", async t => {
+  const f = fixture(t);
+  initializeAlertBindingOutbox(f);
+  await acceptedBindingAlert(f, "accepted-exact");
+  await acceptedBindingAlert(f, "mismatched-provider", { wrongProvider: true });
+  await acceptedBindingAlert(f, "mismatched-site", { deliverySite: "https://foreign.composition.test" });
+  await acceptedBindingAlert(f, "uncertain-delivery", { deliveryStatus: "UNCERTAIN" });
+  const excluded = ["mismatched-provider", "mismatched-site", "uncertain-delivery"];
+  const before = excluded.map(id => ({ ...f.row(id) }));
+  const bound = [];
+  const result = await f.messaging.bindPendingTicketAlerts(async receipt => bound.push(receipt));
+  assert.deepEqual(result, { processed: 1, results: [{ deliveryId: "accepted-exact", bound: true }] });
+  assert.deepEqual(bound.map(row => row.deliveryId), ["accepted-exact"]);
+  assert.deepEqual(excluded.map(id => ({ ...f.row(id) })), before);
+});
+
+test("email alert expiry during private-token resolution cannot bind an already expired receipt", async t => {
+  const f = fixture(t, { provider: "ABIT_META_PROXY", recipientSource: "FILE",
+    environment: "DEV", dispatchPolicy: null, withEmail: true });
+  initializeAlertBindingOutbox(f);
+  const row = await acceptedBindingAlert(f, "email-expiry-during-read", { channel: "email" });
+  const before = { ...row }, mailCalls = f.state.mail.length;
+  f.state.secretHook = async scope => {
+    assert.equal(scope.reference, "reply-token");
+    f.state.now = row.alert_expires_ms;
+    return Buffer.alloc(32, 7).toString("base64");
+  };
+  const result = await f.messaging.bindPendingTicketAlerts(() => assert.fail("expired token must not bind"));
+  assert.deepEqual(result, { processed: 1, results: [
+    { deliveryId: row.delivery_id, bound: false, code: "SUPPORT_ALERT_BINDING_PENDING" },
+  ] });
+  assert.deepEqual({ ...f.row(row.delivery_id) }, before);
+  assert.equal(f.state.mail.length, mailCalls);
+  assert.deepEqual(await f.messaging.bindPendingTicketAlerts(() => assert.fail("expired alert must not retry")),
+    { processed: 0, results: [] });
 });

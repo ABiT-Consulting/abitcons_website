@@ -27,6 +27,7 @@ public final class MainActivity extends Activity {
     private static final int MICROPHONE_REQUEST=7201, FILE_REQUEST=7202;
     private WebView browser;
     private DevConfiguration configuration;
+    private SupportDownloadBridge downloads;
     private PermissionRequest pendingMicrophone;
     private ValueCallback<Uri[]> pendingFiles;
     private long lastInteraction=0;
@@ -45,6 +46,7 @@ public final class MainActivity extends Activity {
         setContentView(browser);
         WebSettings settings=browser.getSettings();
         settings.setJavaScriptEnabled(true);
+        settings.setUserAgentString(settings.getUserAgentString()+" ABiTSupportAndroid/1");
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -66,7 +68,9 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon) {
-                if (!configuration.trusted(url)) { view.stopLoading(); cancelMicrophone(); }
+                cancelMicrophone();
+                if (downloads!=null) downloads.onNavigation();
+                if (!configuration.trusted(url)) view.stopLoading();
             }
             @Override public void onReceivedSslError(WebView view,SslErrorHandler handler,SslError error) {
                 handler.cancel(); Toast.makeText(MainActivity.this,"Secure connection could not be verified.",Toast.LENGTH_LONG).show();
@@ -102,14 +106,21 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
+        try { downloads=new SupportDownloadBridge(this,browser,configuration); }
+        catch (RuntimeException unavailable) { downloads=null; }
         browser.setDownloadListener((url,userAgent,contentDisposition,mimeType,length)->{
+            if (url!=null && url.startsWith("blob:")) {
+                if (downloads!=null) downloads.unhandledDownload();
+                else Toast.makeText(this,"Update Android System WebView to save Support files.",Toast.LENGTH_LONG).show();
+                return;
+            }
             if (trusted() && recentInteraction() && configuration.trusted(url)) {
                 new AlertDialog.Builder(this).setTitle("Save attachment")
                     .setMessage("Open this Support attachment in your browser? Your browser may require sign-in.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Open browser",(dialog,which)->openBrowser(url)).show();
             }
         });
-        // No JavaScript-to-native bridge, copied ERP credentials, offline timer queue or second time ledger.
+        // The main-frame, exact-origin save bridge accepts bounded bytes only; no URLs, tokens or arbitrary paths.
         browser.loadUrl(configuration.startUrl);
     }
     private void openBrowser(String url) {
@@ -135,6 +146,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (downloads!=null && downloads.onActivityResult(request,result,data)) return;
         if (request!=FILE_REQUEST || pendingFiles==null) return;
         ArrayList<Uri> chosen=new ArrayList<>();
         if (result==RESULT_OK && trusted() && data!=null) {
@@ -161,6 +173,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         cancelMicrophone();
         if (pendingFiles!=null) { pendingFiles.onReceiveValue(null); pendingFiles=null; }
+        if (downloads!=null) downloads.close();
         if (browser!=null) { browser.stopLoading(); browser.destroy(); browser=null; }
         super.onDestroy();
     }

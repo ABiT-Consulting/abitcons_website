@@ -3,7 +3,7 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, shell, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { validatePackagedConfig, navigationDecision, microphoneRequestAllowed } = require("./runtime-policy.cjs");
+const { validatePackagedConfig, navigationDecision, microphoneRequestAllowed, createSupportDownloadHandler } = require("./runtime-policy.cjs");
 const { createHash } = require("node:crypto");
 const profile = require("./build-profile.cjs");
 const metadata = require("./package.json");
@@ -50,9 +50,13 @@ function createWindow() {
     else if (decision === "CONFIRM_EXTERNAL") void external(url);
     return { action: "deny" };
   });
-  session.on("will-download", (event, item) => {
-    if (navigationDecision(config, item.getURL()) !== "IN_APP") event.preventDefault();
-  });
+  session.on("will-download", createSupportDownloadHandler({ config, webContents: contents,
+    onInterrupted: () => {
+      if (quitting || !window || window.isDestroyed()) return;
+      void dialog.showMessageBox(window, { type: "error", title: "Support download",
+        message: "The file could not be saved. Choose Download again to retry." }).catch(() => {});
+    },
+  }));
   window.on("close", event => { if (!quitting) { event.preventDefault(); window.hide(); } });
   window.once("ready-to-show", show);
   window.loadURL(config.startUrl).catch(() => {

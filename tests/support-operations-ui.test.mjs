@@ -965,3 +965,53 @@ test("busy capture is ignored and a late foreground read cannot restore another 
   assert.deepEqual(f.controller.getState().timeDrafts, {});
   assert.equal(f.controller.setTimeDraft("SINGLE", currentDraft), false);
 });
+
+
+test("WF03 stopped single and independent interval-review receipts show no-write guidance without retrying a nonexistent intent", async () => {
+  for (const mode of ["SINGLE", "INDEPENDENT"]) for (const errorCode of ["NATIVE_INTERVAL_LIMIT_EXCEEDED", "NATIVE_INTERVAL_REVIEW_REQUIRED"]) {
+    const receipt = { ...started(), mode, status: "needs_review", saveState: "NOT_REQUESTED", verified: false,
+      endedAt: "2026-12-05T09:00:00.000Z", elapsedSeconds: 2049, timesheet: null, errorCode };
+    const f = await timeReady({ handle: path => path.endsWith("/stop") ? receipt : undefined });
+    f.state.time.active = [{ ...started(), mode }]; await f.controller.loadTime();
+    const result = await f.controller.timerAction(receipt.id, "stop");
+    assert.equal(result.endedAt, receipt.endedAt); assert.equal(f.verified.length, 0);
+    assert.match(f.controller.getState().notice, /No ERP write was sent/);
+    const html = renderSupportTime(f.controller.getState());
+    assert.match(html, /data-time-representation-review/); assert.match(html, /Review this timer/);
+    assert.doesNotMatch(html, /data-time-action="(?:reconcile|stop|resume)"|Native ERP confirmation is pending/);
+    const before = f.calls.length;
+    assert.equal(await f.controller.timerAction(receipt.id, "reconcile"), null);
+    assert.equal(await f.controller.timerAction(receipt.id, "stop"), null);
+    assert.equal(f.calls.length, before, "Review cannot dispatch or reconcile a nonexistent native save intent");
+    for (const external of [false, true]) {
+      const retained = f.controller.getState(); retained.time.available = false;
+      if (external) retained.externalTimeTracking = { mode: "EXTERNAL_DEVPULSE_EXISTING", origin: "https://devpulse.abit.ai",
+        url: "https://devpulse.abit.ai/timelog", available: false, ownedTimeWriters: 0, migrationAccepted: false };
+      const retainedHtml = renderSupportTime(retained);
+      assert.match(retainedHtml, /No ERP write was sent/);
+      if (external) assert.match(retainedHtml, /Continue your time tracking in DevPulse/);
+      assert.doesNotMatch(retainedHtml, /data-time-action="reconcile"|Verify retained result/);
+    }
+  }
+});
+test("WF03 a review error code alone never labels a dispatched, ambiguous or incomplete receipt as no-write", async () => {
+  const exact = { ...started(), mode: "SINGLE", status: "needs_review", saveState: "NOT_REQUESTED", verified: false,
+    endedAt: "2026-12-05T09:00:00.000Z", elapsedSeconds: 2049, timesheet: null, errorCode: "NATIVE_INTERVAL_LIMIT_EXCEEDED" };
+  for (const patch of [{ saveState: "PENDING" }, { saveState: "DISPATCHED" }, { saveState: "UNCERTAIN" },
+    { verified: true }, { timesheet: "TS-EXISTING" }, { endedAt: null }, { endedAt: "invalid" },
+    { errorCode: "OTHER_ERROR" }, { mode: "SHARED" }, { status: "syncing" }]) {
+    const f = await timeReady(); f.state.time.active = [{ ...exact, ...patch }]; await f.controller.loadTime();
+    const html = renderSupportTime(f.controller.getState());
+    assert.doesNotMatch(html, /No ERP write was sent|data-time-representation-review/);
+    assert.match(html, /data-time-action="reconcile"/);
+  }
+});
+
+test("WF03 background transition to a known interval-review state does not instruct ERP reconciliation", async () => {
+  const f = await timeReady();
+  f.state.time.active = [{ ...started(), mode: "SINGLE", status: "needs_review", saveState: "NOT_REQUESTED",
+    verified: false, endedAt: "2026-12-05T09:00:00.000Z", timesheet: null, errorCode: "NATIVE_INTERVAL_REVIEW_REQUIRED" }];
+  await f.controller.refreshTime();
+  assert.match(f.controller.getState().timeSyncNotice, /No ERP write was sent/);
+  assert.doesNotMatch(renderSupportTime(f.controller.getState()), /Use Verify ERP result|data-time-action="reconcile"/);
+});

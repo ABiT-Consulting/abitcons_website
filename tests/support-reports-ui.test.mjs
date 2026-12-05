@@ -120,3 +120,24 @@ test("an invalid new date range invalidates the previous export and identity cha
   assert.equal(f.controller.getState().filters,null);
   assert.equal(f.controller.getState().validationError,null);
 });
+
+
+test("native report cancellation is not an export success and a late save cannot acknowledge a different identity", async () => {
+  let resolveSave, receipt = { state: "canceled", saved: false };
+  const report = { complete: true, erpSite: SITE, erpUser: USER, reportScope: "OWN", filters,
+    entries: [], totals: {}, reportId: "native-save-fixture", reportHash: "a".repeat(64) };
+  const controller = createSupportReportsController({ request: async () => null,
+    download: async () => ({ blob: new Blob(["native-report-fixture"]), reportHash: report.reportHash }),
+    onDownload: () => receipt === null ? new Promise(done => { resolveSave = done; }) : receipt });
+  controller.setIdentity(identity(), "session"); assert.equal(controller.acceptReport(report), true);
+  assert.equal(await controller.exportReport("CSV"), false);
+  assert.equal(controller.getState().error, ""); assert.ok(controller.getState().report);
+  receipt = { state: "requested", saved: false };
+  assert.equal(await controller.exportReport("PDF"), true, "Browser request is accepted without claiming a disk save");
+  receipt = null; const pending = controller.exportReport("CSV");
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(typeof resolveSave, "function");
+  controller.setIdentity({ ...identity(), erpUser: "other@test" }, "new-session");
+  resolveSave({ state: "saved", saved: true });
+  assert.equal(await pending, undefined); assert.equal(controller.getState().report, null);
+});

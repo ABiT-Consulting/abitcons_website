@@ -25,7 +25,8 @@ export function validateInternalDistribution(input, configuration, now = Date.no
   });
   if (config.reviewId !== input.reviewId || config.reviewedBy !== input.reviewedBy ||
       config.expiresAt !== new Date(Date.parse(input.expiresAt)).toISOString() ||
-      config.startPath !== "/#support-portal" || config.externalOrigins.length) {
+      config.startPath !== "/#support-portal" || config.externalOrigins.length !== 1 ||
+      config.externalOrigins[0] !== "https://erp.abit.ai") {
     throw new Error("Internal distribution and fixed Support package review differ.");
   }
   return Object.freeze({ ...input });

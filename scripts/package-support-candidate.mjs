@@ -215,13 +215,13 @@ export function packageSupportCandidate({root,output,pwaArtifact,validationManif
     records.set(path,{bytes,origin,sha256:hash(bytes)});
   };
   for(const path of tracked.filter(p=>p.startsWith("server/")||p.startsWith("platforms/support-dev/")||
-    ["package.json","package-lock.json","scripts/package-support-candidate.mjs","scripts/install-support-backend.mjs","docs/support-v2/W16-release-runbook.md","docs/support-v2/W16-release-evidence-template.json"].includes(p))){
+    ["package.json","package-lock.json","scripts/package-support-candidate.mjs","scripts/install-support-backend.mjs","scripts/support-v2-migration.mjs","docs/support-v2/W16-release-runbook.md","docs/support-v2/W16-release-evidence-template.json"].includes(p))){
     if(path==="platforms/support-dev/.gitignore")continue;
     if(!safe(path)||forbidden(path)||path.includes("/dist/")||path.includes("/build/")||(!SOURCE.has(extname(path)) && !(path.startsWith("server/vendor/support-pdf/") && extname(path) === ".ttf")))fail("Tracked runtime tree contains an unapproved or private path.");
     add(path,regular(join(root,path)),"git:"+ci.sourceCommit);
   }
   for(const required of["server/index.js","server/erp-support.js","server/vendor/devpulse/pdf-lib.cjs","platforms/support-dev/runtime-policy.cjs",
-    "package.json","package-lock.json","scripts/package-support-candidate.mjs","scripts/install-support-backend.mjs","docs/support-v2/W16-release-runbook.md",...CONFIGS])if(!records.has(required))fail("Required tracked runtime component is missing.");
+    "package.json","package-lock.json","scripts/package-support-candidate.mjs","scripts/install-support-backend.mjs","scripts/support-v2-migration.mjs","docs/support-v2/W16-release-runbook.md",...CONFIGS])if(!records.has(required))fail("Required tracked runtime component is missing.");
   for(const p of CONFIGS)disabled(records.get(p).bytes);
   const pkg=JSON.parse(records.get("package.json").bytes),lock=JSON.parse(records.get("package-lock.json").bytes);
   if(pkg.type!=="module"||pkg.scripts?.start!=="node server/index.js"||lock.lockfileVersion!==3||lock.name!==pkg.name||

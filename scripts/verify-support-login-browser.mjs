@@ -26,6 +26,8 @@ const record = { schemaVersion: "support-login-browser-v1", sourceCommit: proces
     actualBundledApplication: true, nativeErpAcceptance: false, realCredentialsUsed: false,
     thresholds: { shellVisibleWithinMs: 250, controlledDashboardWithinMs: 5000, slowStatusAfterMs: 5000 },
     checks: [], timings: {}, screenshots: [], passed: false } };
+const publicSurface = record.publicSurface = { schemaVersion: "support-public-surface-v1", synthetic: true,
+  actualBundledApplication: true, checks: [], passed: false };
 const immediateLoginUx = record.immediateLoginUx;
 const identityBoundary = record.identityBoundary = { schemaVersion: "support-identity-boundary-v1",
   synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
@@ -368,6 +370,12 @@ try {
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await wait(value => value.ready === "complete" && value.state === "signed-out" && value.form, "Initial login");
     await watchGuest(); await capture("desktop-signed-out"); check("Initial login form remains visible and usable");
+    const checkSupportHero = async label => {
+      const value = await evaluate(`(()=>{const photo=document.querySelector("[data-photo-image]");return{support:document.documentElement.classList.contains("support-host"),present:!!photo,src:photo?.getAttribute("src"),current:photo?.currentSrc||"",requests:performance.getEntriesByType("resource").filter(e=>e.name.startsWith("https://images.unsplash.com/")||e.name.startsWith("https://www.nasa.gov/")).length}})()`);
+      assert.deepEqual(value,{support:true,present:true,src:null,current:"",requests:0});
+      publicSurface.checks.push({label,passed:true});
+    };
+    await checkSupportHero("Guest Support requests no hidden marketing hero image");
 
     state.signInGate = barrier(); state.overviewGate = barrier(); state.personalGate = barrier();
     const beforeSignIn = count("/api/signin"), beforeOverview = count("/api/support/overview");
@@ -868,6 +876,8 @@ try {
     draftCheck("Blocked browser storage cannot crash login/theme; verified tab-only access is labelled and logout still revokes its server session");
     await call("Emulation.setTimezoneOverride",{timezoneId:"Asia/Dubai"});
     assert.equal(draftJourney.checks.length,10);draftJourney.passed=true;
+    await checkSupportHero("Support still requests no hidden marketing hero after all authenticated workflows");
+    assert.equal(publicSurface.checks.length,2);publicSurface.passed=true;
     state.draftRegression=false;state.attachmentRegression=false;state.timeActive=[];state.draftManualHistory=[];
 
     // Deliberately exceed the soft deadline separately from the controlled <=5s dashboard case.
@@ -927,5 +937,5 @@ try {
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, publicSurfaceChecks: publicSurface.checks.length, synthetic: true }));
 }

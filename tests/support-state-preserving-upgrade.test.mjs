@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { verifySupportTimesheet } from "../server/support-time-writer.js";
-import { probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportWhatsAppReferenceAmendment, validateSupportWhatsAppPausedSettings, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
+import { validateClientIntakeRecoveryReceipt } from "../scripts/support-v2-migration.mjs";
+import { supportUpgradeClientIntakeRecoveryInput, probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportWhatsAppReferenceAmendment, validateSupportWhatsAppPausedSettings, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -1078,4 +1079,157 @@ test("actual read-only settings gate denies switch/revision/metadata races witho
   ]);
   assert.equal(JSON.stringify({ row, expected }), original);
   assert.equal(validateSupportWhatsAppPausedSettings(expected).workerEnabled, false);
+});
+
+const syntheticUpgradeRecoveryReceipt = () => ({
+  version: 1, purpose: "SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY", schema: "support_client_intake",
+  store: "SUPPORT_SESSION_DB", reviewed: true,
+  candidate: { sourceRevision: SOURCE, buildId: 12002, artifactDigest: HASH },
+  prior: { sourceRevision: PRIOR, buildId: 12001 }, beforeVersion: 1, afterVersion: 2,
+  candidateReopenVerified: true, priorSourceReopenCompatible: false, priorRefusalPreservesState: true,
+  automaticDatabaseRestore: false, automaticPriorRestart: false, reviewedBy: "synthetic-upgrade-test",
+  reviewedAt: new Date(NOW - 1000).toISOString(), expiresAt: new Date(NOW + 3600000).toISOString(),
+  rehearsalEvidenceSha256: "e".repeat(64),
+  recoveryArtifact: { sourceRevision: SOURCE, buildId: 12002, artifactDigest: HASH,
+    supportedSchemaVersions: [2], reopenVerified: true, testEvidenceSha256: "f".repeat(64) },
+});
+
+test("upgrade schema recovery binds the same sealed config and rollback receipt to exact candidate and prior builds", () => {
+  const receipt = syntheticUpgradeRecoveryReceipt();
+  const input = { upgrade: plan(), configuration: { deployment: { rollback: { clientIntakeSchemaCompatibility: receipt } } },
+    rollbackReview: { clientIntakeSchemaCompatibility: structuredClone(receipt) } };
+  const original = structuredClone(input);
+  const prepared = supportUpgradeClientIntakeRecoveryInput(input);
+  assert.deepEqual(prepared.candidate, receipt.candidate);
+  assert.deepEqual(prepared.prior, receipt.prior);
+  const result = validateClientIntakeRecoveryReceipt({ ...prepared, now: NOW });
+  assert.equal(result.requiredSchemaVersion, 2);
+  assert.equal(result.priorSourceReopenCompatible, false);
+  assert.equal(result.priorRestartAllowed, false);
+  assert.equal(result.automaticDatabaseRestore, false);
+  assert.deepEqual(input, original);
+  for (const edit of [
+    value => { delete value.configuration.deployment.rollback.clientIntakeSchemaCompatibility; },
+    value => { delete value.rollbackReview.clientIntakeSchemaCompatibility; },
+    value => { value.rollbackReview.clientIntakeSchemaCompatibility.rehearsalEvidenceSha256 = "a".repeat(64); },
+    value => { value.upgrade.prior.sourceRevision = "c".repeat(40); },
+    value => { value.upgrade.prior.buildId++; },
+    value => { value.upgrade.artifactDigest = "c".repeat(64); },
+    value => { value.upgrade.buildId++; },
+  ]) {
+    const changed = structuredClone(input); edit(changed);
+    assert.throws(() => validateClientIntakeRecoveryReceipt({
+      ...supportUpgradeClientIntakeRecoveryInput(changed), now: NOW,
+    }), { code: "CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED" });
+  }
+});
+
+// The actual embedded gate is executed only by Azure against isolated SQLite fixtures.
+// Production owner IDs remain asserted at the call boundary; only the fixture file owner is substituted.
+function pythonMessagingStoreProof(cases) {
+  const source = readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs", import.meta.url), "utf8");
+  const mark = "const LEDGER_PROOF=String.raw" + String.fromCharCode(96);
+  const begin = source.indexOf(mark), end = source.indexOf("\ntry:main()", begin);
+  assert.ok(begin >= 0 && end > begin);
+  const python = source.slice(begin + mark.length, end);
+  const harness = String.raw`
+import tempfile
+cases=json.loads(sys.stdin.read())
+outputs=[]
+fixture_now=${NOW}
+now=lambda:fixture_now
+production_regular=regular
+def fixture_regular(path,uid,private=True,max_bytes=1073741824):
+ require(uid in[0,999],'TEST_UNEXPECTED_OWNER')
+ return production_regular(path,os.getuid(),private,max_bytes)
+regular=fixture_regular
+original_connect=sqlite3.connect
+for case in cases:
+ with tempfile.TemporaryDirectory(prefix='support-settings-proof-')as temporary:
+  ROOT=pathlib.Path(temporary);STATE=ROOT/'state';STATE.mkdir(mode=0o700)
+  evidence=ROOT/'evidence';evidence.mkdir(mode=0o700)
+  row=dict(case['row'])
+  paths={name:STATE/name for name in['portal.sqlite','sessions.sqlite']}
+  def initialize(path,settings):
+   db=original_connect(path)
+   try:
+    if settings is not None:
+     db.execute('CREATE TABLE support_messaging_settings(erp_site TEXT PRIMARY KEY,revision INTEGER NOT NULL,whatsapp_enabled INTEGER NOT NULL,email_enabled INTEGER NOT NULL,worker_enabled INTEGER NOT NULL,updated_ms INTEGER NOT NULL,updated_by TEXT NOT NULL)')
+     db.execute('INSERT INTO support_messaging_settings VALUES(?,?,?,?,?,?,?)',tuple(settings[k]for k in['erp_site','revision','whatsapp_enabled','email_enabled','worker_enabled','updated_ms','updated_by']))
+    if path.name=='sessions.sqlite'and case.get('worker'):
+     db.execute('CREATE TABLE support_messaging_worker_ownership(erp_site TEXT PRIMARY KEY,worker_id TEXT,lease_until INTEGER)')
+     worker=case['worker'];db.execute('INSERT INTO support_messaging_worker_ownership VALUES(?,?,?)',(SITE,worker['workerId'],worker['leaseUntil']))
+    db.commit()
+   finally:db.close()
+   path.chmod(0o600)
+  initialize(paths['portal.sqlite'],case.get('portalRow'))
+  initialize(paths['sessions.sqlite'],None if case.get('missingSessionSettings')else{**row,**case.get('sessionPatch',{})})
+  prepared={'erpSite':SITE,'revision':row['revision'],'whatsappEnabled':False,'emailEnabled':False,'workerEnabled':False,'rowSha256':sha(canonical(row))}
+  preflight={'capturedAt':datetime.datetime.fromtimestamp((fixture_now-case.get('ageMs',0))/1000,datetime.timezone.utc).isoformat(),
+   'settings':prepared,'workerOwnership':{'priorWorkerId':case.get('expectedWorkerId')}}
+  proof_path=evidence/('support-whatsapp-preflight-12002-'+('a'*8)+'.json')
+  proof_path.write_bytes(canonical(preflight));proof_path.chmod(0o600)
+  planned={'buildId':12002,'sourceRevision':'a'*40,'messagingReferenceAmendment':{'preflightPath':str(proof_path),'preflightSha256':sha(proof_path.read_bytes())},
+   'expectedState':{'files':{'sessions.sqlite':identity(paths['sessions.sqlite'])}}}
+  if case.get('wrongIdentity'):planned['expectedState']['files']['sessions.sqlite']['inode']='0'
+  if case.get('noAmendment'):del planned['messagingReferenceAmendment']
+  hashes={name:sha(path.read_bytes())for name,path in paths.items()}
+  stores=[];readonly_checks=[]
+  def read_only_connect(path,*args,**kwargs):
+   require(kwargs.get('uri')is True and str(path).endswith('?mode=ro'),'TEST_NOT_READ_ONLY')
+   require(str(path)in{p.as_uri()+'?mode=ro'for p in paths.values()},'TEST_UNEXPECTED_DATABASE')
+   stores.append(pathlib.Path(str(path).split('?')[0]).name)
+   db=original_connect(path,*args,**kwargs)
+   try:db.execute('CREATE TABLE forbidden_write_probe(id INTEGER)')
+   except sqlite3.OperationalError as error:
+    require('readonly'in str(error).lower(),'TEST_UNEXPECTED_WRITE_FAILURE');readonly_checks.append(True)
+   else:raise RuntimeError('TEST_WRITE_WAS_ALLOWED')
+   return db
+  sqlite3.connect=read_only_connect
+  try:
+   value=messaging_pause(planned)
+   result={'ok':True,'value':value}
+  except Exception as error:result={'ok':False,'code':str(error)}
+  finally:sqlite3.connect=original_connect
+  result.update({'stores':stores,'readOnlyChecks':len(readonly_checks),
+   'unchanged':all(sha(path.read_bytes())==hashes[name]for name,path in paths.items())})
+  outputs.append(result)
+print(json.dumps(outputs))
+`;
+  return JSON.parse(execFileSync("python3", ["-c", python + harness], {
+    input: JSON.stringify(cases), encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"],
+  }));
+}
+
+test("actual WhatsApp upgrade gate reads only the session workflow store and preserves both SQLite files", () => {
+  const f = whatsappFixture(), row = f.settingsRow;
+  const cases = [
+    { row },
+    { row, portalRow: { ...row, whatsapp_enabled: 1, worker_enabled: 1 } },
+    { row, portalRow: row, sessionPatch: { whatsapp_enabled: 1 } },
+    { row, portalRow: row, missingSessionSettings: true },
+    { row, worker: { workerId: "fixture-worker", leaseUntil: NOW }, expectedWorkerId: "fixture-worker" },
+    { row, worker: { workerId: "fixture-worker", leaseUntil: NOW + 1 }, expectedWorkerId: "fixture-worker" },
+    { row, worker: { workerId: "fixture-worker", leaseUntil: NOW }, expectedWorkerId: "another-worker" },
+    { row, wrongIdentity: true },
+    { row, ageMs: 900001 },
+    { row, sessionPatch: { erp_site: "https://foreign.fixture.test" } },
+    { row, noAmendment: true },
+  ];
+  const results = pythonMessagingStoreProof(cases);
+  for (const index of [0, 1, 4]) {
+    assert.equal(results[index].ok, true);
+    assert.deepEqual(results[index].value, f.preflight.settings);
+    assert.deepEqual(results[index].stores, ["sessions.sqlite"]);
+    assert.equal(results[index].readOnlyChecks, 1);
+  }
+  for (const [index, code] of [
+    [2, "WHATSAPP_SETTINGS_NOT_PAUSED"], [3, "WHATSAPP_SETTINGS_SCHEMA_INVALID"],
+    [5, "WHATSAPP_WORKER_ALREADY_ACTIVE"], [6, "WHATSAPP_WORKER_OWNER_CHANGED"],
+    [7, "WHATSAPP_SETTINGS_STORE_CHANGED"], [8, "WHATSAPP_PREFLIGHT_STALE"],
+    [9, "WHATSAPP_SETTINGS_ROW_REQUIRED"],
+  ]) { assert.equal(results[index].ok, false); assert.equal(results[index].code, code); }
+  assert.deepEqual(results[10], { ok: true, value: null, stores: [], readOnlyChecks: 0, unchanged: true });
+  assert.ok(results.every(result => result.unchanged));
+  assert.ok(results.every(result => result.stores.every(name => name === "sessions.sqlite")));
 });

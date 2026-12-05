@@ -2,7 +2,7 @@ import { resolveSupportTimeIdentity, allowNullableSupportEmployee } from "./supp
 import { verifiedSupportWriterOwnership, assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 import { TimeSessionService } from "./vendor/devpulse/time-session-service.mjs";
-import { createSupportTimeIntentWriter } from "./support-time-writer.js";
+import { createSupportTimeIntentWriter, MAX_SUPPORT_NATIVE_TIME_ROWS } from "./support-time-writer.js";
 export { verifySupportTimesheet } from "./support-time-writer.js";
 
 // Adapt the existing DevPulse state machine, not a second timesheet ledger.
@@ -479,6 +479,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       assertLocalMutation(scope);
       assertAssignmentResumeAllowed(scope, id);
       assertAssignmentEligibility(scope, b.task_id, proof.assignment);
+      if (store.segments(id).filter(segment => segment.to_ms > segment.from_ms).length >= MAX_SUPPORT_NATIVE_TIME_ROWS) {
+        throw Object.assign(new Error("This timer has reached the recorded-interval limit. Stop and save it before continuing work."),
+          { status: 409, code: "NATIVE_INTERVAL_LIMIT_REACHED" });
+      }
       const result = callback();
       db.prepare("UPDATE sessions SET ended_ms=NULL,error_code=NULL WHERE id=? AND user=? AND status='running'")
         .run(id, scope.erpUser);
@@ -519,7 +523,20 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
       if (previous) return { existing: true };
       const result = callback();
       if (result.missing || result.invalid) fail(409, "Only a running or paused timer can be stopped.");
-      const intent = makeIntent(scope, b, result.segments);
+      let intent;
+      try { intent = makeIntent(scope, b, result.segments); }
+      catch (error) {
+        // Pure preparation has not recorded or dispatched a native intent. Commit
+        // the stopped clock and every original interval so time cannot keep growing.
+        const code = error?.code === "NATIVE_INTERVAL_LIMIT_EXCEEDED"
+          ? "NATIVE_INTERVAL_LIMIT_EXCEEDED" : "NATIVE_INTERVAL_REVIEW_REQUIRED";
+        db.prepare("UPDATE sessions SET status='needs_review',error_code=?,updated_ms=? WHERE id=? AND user=? AND status='syncing'")
+          .run(code, now(), b.session_id, scope.erpUser);
+        audit(scope, b.session_id, "NATIVE_INTENT_NOT_PREPARED", code);
+        return result;
+      }
+      // Ownership, database and immutable-intent failures must still roll back;
+      // they are not proof that pure preparation safely retained the stop.
       nativeWriter.record(scope, { sessionId: b.session_id, ...intent });
       audit(scope, b.session_id, "SAVE_INTENT_FROZEN", sha(JSON.stringify(intent.body)));
       return result;
@@ -557,9 +574,15 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     const scope = scopeOf(raw), b = binding(scope, id);
     await validate(scope, "stop", { binding: b });
     assertAssignmentSaveAllowed(scope, id);
-    if (["completed", "discarded"].includes(store.get(id, scope.erpUser).status)) return dto(scope, store.get(id, scope.erpUser));
-    if (!saved(id)) freeze(scope, b);
+    const row = store.get(id, scope.erpUser);
+    if (["completed", "discarded"].includes(row.status)) return dto(scope, row);
+    if (!saved(id)) {
+      if (row.status === "needs_review" && row.active_since_ms === null && row.ended_ms !== null &&
+          ["NATIVE_INTERVAL_LIMIT_EXCEEDED", "NATIVE_INTERVAL_REVIEW_REQUIRED"].includes(row.error_code)) return dto(scope, row);
+      freeze(scope, b);
+    }
     const intent = saved(id);
+    if (!intent) return dto(scope, store.get(id, scope.erpUser));
     if (intent.state === "ZERO_DURATION") {
       if (store.get(id, scope.erpUser).status === "syncing") store.discardEmpty(id, scope.erpUser);
       return dto(scope, store.get(id, scope.erpUser));

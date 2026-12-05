@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { createSupportTimeIntentWriter, verifySupportTimesheet } from "../server/support-time-writer.js";
+import { createSupportTimeIntentWriter, verifySupportTimesheet, MAX_SUPPORT_NATIVE_TIME_ROWS } from "../server/support-time-writer.js";
 const SITE = "https://erp.fixture.test", USER = "engineer@example.test";
 const CTX = { erpSite: SITE, erpUser: USER };
 const SCHEMA = { erpSite: SITE, timeZone: "America/Adak", hoursPrecision: 3, revision: "fixture-adak3" };
@@ -226,4 +226,19 @@ test("six-decimal uncertain native save reconciles read-only without reposting o
   assert.deepEqual(immutable(), before);
   assert.equal((await f.writer.reconcile(CTX, "shared-fixture-session")).verified, true);
   assert.equal(reads, 1); assert.equal(f.posted(), 0);
+});
+
+test("native interval limit is rejected during pure preparation and remains enforced when recording a supplied body", t => {
+  const f = fixture(t);
+  const invalidRows = Array.from({ length: MAX_SUPPORT_NATIVE_TIME_ROWS + 1 }, () => ({}));
+  assert.throws(() => f.writer.prepareIntent(CTX, { nativeSchema: SCHEMA, company: "C", employee: "EMP",
+    correlation: "[Support oversized fixture]", rows: invalidRows }),
+    { status: 422, code: "NATIVE_INTERVAL_LIMIT_EXCEEDED" });
+  const supplied = structuredClone(f.input);
+  supplied.body.time_logs = Array.from({ length: MAX_SUPPORT_NATIVE_TIME_ROWS + 1 }, () => supplied.body.time_logs[0]);
+  supplied.segments = Array.from({ length: MAX_SUPPORT_NATIVE_TIME_ROWS + 1 }, () => supplied.segments[0]);
+  supplied.seconds *= MAX_SUPPORT_NATIVE_TIME_ROWS + 1;
+  assert.throws(() => f.writer.record(CTX, { sessionId: "oversized-supplied-intent", ...supplied }), { status: 422 });
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM support_timer_saves").get().n, 0);
+  assert.equal(f.posted(), 0);
 });

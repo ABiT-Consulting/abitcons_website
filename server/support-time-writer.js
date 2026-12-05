@@ -2,6 +2,8 @@ import { normalizeSupportTimeIdentityPolicy, matchesSupportTimesheetOwner } from
 import { verifiedSupportWriterOwnership, assertSupportLocalTimeMutation } from "./support-dev-ledger-ownership.js";
 import { createHash } from "node:crypto";
 
+export const MAX_SUPPORT_NATIVE_TIME_ROWS = 2048;
+
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const num = value => typeof value === "number" || typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
@@ -135,6 +137,10 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
         !valid(input.correlation) || !Array.isArray(input.rows)) {
       fail(422, "Invalid native time allocation.");
     }
+    if (input.rows.length > MAX_SUPPORT_NATIVE_TIME_ROWS) {
+      throw Object.assign(new Error("Too many recorded intervals for one native time save."),
+        { status: 422, code: "NATIVE_INTERVAL_LIMIT_EXCEEDED" });
+    }
     const segments = input.rows.map(row => ({ fromMs: row.fromMs, toMs: row.toMs }));
     const lines = input.rows.map((row, index) => {
       const segment = segments[index], seconds = (segment.toMs - segment.fromMs) / 1000;
@@ -176,7 +182,7 @@ export function createSupportTimeIntentWriter({ db, erpSite, now = Date.now, pro
     const nativeSchema = schemaValue(input.nativeSchema);
     if (!body || body.doctype !== "Timesheet" || body.docstatus !== 0 || !valid(body.company) ||
         body.user !== scope.erpUser || (body.employee === null ? nativeSchema.identity?.employeeRequired !== false : !valid(body.employee)) ||
-        !Array.isArray(body.time_logs) || body.time_logs.length > 2048) {
+        !Array.isArray(body.time_logs) || body.time_logs.length > MAX_SUPPORT_NATIVE_TIME_ROWS) {
       fail(422, "Only a canonically attributed Draft Timesheet intent may be recorded.");
     }
     if (!Array.isArray(input.segments) || input.segments.length !== body.time_logs.length) fail(422, "Native UTC segment proof is required.");

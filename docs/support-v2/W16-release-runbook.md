@@ -181,6 +181,18 @@ Trigger rollback review on incorrect Client visibility, role/tenant leak, native
 
 W14 provides a private clone rehearsal, not a live restore command. Use its exact documented engine-specific input/output manifest and original-readback procedure. No production backup path, restore command or RPO/RTO is invented here.
 
+### Client intake schema 2 recovery — 5 December 2026 candidate
+
+B09 upgrades `support_client_intake_schema` from 1 to 2 in the existing `SUPPORT_SESSION_DB`. It clears only attachment bytes whose exact persisted native receipt, accepted ticket scope, canonical base64, size and SHA-256 are verified. Native File IDs, content hashes, metadata, request identity and audit history remain unchanged. Unresolved or inconsistent uploads retain their payloads. This is logical payload removal; it is not a claim that historical backups or SQLite storage pages were securely erased.
+
+The production prior source `5ccb5ece927480a80cb292e9864f605b5bd7554e` (build 10976) and branch prior `681136059d0ef104e304c849e4cee522fae35132` accept schema 1 only. Their exact intake-factory source hashes are respectively `dcee714489a87ede56a8e6adc35009e0f58b5400c82092f35b54a9591a767919` and `f61efbba224ced94095067143565644a622ec8a51459c2c526298b85fced4ffe`. Azure regression fixtures load those pinned factories against isolated upgraded stores and must prove controlled refusal without schema/table changes or provider dispatch. This proof concerns the intake factory; it does not authorize starting the entire old server against migrated state.
+
+Before future activation, the exact rollback review and `deployment.rollback.clientIntakeSchemaCompatibility` must contain the same reviewed `SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY` receipt. `validateClientIntakeRecoveryReceipt` binds the candidate source/build/artifact, prior source/build, observed before/after schema versions, successful candidate reopen, controlled prior-source refusal when incompatible, rehearsal evidence hash and a tested schema-2-compatible recovery artifact. The receipt expires within 24 hours. Missing, expired, mismatched, schema-1-only or unreviewed recovery evidence must stop release preparation before any service is stopped.
+
+The rehearsal reports only the candidate clone facts it actually verifies. Its prior-source compatibility and recovery-artifact fields remain pending until separately bound evidence is reviewed; a successful clone migration does not manufacture production approval or a recovery artifact.
+
+Restoring the prior service definition leaves it stopped. It must not be restarted against schema 2 merely because its definition or checksum matches. If activation fails after migration, preserve the migrated store and native receipts, reconcile outcomes, and use the reviewed schema-2-compatible rollback or rollforward artifact. Do not restore an older database, downgrade the schema marker, weaken the immutable guard or restore purged bytes to make an incompatible binary start. The source fix and Azure candidate validation do not activate this migration in production.
+
 ## 10. Operations and temporary-access cleanup
 
 Assign named owners before handover for: deployment/runtime; ERP assignment/time integration; application catalog/role review; messaging/outbox/inbound cursor; relay/speech; platform updates/signing; backup/recovery; staffed time/message exceptions. These are operational responsibilities, not new product roles.

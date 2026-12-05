@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   SUPPORT_LOGIN_MAX_LENGTH, SUPPORT_PASSWORD_MAX_LENGTH,
   parseSupportRequestUrl, resolveSupportStaticFile, serveSupportStatic,
-  supportPublicBuildInfo, supportPublicHttpsRedirect, supportSigninCredentials,
+  supportPublicBuildInfo, supportPublicHttpsRedirect, supportSigninCredentials, renderSupportPortalIndex,
 } from "../server/support-http-boundary.js";
 
 const credentials = (login, password = "correct horse battery staple") => ({ login, password });
@@ -341,4 +342,76 @@ test("S01 canonical and aliased API prefixes preserve opaque slash, percent and 
       assert.equal(decodeURIComponent(match[1]), id);
     }
   }
+});
+
+
+test("FE13 production Support serves its canonical metadata in source HTML while ordinary marketing stays unchanged", async t => {
+  const { root } = fixture(t), source = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  writeFileSync(join(root, "index.html"), source);
+  let reviewedOrigin = "https://support.abit.ai";
+  const origin = await staticServer(t, root, html => renderSupportPortalIndex(html, reviewedOrigin));
+  for (const target of ["https://support.abit.ai", "https://support.abitcons.com"]) {
+    reviewedOrigin = target;
+    const response = await fetch(origin + "/"); assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.equal((html.match(/<link\b[^>]*rel="canonical"/g) || []).length, 1);
+    assert.ok(html.includes('<link rel="canonical" href="' + target + '/">'));
+    assert.ok(html.includes('<meta property="og:url" content="' + target + '/">'));
+    assert.match(html, /<title>ABIT Care \| Support Portal<\/title>/);
+    assert.match(html, /name="description" content="Sign in to ABIT Care/);
+    assert.doesNotMatch(html, /<link rel="canonical" href="https:\/\/abitcons\.com\//);
+    assert.equal(html.slice(html.indexOf("<body")), source.slice(source.indexOf("<body")), "Runtime metadata cannot rewrite application content");
+    assert.equal(Number(response.headers.get("content-length")), Buffer.byteLength(html));
+    const head = await fetch(origin + "/", { method: "HEAD" }); assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), response.headers.get("content-length")); assert.equal(await head.text(), "");
+  }
+  reviewedOrigin = "https://abitcons.com";
+  assert.equal(await (await fetch(origin + "/")).text(), source);
+  for (const bad of ["https://support.abit.ai.foreign.test", "http://support.abit.ai", "https://user@support.abit.ai", "https://support.abit.ai/path"])
+    assert.equal(renderSupportPortalIndex(source, bad), source);
+  assert.throws(() => renderSupportPortalIndex("<body>invalid entry</body>", "https://support.abit.ai"),
+    rejectWith(503, "SUPPORT_INDEX_INVALID"));
+});
+
+test("S04 all eleven retired WordPress exports return valid 410 JSON for directory, index, encoded and HEAD requests", async t => {
+  const publicDir = fileURLToPath(new URL("../public", import.meta.url)), origin = await staticServer(t, publicDir);
+  const expected = { code: "SUPPORT_LEGACY_EXPORT_RETIRED", error: "This archived WordPress page export is no longer available." };
+  for (const id of ["38817", "39087", "39488", "39492", "39493", "39494", "39495", "40487", "40549", "41032", "41035"]) {
+    assert.deepEqual(JSON.parse(readFileSync(join(publicDir, "wp-json/wp/v2/pages", id, "index.html"), "utf8")), expected);
+    for (const suffix of ["", "/", "/index.html?context=edit"]) {
+      const response = await fetch(origin + "/wp-json/wp/v2/pages/" + id + suffix);
+      assert.equal(response.status, 410); assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff"); assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("set-cookie"), null); assert.deepEqual(await response.json(), expected);
+    }
+    const head = await fetch(origin + "/wp-json/wp/v2/pages/" + id + "/index.html", { method: "HEAD" });
+    assert.equal(head.status, 410); assert.equal(await head.text(), ""); assert.ok(Number(head.headers.get("content-length")) > 0);
+  }
+  const encoded = await fetch(origin + "/%77p-json/wp/v2/pages/%33%38%38%31%37/index.html");
+  assert.equal(encoded.status, 410); assert.deepEqual(await encoded.json(), expected);
+  assert.equal((await fetch(origin + "/wp-json/wp/v2/pages/999999/index.html")).status, 404);
+  assert.equal((await fetch(origin + "/wp-json/wp/v2/pages/38817/index.html/more")).status, 404);
+  const post = await fetch(origin + "/wp-json/wp/v2/pages/38817/", { method: "POST", body: "{}" });
+  assert.equal(post.status, 405); assert.equal(post.headers.get("allow"), "GET, HEAD");
+});
+
+test("S03 the exact encoded article alias serves its existing document without a generic decoding fallback", async t => {
+  const publicDir = fileURLToPath(new URL("../public", import.meta.url)), origin = await staticServer(t, publicDir);
+  const slug = "does-your-business-need-application-development-hire-a-best-app-development-company";
+  const disk = join(publicDir, slug + "%ef%bf%bc", "index.html");
+  for (const escaped of ["%ef%bf%bc", "%EF%BF%BC", "%25ef%25bf%25bc"]) {
+    const route = "/" + slug + escaped + "/index.html";
+    assert.equal(resolveSupportStaticFile(publicDir, route).filePath, disk);
+    const response = await fetch(origin + route); assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.match(await response.text(), /Does your Business need Application Development/);
+  }
+  const directory = await fetch(origin + "/" + slug + "%ef%bf%bc?from=blogs", { redirect: "manual" });
+  assert.equal(directory.status, 308); assert.equal(decodeURIComponent(directory.headers.get("location")), "/" + slug + "\ufffc/?from=blogs");
+  for (const route of ["/" + slug + "%ef%bf%bc-extra/index.html", "/" + slug + "%ef%bf%bc/other.html",
+    "/not-this-article%ef%bf%bc/index.html", "/%61pi/_bootstrap.php"])
+    assert.equal((await fetch(origin + route)).status, 404);
+  const { root, base } = fixture(t), outside = join(base, "private-article"); mkdirSync(outside);
+  writeFileSync(join(outside, "index.html"), "private"); symlinkSync(outside, join(root, slug + "%ef%bf%bc"), "dir");
+  assert.equal(resolveSupportStaticFile(root, "/" + slug + "%ef%bf%bc/index.html").status, 404);
 });

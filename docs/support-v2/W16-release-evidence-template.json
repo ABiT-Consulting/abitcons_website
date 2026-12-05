@@ -140,7 +140,28 @@
     "acceptedErpWritesReconciled": false,
     "restorationMeasuredSeconds": null,
     "rpo": null,
-    "rto": null
+    "rto": null,
+    "clientIntakeSchemaCompatibility": {
+      "version": 1,
+      "purpose": "SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY",
+      "schema": "support_client_intake",
+      "store": "SUPPORT_SESSION_DB",
+      "reviewed": false,
+      "candidate": null,
+      "prior": null,
+      "beforeVersion": null,
+      "afterVersion": 2,
+      "candidateReopenVerified": false,
+      "priorSourceReopenCompatible": null,
+      "priorRefusalPreservesState": null,
+      "automaticDatabaseRestore": false,
+      "automaticPriorRestart": false,
+      "reviewedBy": null,
+      "reviewedAt": null,
+      "expiresAt": null,
+      "rehearsalEvidenceSha256": null,
+      "recoveryArtifact": null
+    }
   },
   "signOffs": {
     "business": {

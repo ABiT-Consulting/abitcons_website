@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,chmodSync,symlinkSync } from "node:fs";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,chmodSync,symlinkSync,readdirSync } from "node:fs";
 import { dirname,join } from "node:path";
 import { tmpdir, hostname, userInfo } from "node:os";
 import { realpathSync, chownSync } from "node:fs";
-import { planSupportBackendInstall } from "../scripts/install-support-backend.mjs";
+import { planSupportBackendInstall, applySupportBackendInstall } from "../scripts/install-support-backend.mjs";
 import { packageSupportCandidate,validateCandidateCi,verifySupportCandidate } from "../scripts/package-support-candidate.mjs";
 const hash=v=>createHash("sha256").update(v).digest("hex");
 const CONFIG={schemaVersion:1,environment:"DEV",reviewed:false,applicationId:"ai.abit.supportportal.dev",origin:"",
@@ -26,6 +27,7 @@ function fixture(t){
   source("server/vendor/devpulse/pdf-lib.cjs","module.exports={};\n");source("platforms/support-dev/runtime-policy.cjs","module.exports={};\n");
   source("scripts/package-support-candidate.mjs","// Synthetic package source fixture\n");
   source("scripts/install-support-backend.mjs","// Synthetic tracked installer fixture; never executed\n");
+  source("scripts/support-v2-migration.mjs","// Synthetic tracked schema review module; never executed\n");
   source("docs/support-v2/W16-release-runbook.md","# Fixture review-only runbook\n");
   for(const path of CONFIGS)source(path,CONFIG);
   const environment={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
@@ -71,13 +73,16 @@ test("W16 packages exact backend/frontend/locked files and same-build disabled P
   assert.equal(profile.bootstrapSha256,hash(readFileSync(join(f.output,"platforms/support-dev/pwa/dist/bootstrap.js"))));
   assert.ok(manifest.files.some(row=>row.path==="package-lock.json"));
   assert.ok(manifest.files.some(row=>row.path==="scripts/install-support-backend.mjs" && row.origin===`git:${f.environment.BUILD_SOURCEVERSION}`));
+  assert.ok(manifest.files.some(row=>row.path==="scripts/support-v2-migration.mjs" && row.origin===`git:${f.environment.BUILD_SOURCEVERSION}`));
 });
-test("W16 a missing tracked backend installer cannot be sealed as a complete candidate",t=>{
-  const f=fixture(t);
-  rmSync(join(f.root,"scripts/install-support-backend.mjs"));
-  f.commit();f.evidence();
-  assert.throws(()=>f.run(),/Required tracked runtime component is missing/);
-  assert.equal(existsSync(f.output),false);
+test("W16 missing backend installer or schema recovery validator cannot be sealed as a complete candidate",t=>{
+  for(const required of ["scripts/install-support-backend.mjs","scripts/support-v2-migration.mjs"]){
+    const f=fixture(t);
+    rmSync(join(f.root,required));
+    f.commit();f.evidence();
+    assert.throws(()=>f.run(),/Required tracked runtime component is missing/);
+    assert.equal(existsSync(f.output),false);
+  }
 });
 test("W16 packaging rejects unauthorized CI definition branch trigger commit and runtime",()=>{
   const valid={TF_BUILD:"True",SYSTEM_DEFINITIONID:"194",BUILD_REASON:"Manual",BUILD_BUILDID:"1234",
@@ -301,6 +306,31 @@ test("W16 removing or changing required compiled VMC root data cannot produce a 
 });
 
 
+
+const syntheticIntakeRecovery = (candidate, now = Date.now()) => ({
+  version: 1, purpose: "SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY", schema: "support_client_intake",
+  store: "SUPPORT_SESSION_DB", reviewed: true, candidate: { ...candidate },
+  prior: { sourceRevision: "b".repeat(40), buildId: 1233 }, beforeVersion: 1, afterVersion: 2,
+  candidateReopenVerified: true, priorSourceReopenCompatible: false, priorRefusalPreservesState: true,
+  automaticDatabaseRestore: false, automaticPriorRestart: false, reviewedBy: "synthetic-install-test",
+  reviewedAt: new Date(now).toISOString(), expiresAt: new Date(now + 3600000).toISOString(),
+  rehearsalEvidenceSha256: "e".repeat(64),
+  recoveryArtifact: { ...candidate, supportedSchemaVersions: [2], reopenVerified: true, testEvidenceSha256: "f".repeat(64) },
+});
+async function withSyntheticInstallerPreflight(probe, action) {
+  const originalExec = childProcess.execFileSync, originalUid = Object.getOwnPropertyDescriptor(process, "getuid");
+  childProcess.execFileSync = (command, args, options) => command === "systemctl"
+    ? probe(args, options) : originalExec(command, args, options);
+  Object.defineProperty(process, "getuid", { ...originalUid, value: () => 0 });
+  syncBuiltinESMExports();
+  try { return await action(); }
+  finally {
+    childProcess.execFileSync = originalExec;
+    Object.defineProperty(process, "getuid", originalUid);
+    syncBuiltinESMExports();
+  }
+}
+
 test("production external-time installation plan never receives ledger access or writer service rights", async t => {
   const f=fixture(t), artifact=f.run(), base=dirname(f.output), state=join(base,"production-state"),
     evidence=join(base,"production-evidence"), environmentFile=join(base,"production.env"), configurationPath=join(base,"production.json");
@@ -331,13 +361,16 @@ test("production external-time installation plan never receives ledger access or
         forwardedHost:"support.abit.ai",forwardedProto:"https",applicationMode:"OWNER_MANAGED_EXISTING_ROUTE",
         clientBaselineAccepted:true},
       rollback:{evidenceSha256:"c".repeat(64),restoreBusinessData:false,nativeReconciliationRequired:true,
-        action:"REMOVE_NEW_UNIT_STOPPED"}}};
+        action:"REMOVE_NEW_UNIT_STOPPED",
+        clientIntakeSchemaCompatibility:syntheticIntakeRecovery({sourceRevision,buildId:artifact.buildId,artifactDigest})}}};
   writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
   if(currentUid===0)for(const path of[state,environmentFile,configurationPath])chownSync(path,serviceUid,serviceGid);
   const plan=planSupportBackendInstall({releaseRoot:f.output,configurationPath});
   assert.equal(plan.timerMode,"EXTERNAL_DEVPULSE_EXISTING");
   assert.equal(plan.ownsTimerWriter,false);
   assert.equal(plan.approvalReady,false);
+  assert.equal(plan.clientIntakeSchemaRecovery.requiredSchemaVersion,2);
+  assert.equal(plan.clientIntakeSchemaRecovery.priorRestartAllowed,false);
   assert.equal(plan.service.split("\n").find(line=>line.startsWith("ReadWritePaths=")),"ReadWritePaths=\""+state+"\"");
   assert.doesNotMatch(plan.service,/timelog|devpulse-watchdog|ledgerRoot/);
   // The actual native parser, without loading/starting/installing any unit. A
@@ -369,6 +402,81 @@ test("production external-time installation plan never receives ledger access or
     writeFileSync(unitPath,broken,{mode:0o600});
     assert.throws(verifyUnit,error=>/not absolute|ignoring/i.test(String(error.stderr)));
   });
+
+  await t.test("schema recovery requires exact reviewed candidate evidence before a plan is usable", () => {
+    const accepted = value.deployment.rollback.clientIntakeSchemaCompatibility;
+    for (const change of [
+      () => { delete value.deployment.rollback.clientIntakeSchemaCompatibility; },
+      () => { value.deployment.rollback.clientIntakeSchemaCompatibility = { ...accepted, afterVersion: 1 }; },
+      () => { value.deployment.rollback.clientIntakeSchemaCompatibility = { ...accepted, candidate: { ...accepted.candidate, artifactDigest: "a".repeat(64) } }; },
+    ]) {
+      change(); writeFileSync(configurationPath, JSON.stringify(value), { mode: 0o600 });
+      assert.throws(() => planSupportBackendInstall({ releaseRoot: f.output, configurationPath }),
+        { code: "CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED" });
+    }
+    value.deployment.rollback.clientIntakeSchemaCompatibility = accepted;
+    value.approval = { releaseId: value.releaseId, sourceRevision, artifactDigest, hostname: hostname(),
+      publicOrigin: value.publicOrigin, approvedBy: "synthetic-install-test", approvedAt: new Date().toISOString(),
+      rollbackVerified: true, acceptanceEvidenceSha256: "d".repeat(64), rollbackEvidenceSha256: "c".repeat(64) };
+    writeFileSync(configurationPath, JSON.stringify(value), { mode: 0o600 });
+  });
+  const approvedPlan = planSupportBackendInstall({ releaseRoot: f.output, configurationPath });
+  const lockPath = join(evidence, ".support-install-" + approvedPlan.serviceName + ".lock");
+  const apply = () => applySupportBackendInstall(approvedPlan, { approvedReleaseId: approvedPlan.releaseId });
+  for (const code of ["ETIMEDOUT", "EIO"]) await t.test("read-only installer preflight " + code + " preserves a receipt and permits a clean retry", async () => {
+    let calls = 0;
+    await withSyntheticInstallerPreflight((args, options) => {
+      calls++;
+      assert.deepEqual(args, ["show", "--property=UnitFileState", "--value", approvedPlan.serviceName]);
+      assert.equal(options.timeout, 3000);
+      throw Object.assign(new Error("Synthetic read-only preflight failure"), { code });
+    }, async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let failure;
+        await assert.rejects(apply(), error => { failure = error; return error.code === code; });
+        assert.equal(existsSync(lockPath), false);
+        const receipt = JSON.parse(readFileSync(failure.receiptPath, "utf8"));
+        assert.equal(receipt.stage, "PREFLIGHT_FAILED");
+        assert.equal(receipt.previousUnitEnabled, null);
+        assert.equal(receipt.productionVerified, false);
+        assert.equal(receipt.nativeReconciliationRequired, false);
+        assert.equal(receipt.clientIntakeSchemaRecovery.requiredSchemaVersion, 2);
+        assert.equal(receipt.clientIntakeSchemaRecovery.priorRestartAllowed, false);
+        assert.equal(receipt.errorCode, code);
+      }
+    });
+    assert.equal(calls, 2);
+  });
+  await t.test("installer cleanup cannot remove a replacement lock owned by another nonce", async () => {
+    const replacement = '{"nonce":"synthetic-other-owner"}';
+    await withSyntheticInstallerPreflight(() => {
+      writeFileSync(lockPath, replacement, { mode: 0o600 });
+      throw Object.assign(new Error("Synthetic preflight interruption"), { code: "EIO" });
+    }, async () => { await assert.rejects(apply(), { code: "EIO" }); });
+    assert.equal(readFileSync(lockPath, "utf8"), replacement);
+    rmSync(lockPath);
+  });
+  await t.test("an existing installer lock refuses activation without service access or an extra receipt", async () => {
+    const existing = '{"nonce":"synthetic-existing-owner"}', before = readdirSync(evidence).sort();
+    writeFileSync(lockPath, existing, { mode: 0o600, flag: "wx" });
+    await withSyntheticInstallerPreflight(() => assert.fail("occupied lock must not reach systemctl"), async () => {
+      await assert.rejects(apply(), { code: "EEXIST" });
+    });
+    assert.equal(readFileSync(lockPath, "utf8"), existing);
+    rmSync(lockPath);
+    assert.deepEqual(readdirSync(evidence).sort(), before);
+  });
+  await t.test("schema recovery review is rechecked at activation before lock creation or service access", async () => {
+    const before = readdirSync(evidence).sort(), realNow = Date.now;
+    await withSyntheticInstallerPreflight(() => assert.fail("expired schema review must not reach systemctl"), async () => {
+      Date.now = () => realNow() + 2 * 3600000;
+      try { await assert.rejects(apply(), { code: "CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED" }); }
+      finally { Date.now = realNow; }
+    });
+    assert.equal(existsSync(lockPath), false);
+    assert.deepEqual(readdirSync(evidence).sort(), before);
+  });
+
   value.deployment.ledgerRoot="/must-not-access/legacy-ledger";
   writeFileSync(configurationPath,JSON.stringify(value),{mode:0o600});
   assert.throws(()=>planSupportBackendInstall({releaseRoot:f.output,configurationPath}),/cannot own or read/);

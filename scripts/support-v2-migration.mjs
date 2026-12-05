@@ -7,7 +7,8 @@ import { createWorkItemRegistry, normalizeErpSite } from '../server/support-work
 import { createApplicationRegistry } from '../server/support-applications.js';
 import { createSupportEnrollmentStore } from '../server/support-enrollments.js';
 import { createInternalTaskWorkflow } from '../server/support-internal-create.js';
-import { createClientIntakeWorkflow } from '../server/support-client-intake.js';
+import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS, clientIntakeFileGuardDigest,
+  clientIntakeRetentionCandidates } from '../server/support-client-intake.js';
 import { createTicketNotificationOutbox } from '../server/support-ticket-outbox.js';
 import { createAssignmentWorkflow } from '../server/support-assignment-workflow.js';
 import { createSupportMessageCommands } from '../server/support-message-commands.js';
@@ -170,26 +171,51 @@ export function captureCandidateSnapshot(db, { erpSite, atMs = Date.now(), basel
     return { keyHash: digest([row.user, row.request_key]), ownerHash: digest([erpSite, row.user]), state: row.status,
       milliseconds: to - from, documentHash: row.timesheet ? digest(row.timesheet) : null };
   });
+  const intakeSchema = get('support_client_intake_schema');
+  const intakeVersion = intakeSchema.length === 1 && safeInteger(intakeSchema[0].singleton) === 1
+    ? safeInteger(intakeSchema[0].version) : null;
+  const intakeGuard = schema.find(item => item.type === 'trigger' && item.name === 'support_client_file_identity_immutable');
+  const intakeColumns = name => tables.find(table => table.name === name)?.columns || [];
+  const eligible = clientIntakeRetentionCandidates({ erpSite, intakes: get('support_client_intakes'),
+    files: get('support_client_intake_files'), tickets: get('support_client_tickets'), audit: get('support_client_intake_audit') });
+  const eligibleRows = new Set(eligible);
+  const clientIntakeRetention = intakeVersion === null ? null : {
+    version: intakeVersion, guardDigest: clientIntakeFileGuardDigest(intakeGuard?.sql),
+    reviewedGuard: [1, 2].includes(intakeVersion) && intakeGuard?.tbl_name === 'support_client_intake_files' &&
+      clientIntakeFileGuardDigest(intakeGuard.sql) === clientIntakeFileGuardDigest(CLIENT_INTAKE_FILE_GUARDS[intakeVersion]),
+    eligibleFileCount: eligible.length,
+    expectedFileRowsDigest: rowDigest(get('support_client_intake_files').map(row => eligibleRows.has(row)
+      ? { ...row, content_base64: '' } : row), intakeColumns('support_client_intake_files')),
+    expectedSchemaRowsDigest: rowDigest(intakeSchema.map(row => ({ ...row,
+      version: typeof row.version === 'bigint' ? 2n : 2 })), intakeColumns('support_client_intake_schema')),
+  };
   const objects = schema.map(({ type, name, tbl_name, sql }) => ({ type, name, table: tbl_name, sqlHash: digest(sql) }));
   const timeGroups = [...groups.values()].sort((a, b) => a.keyHash.localeCompare(b.keyHash));
   const sorted = rows => rows.sort((a, b) => a.keyHash.localeCompare(b.keyHash));
   const result = { version: 1, engine: 'sqlite', boundary: 'CANDIDATE_ONLY', erpSite, atMs, businessRowsEmitted: false,
     schemaDigest: digest(objects), dataDigest: digest(tables.map(table => [table.name, table.count, table.rowDigest])),
-    objects, tables, time: { timeZone: 'Asia/Dubai', groups: timeGroups,
+    objects, tables, clientIntakeRetention, time: { timeZone: 'Asia/Dubai', groups: timeGroups,
       elapsedMilliseconds: timeGroups.reduce((sum, group) => sum + group.milliseconds, 0),
       active: sorted(active), manual: sorted(manual), manualGroups: [...manualGroups.values()].sort((a, b) => a.keyHash.localeCompare(b.keyHash)),
       pendingManualReports: get('support_manual_intakes').filter(row => row.state !== 'RECORDED').length, saveIntents: sorted(saveIntents), nativeReferences: sorted(nativeReferences) },
     visibility: { workItems: taskKeys.size, primaryMappings: primaryKeys.size, unclassified }, flags: [...flags].sort() };
-  result.digest = digest([result.schemaDigest, result.dataDigest, result.time, result.visibility, result.flags]);
+  result.digest = digest([result.schemaDigest, result.dataDigest, result.time, result.visibility, result.flags, clientIntakeRetention]);
   return result;
 }
 
 export function compareCandidatePreservation(before, after) {
   const issues = [], current = new Map(after.tables.map(table => [table.name, table]));
   if (before.erpSite !== after.erpSite || before.atMs !== after.atMs) issues.push('SNAPSHOT_SCOPE_MISMATCH');
+  const retentionBefore = before.clientIntakeRetention, retentionAfter = after.clientIntakeRetention;
+  const retentionTransition = retentionBefore?.reviewedGuard === true && retentionAfter?.reviewedGuard === true &&
+    [1, 2].includes(retentionBefore.version) && retentionAfter.version === 2 &&
+    retentionBefore.guardDigest === clientIntakeFileGuardDigest(CLIENT_INTAKE_FILE_GUARDS[retentionBefore.version]) &&
+    retentionAfter.guardDigest === clientIntakeFileGuardDigest(CLIENT_INTAKE_FILE_GUARDS[2]);
   for (const table of before.tables) {
     const fresh = current.get(table.name);
-    if (!fresh || fresh.count !== table.count || fresh.preservedColumnDigest !== table.rowDigest) issues.push('ROWS_CHANGED:' + table.name);
+    const expected = retentionTransition && table.name === 'support_client_intake_files' ? retentionBefore.expectedFileRowsDigest :
+      retentionTransition && table.name === 'support_client_intake_schema' ? retentionBefore.expectedSchemaRowsDigest : table.rowDigest;
+    if (!fresh || fresh.count !== table.count || fresh.preservedColumnDigest !== expected) issues.push('ROWS_CHANGED:' + table.name);
   }
   // Only existing, audited candidate migrations may change these old schema objects.
   const allowedTables = new Set(['support_client_tickets', 'support_timer_bindings', 'support_timer_saves']);
@@ -197,11 +223,60 @@ export function compareCandidatePreservation(before, after) {
   for (const object of before.objects) {
     const fresh = freshObjects.get(object.type + ':' + object.name);
     const permitted = object.type === 'table' && allowedTables.has(object.name) ||
-      object.type === 'index' && object.name === 'sessions_one_active_user';
+      object.type === 'index' && object.name === 'sessions_one_active_user' ||
+      retentionTransition && retentionBefore.version === 1 && object.type === 'trigger' &&
+        object.name === 'support_client_file_identity_immutable' && fresh?.table === 'support_client_intake_files';
     if ((!fresh || fresh.sqlHash !== object.sqlHash) && !permitted) issues.push('SCHEMA_OBJECT_CHANGED:' + object.name);
   }
   if (digest(before.time) !== digest(after.time)) issues.push('TIME_RECONCILIATION_CHANGED');
   return { preserved: issues.length === 0, issues, beforeDigest: before.digest, afterDigest: after.digest };
+}
+
+/** Pure validation of a separately reviewed, exact-build recovery receipt.
+ * This grants no deployment permission and never opens a store or artifact. */
+export function validateClientIntakeRecoveryReceipt({ receipt, candidate, prior, now = Date.now() } = {}) {
+  const invalid = () => fail('CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED');
+  const keys = (value, names) => value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).sort().join('|') === [...names].sort().join('|');
+  const commit = value => typeof value === 'string' && value.length === 40 && /^[a-f0-9]{40}$/.test(value);
+  const sha = value => typeof value === 'string' && value.length === 64 && /^[a-f0-9]{64}$/.test(value);
+  const build = value => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ||
+    typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)) && value === String(Number(value))) ? String(value) : null;
+  const identity = (value, artifact = false) => keys(value, ['sourceRevision', 'buildId', ...(artifact ? ['artifactDigest'] : [])]) &&
+    commit(value.sourceRevision) && build(value.buildId) !== null && (!artifact || sha(value.artifactDigest));
+  const same = (left, right, artifact = false) => identity(left, artifact) && identity(right, artifact) &&
+    left.sourceRevision === right.sourceRevision && build(left.buildId) === build(right.buildId) &&
+    (!artifact || left.artifactDigest === right.artifactDigest);
+  if (!keys(receipt, ['version', 'purpose', 'schema', 'store', 'reviewed', 'candidate', 'prior', 'beforeVersion', 'afterVersion',
+      'candidateReopenVerified', 'priorSourceReopenCompatible', 'priorRefusalPreservesState', 'automaticDatabaseRestore',
+      'automaticPriorRestart', 'reviewedBy', 'reviewedAt', 'expiresAt', 'rehearsalEvidenceSha256', 'recoveryArtifact']) ||
+      receipt.version !== 1 || receipt.purpose !== 'SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY' || receipt.schema !== 'support_client_intake' ||
+      receipt.store !== 'SUPPORT_SESSION_DB' || receipt.reviewed !== true || !same(receipt.candidate, candidate, true) ||
+      !identity(receipt.prior) || prior !== undefined && !same(receipt.prior, prior) ||
+      receipt.beforeVersion !== 2 && receipt.prior.sourceRevision === receipt.candidate.sourceRevision ||
+      ![1, 2].includes(receipt.beforeVersion) || receipt.afterVersion !== 2 || receipt.candidateReopenVerified !== true ||
+      receipt.priorSourceReopenCompatible !== (receipt.beforeVersion === 2) ||
+      receipt.priorRefusalPreservesState !== (receipt.beforeVersion === 1 ? true : null) ||
+      receipt.automaticDatabaseRestore !== false || receipt.automaticPriorRestart !== false ||
+      typeof receipt.reviewedBy !== 'string' || !receipt.reviewedBy || receipt.reviewedBy !== receipt.reviewedBy.trim() ||
+      receipt.reviewedBy.length > 180 || /[\u0000-\u001f\u007f]/.test(receipt.reviewedBy) ||
+      !sha(receipt.rehearsalEvidenceSha256) || !Number.isSafeInteger(now)) invalid();
+  const reviewed = Date.parse(receipt.reviewedAt), expires = Date.parse(receipt.expiresAt);
+  if (typeof receipt.reviewedAt !== 'string' || typeof receipt.expiresAt !== 'string' ||
+      !Number.isFinite(reviewed) || !Number.isFinite(expires) || reviewed > now || expires <= now ||
+      expires <= reviewed || expires - reviewed > 86400000) invalid();
+  const recovery = receipt.recoveryArtifact;
+  if (!keys(recovery, ['sourceRevision', 'buildId', 'artifactDigest', 'supportedSchemaVersions', 'reopenVerified', 'testEvidenceSha256']) ||
+      !commit(recovery.sourceRevision) || build(recovery.buildId) === null || !sha(recovery.artifactDigest) ||
+      !Array.isArray(recovery.supportedSchemaVersions) || recovery.supportedSchemaVersions.length !== 1 || recovery.supportedSchemaVersions[0] !== 2 ||
+      recovery.reopenVerified !== true || !sha(recovery.testEvidenceSha256) ||
+      !receipt.priorSourceReopenCompatible && recovery.sourceRevision === receipt.prior.sourceRevision ||
+      recovery.sourceRevision === candidate.sourceRevision && build(recovery.buildId) === build(candidate.buildId) &&
+        recovery.artifactDigest !== candidate.artifactDigest) invalid();
+  return Object.freeze({ beforeVersion: receipt.beforeVersion, afterVersion: 2, requiredSchemaVersion: 2,
+    priorSourceReopenCompatible: receipt.priorSourceReopenCompatible, priorRestartAllowed: false, automaticDatabaseRestore: false,
+    rehearsalEvidenceSha256: receipt.rehearsalEvidenceSha256,
+    recoveryArtifact: Object.freeze({ ...recovery, supportedSchemaVersions: Object.freeze([2]) }) });
 }
 
 const noProvider = () => fail('REHEARSAL_NATIVE_OPERATION_FORBIDDEN');
@@ -254,6 +329,15 @@ export async function rehearseCandidateMigration({ sourcePath, outputDirectory, 
       !['SUPPORT', 'DEVPULSE'].includes(manifest.role) || !manifest.reviewId || !manifest.reviewedBy) fail('REVIEWED_DEV_SQLITE_MANIFEST_REQUIRED');
   const erpSite = normalizeErpSite(manifest.erpSite);
   if (manifest.erpSite !== erpSite) fail('EXACT_SITE_REQUIRED');
+  if (manifest.candidate !== undefined) {
+    const candidate = manifest.candidate;
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) ||
+        Object.keys(candidate).sort().join('|') !== 'artifactDigest|buildId|sourceRevision' ||
+        typeof candidate.sourceRevision !== 'string' || candidate.sourceRevision.length !== 40 || !/^[a-f0-9]{40}$/.test(candidate.sourceRevision) ||
+        typeof candidate.artifactDigest !== 'string' || candidate.artifactDigest.length !== 64 || !/^[a-f0-9]{64}$/.test(candidate.artifactDigest) ||
+        !(['number', 'string'].includes(typeof candidate.buildId) && String(candidate.buildId) === String(Number(candidate.buildId)) &&
+          Number.isSafeInteger(Number(candidate.buildId)) && Number(candidate.buildId) > 0)) fail('EXACT_CANDIDATE_IDENTITY_REQUIRED');
+  }
   if (manifest.role === 'DEVPULSE' && (!manifest.ledgerId || !manifest.writerId)) fail('TIMER_IDENTITY_REQUIRED');
   assertNoSymlink(sourcePath); assertNoSymlink(outputDirectory);
   if (!lstatSync(sourcePath).isFile()) fail('EXISTING_DATABASE_REQUIRED');
@@ -290,6 +374,14 @@ export async function rehearseCandidateMigration({ sourcePath, outputDirectory, 
     const repeated = readSnapshot(paths.candidate, options);
     report.replayIdempotent = repeated.digest === after.digest;
     if (!report.replayIdempotent) fail('MIGRATION_REPLAY_CHANGED_DATA');
+    if (manifest.role === 'SUPPORT') report.clientIntakeSchemaEvidence = {
+      schema: 'support_client_intake', store: 'SUPPORT_SESSION_DB',
+      candidate: manifest.candidate || null, candidateBinding: manifest.candidate ? 'REVIEW_MANIFEST' : 'PENDING_REVIEW',
+      beforeVersion: before.clientIntakeRetention?.version ?? null, afterVersion: after.clientIntakeRetention?.version ?? null,
+      candidateReopenVerified: report.replayIdempotent, priorSourceReopenCompatible: null, priorRefusalPreservesState: null,
+      priorSourceProofRequired: true, automaticDatabaseRestore: false, automaticPriorRestart: false,
+      recoveryArtifact: null, productionActivationReady: false,
+    };
     db = openReadOnly(paths.backup); await backup(db, paths.restored); db.close(); db = null; chmodSync(paths.restored, 0o600);
     report.restored = readSnapshot(paths.restored, options);
     report.restoreExact = report.restored.digest === before.digest;

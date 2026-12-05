@@ -108,7 +108,7 @@ async function withFixture(run, config = {}) {
   };
   const bytes = Buffer.from("private attachment fixture");
   const events = [];
-  const controls = { userList: null, userDocument: null, activityPage: null };
+  const controls = { userList: null, userDocument: null, activityPage: null, commentWrite: null };
   let createdCount = 0;
   let service;
   let seedDb;
@@ -128,6 +128,8 @@ async function withFixture(run, config = {}) {
       limit: Number(url.searchParams.get("limit_page_length") || 500),
       fieldnames: JSON.parse(url.searchParams.get("fieldname") || "[]") });
     assert.equal(url.origin, SITE, "The fixture never permits a real or foreign network request.");
+    if (method === "POST" && url.pathname === "/api/resource/Comment" && controls.commentWrite)
+      return controls.commentWrite({ url, options, body });
     if (url.pathname === "/api/method/login") {
       const form = new URLSearchParams(String(options.body));
       const principal = form.get("usr");
@@ -728,4 +730,69 @@ test("conversation rejects incomplete, repeated or foreign pages instead of retu
       await assert.rejects(service.getTaskActivity(request, IDS.visible), error => error.status >= 500);
     });
   }
+});
+
+
+test("native business errors expose fixed public text while preserving only private exact exception classification", async () => {
+  await withFixture(async ({ service, login, controls }) => {
+    const { request } = await login(CLIENT);
+    const privateText = "SELECT password FROM tabUser /srv/private/token secret-fixture-value";
+    for (const status of [400, 401, 403, 404, 409, 417, 429, 500, 503]) {
+      controls.activityPage = ({ type }) => type === "Comment"
+        ? jsonResponse(status, { message: privateText, exception: privateText, _server_messages: privateText,
+          exc_type: "TimestampMismatchError", exc: privateText }) : jsonResponse(200, { data: [] });
+      let captured;
+      await assert.rejects(service.getTaskActivity(request, IDS.visible), error => {
+        captured = error;
+        assert.equal(error.status, status);
+        assert.equal(error.upstreamExceptionType, "TimestampMismatchError");
+        assert.equal(Object.getOwnPropertyDescriptor(error, "upstreamExceptionType").enumerable, false);
+        assert.doesNotMatch(error.message + JSON.stringify(error), /SELECT|password|private|secret-fixture|TimestampMismatchError/);
+        return true;
+      });
+      let publicResult;
+      const boundary = createSupportV2Routes({ service: { enabled: true, myTasks: async () => { throw captured; } },
+        sendJson: (_response, code, body) => { publicResult = { code, body }; } });
+      await boundary({ method: "GET", headers: {} }, {}, new URL("https://support.fixture.test/api/support/my-tasks"));
+      assert.equal(publicResult.code, status);
+      assert.deepEqual(Object.keys(publicResult.body), ["error"]);
+      assert.doesNotMatch(JSON.stringify(publicResult), /SELECT|password|private|secret-fixture|TimestampMismatchError/);
+    }
+  });
+});
+
+test("upstream exception classification is bounded canonical machine data, never the raw diagnostic", async () => {
+  await withFixture(async ({ service, login, controls }) => {
+    const { request } = await login(CLIENT);
+    for (const type of ["TimestampMismatchError\n", "frappe.TimestampMismatchError", "bad type", "A".repeat(81),
+      { message: "private" }, null]) {
+      controls.activityPage = ({ type: doctype }) => doctype === "Comment"
+        ? jsonResponse(417, { message: "secret-diagnostic", exc_type: type }) : jsonResponse(200, { data: [] });
+      await assert.rejects(service.getTaskActivity(request, IDS.visible), error => {
+        assert.equal(error.status, 417);
+        assert.equal(Object.hasOwn(error, "upstreamExceptionType"), false);
+        assert.doesNotMatch(error.message, /secret-diagnostic/);
+        return true;
+      });
+    }
+    controls.activityPage = ({ type }) => type === "Comment"
+      ? new Response("<html>private upstream exception</html>", { status: 417 }) : jsonResponse(200, { data: [] });
+    await assert.rejects(service.getTaskActivity(request, IDS.visible), error =>
+      error.status === 417 && !error.message.includes("private") && !Object.hasOwn(error, "upstreamExceptionType"));
+  });
+});
+
+test("a native reply validation error is sanitized and never automatically re-dispatched", async () => {
+  await withFixture(async ({ service, login, controls, events }) => {
+    const { request } = await login(CLIENT);
+    controls.commentWrite = () => jsonResponse(417, { exc_type: "ValidationError",
+      message: "private SQL credential fixture", exception: "private stack fixture" });
+    await assert.rejects(service.addTaskReply(request, IDS.visible, { message: "Authorized synthetic reply" }), error => {
+      assert.equal(error.status, 417);
+      assert.equal(error.upstreamExceptionType, "ValidationError");
+      assert.doesNotMatch(error.message, /private|SQL|credential|stack/);
+      return true;
+    });
+    assert.equal(events.filter(event => event.method === "POST" && event.path === "/api/resource/Comment").length, 1);
+  });
 });

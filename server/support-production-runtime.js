@@ -1,4 +1,4 @@
-import { isSupportPublicNavigation } from "./support-http-boundary.js";
+import { isSupportPublicNavigation, renderSupportPortalIndex } from "./support-http-boundary.js";
 import { hostname } from "node:os";
 import { reviewSupportTimerIntegration } from "./support-external-devpulse.js";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -182,7 +182,7 @@ export function readSupportProductionRuntime({ rootDir,
     timerIntegration,
     configurationReferences: Object.freeze({ ...(config.configurationReferences || {}) }),
     assertCurrent, initializeState,
-    renderIndex(html) { return html; },
+    renderIndex(html) { return renderSupportPortalIndex(html, config.publicOrigin); },
     assertNativeMutationAdmission({ stopping = false, ...event } = {}) {
       assertCurrent();
       if (stopping) fail("The production backend is quiescing.", "SUPPORT_PRODUCTION_ADMISSION_CLOSED");

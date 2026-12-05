@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifySupportCandidate } from "./package-support-candidate.mjs";
 import { reviewSupportTimerIntegration } from "../server/support-external-devpulse.js";
+import { validateClientIntakeRecoveryReceipt } from "./support-v2-migration.mjs";
 
 const plans = new WeakMap();
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -132,6 +133,10 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
       !["RESTORE_PRIOR_UNIT_STOPPED", "REMOVE_NEW_UNIT_STOPPED"].includes(rollback.action) ||
       (previous ? rollback.action !== "RESTORE_PRIOR_UNIT_STOPPED" : rollback.action !== "REMOVE_NEW_UNIT_STOPPED"))
     fail("Rollback must preserve data and native outcomes, and leave writer restart gated on reconciliation.");
+  const clientIntakeSchemaRecovery = validateClientIntakeRecoveryReceipt({
+    receipt: rollback.clientIntakeSchemaCompatibility,
+    candidate: { sourceRevision: artifact.sourceCommit, buildId: artifact.buildId, artifactDigest: artifact.contentDigest },
+  });
   const service = [
     "[Unit]", "Description=ABiT Support backend " + value.releaseId,
     "After=network-online.target", "Wants=network-online.target", "StartLimitIntervalSec=60", "StartLimitBurst=3", "",
@@ -157,7 +162,7 @@ export function planSupportBackendInstall({ releaseRoot, configurationPath } = {
     bridge: Object.freeze({ ...bridge }), approvalRequired: true, approvalReady: approval.approved,
     productionDeployed: false, nativeAcceptance: "pending",
     timerMode: timerIntegration.mode, ownsTimerWriter: timerIntegration.ownsTimerWriter,
-    rollback: Object.freeze({ ...rollback }),
+    rollback: Object.freeze({ ...rollback }), clientIntakeSchemaRecovery,
   });
   plans.set(plan, { releaseRoot, configurationPath, configSha256: hash(config.bytes), artifact, previous,
     service, value, deployment });
@@ -181,17 +186,21 @@ export async function applySupportBackendInstall(plan, { approvedReleaseId } = {
   if (hash(config.bytes) !== configSha256 || artifact.contentDigest !== plan.artifactDigest ||
       (readUnit(plan.servicePath)?.toString("base64") ?? null) !== (previous?.toString("base64") ?? null))
     fail("The release, configuration or service changed after planning.");
+  const clientIntakeSchemaRecovery = validateClientIntakeRecoveryReceipt({
+    receipt: config.value.deployment?.rollback?.clientIntakeSchemaCompatibility,
+    candidate: { sourceRevision: artifact.sourceCommit, buildId: artifact.buildId, artifactDigest: artifact.contentDigest },
+  });
   const lockPath = join(deployment.evidenceDirectory, ".support-install-" + plan.serviceName + ".lock");
   const nonce = randomUUID(), lockBytes = JSON.stringify({ pid: process.pid, nonce, releaseId: plan.releaseId });
   writeFileSync(lockPath, lockBytes, { flag: "wx", mode: 0o600 });
   const receiptPath = join(deployment.evidenceDirectory, "support-install-" + nonce + ".json");
   const backupPath = previous ? join(deployment.evidenceDirectory, "support-unit-" + nonce + ".previous") : null;
-  const previousUnitEnabled = execFileSync("systemctl", ["show", "--property=UnitFileState", "--value", plan.serviceName],
-    { encoding: "utf8", timeout: 3000 }).trim();
+  let preflightComplete = false;
   const receipt = { version: 1, releaseId: plan.releaseId, sourceRevision: plan.sourceRevision,
     artifactDigest: plan.artifactDigest, hostname: plan.hostname, serviceName: plan.serviceName,
     configurationSha256: configSha256, previousUnitSha256: previous ? hash(previous) : null,
-    newUnitSha256: plan.serviceSha256, previousUnitEnabled, enableOnBoot: deployment.enableOnBoot, backupPath, startedAt: new Date().toISOString(),
+    newUnitSha256: plan.serviceSha256, previousUnitEnabled: null, enableOnBoot: deployment.enableOnBoot,
+    clientIntakeSchemaRecovery, backupPath, startedAt: new Date().toISOString(),
     stage: "PREPARED", productionVerified: false, businessDataRestored: false, nativeReconciliationRequired: true };
   const persist = () => {
     const temp = receiptPath + ".next";
@@ -200,6 +209,9 @@ export async function applySupportBackendInstall(plan, { approvedReleaseId } = {
   };
   const systemctl = args => execFileSync("systemctl", args, { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
   try {
+    receipt.previousUnitEnabled = execFileSync("systemctl", ["show", "--property=UnitFileState", "--value", plan.serviceName],
+      { encoding: "utf8", timeout: 3000 }).trim();
+    preflightComplete = true;
     if (previous) writeFileSync(backupPath, previous, { flag: "wx", mode: 0o600 });
     persist();
     if (previous) systemctl(["stop", plan.serviceName]);
@@ -242,13 +254,15 @@ export async function applySupportBackendInstall(plan, { approvedReleaseId } = {
     persist();
     return Object.freeze({ ...receipt, receiptPath, activationPerformed: true });
   } catch (error) {
-    receipt.stage = "OPERATOR_RECONCILIATION_REQUIRED";
-    receipt.errorCode = error.code || "SUPPORT_BACKEND_ACTIVATION_FAILED";
+    receipt.stage = preflightComplete ? "OPERATOR_RECONCILIATION_REQUIRED" : "PREFLIGHT_FAILED";
+    receipt.nativeReconciliationRequired = preflightComplete;
+    receipt.errorCode = error.code || (preflightComplete ? "SUPPORT_BACKEND_ACTIVATION_FAILED" : "SUPPORT_BACKEND_PREFLIGHT_FAILED");
     receipt.finishedAt = new Date().toISOString();
     persist();
     // Never restore database files, restart the old writer or replay native saves
     // from an ambiguous installation result. The receipt and exact old unit remain.
-    throw Object.assign(new Error("Backend activation requires reviewed recovery; preserved receipt: " + receiptPath),
+    throw Object.assign(new Error((preflightComplete ? "Backend activation requires reviewed recovery" :
+      "Backend preflight failed before activation") + "; preserved receipt: " + receiptPath),
       { code: receipt.errorCode, receiptPath });
   } finally {
     if (existsSync(lockPath) && readFileSync(lockPath, "utf8") === lockBytes) unlinkSync(lockPath);
@@ -303,7 +317,8 @@ export function restoreSupportBackendUnit({ receiptPath, approvedReleaseId, reco
   }
   command(["daemon-reload"]);
   return { restoredDefinition: true, serviceName: receipt.serviceName, serviceStarted: false,
-    businessDataRestored: false, nativeWrites: 0, reviewedRestartRequired: true };
+    businessDataRestored: false, nativeWrites: 0, reviewedRestartRequired: true,
+    requiredSchemaVersion: 2, priorRestartAllowed: false };
 }
 
 async function cli() {

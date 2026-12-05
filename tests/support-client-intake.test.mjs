@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClientIntakeWorkflow } from "../server/support-client-intake.js";
+import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS } from "../server/support-client-intake.js";
 
 const SITE = "https://erp.fixture.test";
 const CTX = Object.freeze({ erpUser: "client@example.test", erpSite: SITE });
@@ -107,7 +109,7 @@ function fixture(t) {
     rmSync(dir, { recursive: true, force: true });
   });
   return {
-    state, workflow: first.workflow, providers: first.providers, open,
+    state, directory: dir, workflow: first.workflow, providers: first.providers, open,
     make: (target, site) => make(target, site).workflow,
     get db() { return db; },
     row: (id = ID, site = SITE) => db.prepare("SELECT * FROM support_client_intakes WHERE erp_site=? AND request_id=?").get(site, id),
@@ -714,4 +716,197 @@ test("a native upload acknowledgement is durable before its content verification
   assert.equal(result.result.attachmentCount, 1);
   assert.equal(f.state.calls.resolveFile.at(-1).fileId, "FILE-CLIENT-1");
   assert.equal(f.state.calls.upload.length, 1);
+});
+
+
+// Execute the exact prior factory in isolated Azure fixtures. Full-history CI
+// supplies this pinned source; no old application/server is started.
+const legacyIntakePins = Object.freeze({
+  "681136059d0ef104e304c849e4cee522fae35132": "f61efbba224ced94095067143565644a622ec8a51459c2c526298b85fced4ffe",
+  "5ccb5ece927480a80cb292e9864f605b5bd7554e": "dcee714489a87ede56a8e6adc35009e0f58b5400c82092f35b54a9591a767919",
+});
+async function legacyIntakeFactory(f, revision = "681136059d0ef104e304c849e4cee522fae35132") {
+  assert.ok(Object.hasOwn(legacyIntakePins, revision));
+  const source = execFileSync("git", ["show", revision + ":server/support-client-intake.js"],
+    { cwd: new URL("..", import.meta.url), encoding: "utf8", maxBuffer: 131072 });
+  assert.equal(createHash("sha256").update(source).digest("hex"), legacyIntakePins[revision]);
+  const path = join(f.directory, "pinned-schema1-intake-" + revision.slice(0, 8) + ".mjs");
+  writeFileSync(path, source.replace('"./support-work-items.js"', JSON.stringify(new URL("../server/support-work-items.js", import.meta.url).href)));
+  return (await import(pathToFileURL(path).href)).createClientIntakeWorkflow;
+}
+async function legacyFixture(t) {
+  const f = fixture(t), factory = await legacyIntakeFactory(f);
+  for (const table of ["support_client_intake_files", "support_client_intake_audit", "support_client_tickets",
+    "support_client_intakes", "support_client_intake_schema"]) f.db.exec("DROP TABLE " + table);
+  const make = (site = SITE) => factory({ db: f.db, erpSite: site, providers: f.providers, clock: () => f.state.now, leaseMs: 100 });
+  return { f, factory, make, legacy: make() };
+}
+const intakeFiles = f => f.db.prepare("SELECT * FROM support_client_intake_files ORDER BY erp_site,request_id,file_index").all();
+function completeStoreState(db) {
+  const schema = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").all();
+  return { schema, tables: Object.fromEntries(schema.filter(row => row.type === "table").map(row =>
+    [row.name, db.prepare('SELECT * FROM "' + row.name.replaceAll('"', '""') + '" ORDER BY rowid').all()])) };
+}
+
+test("verified attachment bytes are removed atomically while hash/size/native receipts survive restart and lost success", async t => {
+  const f = fixture(t), body = { ...INPUT, attachments: [file()] };
+  const first = await f.workflow.execute(CTX, body);
+  const row = intakeFiles(f)[0];
+  assert.equal(row.state, "VERIFIED"); assert.equal(row.content_base64, "");
+  assert.equal(row.byte_size, Buffer.from(body.attachments[0].contentBase64, "base64").length);
+  assert.equal(row.content_hash, createHash("sha256").update(Buffer.from(body.attachments[0].contentBase64, "base64")).digest("hex"));
+  assert.equal(row.file_id, "FILE-CLIENT-1");
+  const restarted = f.reopen();
+  assert.equal(restarted.schemaVersion, 2);
+  assert.deepEqual((await restarted.status(CTX, ID)).result, first);
+  assert.deepEqual(await restarted.execute(CTX, body), first);
+  assert.equal(f.state.calls.upload.length, 1); assert.equal(f.state.calls.create.length, 1);
+  await assert.rejects(restarted.execute(CTX, { ...body, attachments: [file("fixture.txt", "changed payload")] }), { status: 409 });
+  assert.equal(intakeFiles(f)[0].content_base64, "");
+});
+
+test("byte removal never affects unresolved uploads and exact GET recovery clears only its newly verified receipt", async t => {
+  const f = fixture(t), body = { ...INPUT, attachments: [file("known.txt"), file("uncertain.txt", "retained uncertainty")] };
+  f.state.onUpload = async (_ctx, args, proof) => { if (args.index === 1) throw Error("Lost fixture acknowledgement"); return proof; };
+  await f.workflow.execute(CTX, body);
+  assert.deepEqual(intakeFiles(f).map(row => [row.state, row.content_base64]),
+    [["VERIFIED", ""], ["UNCERTAIN", body.attachments[1].contentBase64]]);
+  f.fileResolver();
+  const restarted = f.reopen();
+  assert.equal(intakeFiles(f)[1].content_base64, body.attachments[1].contentBase64);
+  assert.equal((await restarted.status(CTX, ID)).result.attachmentCount, 2);
+  assert.ok(intakeFiles(f).every(row => row.content_base64 === ""));
+  assert.equal(f.state.calls.upload.length, 2); assert.equal(f.state.calls.create.length, 1);
+});
+
+test("schema2 guard rejects byte restoration, replacement, unfinished removal and combined identity changes", async t => {
+  const f = fixture(t), body = { ...INPUT, attachments: [file("verified.txt"), file("pending.txt", "retained")] };
+  f.state.onUpload = async (_ctx, args, proof) => { if (args.index === 1) throw Error("Uncertain"); return proof; };
+  await f.workflow.execute(CTX, body);
+  const before = intakeFiles(f);
+  for (const patch of ["content_base64='c3RvbGVu'", "content_hash='changed'", "file_id='OTHER-FILE'",
+    "file_name='changed.txt'", "content_type='text/html'", "byte_size=1", "request_id='other'"]) {
+    assert.throws(() => f.db.exec("UPDATE support_client_intake_files SET " + patch + " WHERE file_index=0"), /immutable/);
+  }
+  for (const patch of ["content_base64=''", "content_base64='',state='VERIFIED',file_id='FORGED'",
+    "content_base64='YQ=='"]) {
+    assert.throws(() => f.db.exec("UPDATE support_client_intake_files SET " + patch + " WHERE file_index=1"), /immutable/);
+  }
+  assert.deepEqual(intakeFiles(f), before);
+});
+
+test("the pinned schema1 source migrates all proven legacy bytes and safely refuses reopening schema2 without changing any state", async t => {
+  const { f, legacy, factory } = await legacyFixture(t);
+  const body = { ...INPUT, attachments: [file("one.txt"), file("two.txt", "second verified file")] };
+  const first = await legacy.execute(CTX, body);
+  const beforeFiles = intakeFiles(f), beforeAudit = f.db.prepare("SELECT * FROM support_client_intake_audit ORDER BY id").all();
+  assert.ok(beforeFiles.every(row => row.content_base64.length > 0));
+  const upgraded = f.reopen();
+  assert.equal(upgraded.schemaVersion, 2);
+  assert.deepEqual(intakeFiles(f), beforeFiles.map(row => ({ ...row, content_base64: "" })));
+  assert.deepEqual(f.db.prepare("SELECT * FROM support_client_intake_audit ORDER BY id").all(), beforeAudit);
+  const migrated = completeStoreState(f.db);
+  assert.throws(() => factory({ db: f.db, erpSite: SITE, providers: f.providers, clock: () => f.state.now }), { status: 503 });
+  assert.deepEqual(completeStoreState(f.db), migrated, "The exact prior initializer must roll back its refused open.");
+  f.make(f.db);
+  assert.deepEqual(completeStoreState(f.db), migrated, "A repeated schema2 initializer must be idempotent.");
+  assert.deepEqual((await upgraded.status(CTX, ID)).result, first);
+  assert.deepEqual(await upgraded.execute(CTX, body), first);
+  assert.equal(f.state.calls.upload.length, 2); assert.equal(f.state.calls.create.length, 1);
+});
+
+test("legacy retention refuses incomplete states or unbound/corrupt verification evidence", async t => {
+  for (const mode of ["PENDING", "UPLOADING", "UNCERTAIN", "FAILED", "bad-bytes", "bad-size", "missing-audit", "wrong-ticket", "duplicate-file"]) {
+    const { f, legacy } = await legacyFixture(t);
+    const body = { ...INPUT, attachments: [file()] };
+    await legacy.execute(CTX, body);
+    if (["PENDING", "UPLOADING", "UNCERTAIN", "FAILED"].includes(mode)) {
+      f.db.prepare("UPDATE support_client_intake_files SET state=?").run(mode);
+    } else if (mode === "missing-audit") {
+      f.db.exec("DELETE FROM support_client_intake_audit WHERE event='ATTACHMENT_VERIFIED'");
+    } else if (mode === "wrong-ticket") {
+      f.db.exec("DROP TRIGGER support_client_ticket_identity_immutable; UPDATE support_client_tickets SET customer='Other Customer'");
+    } else if (mode === "duplicate-file") {
+      f.db.prepare("INSERT INTO support_client_intake_files SELECT erp_site,?,file_index,file_name,content_type,byte_size," +
+        "content_hash,content_base64,state,file_id,error_code,attempts,updated_ms FROM support_client_intake_files").run("11c1f906-e743-4d38-a0c5-7fdf35898299");
+    } else {
+      f.db.exec("DROP TRIGGER support_client_file_identity_immutable");
+      if (mode === "bad-bytes") f.db.exec("UPDATE support_client_intake_files SET content_base64='YWJj'");
+      else f.db.exec("UPDATE support_client_intake_files SET byte_size=1");
+      f.db.exec(CLIENT_INTAKE_FILE_GUARDS[1]);
+    }
+    const before = intakeFiles(f);
+    f.reopen();
+    assert.deepEqual(intakeFiles(f), before, "Retain bytes when proof is unavailable: " + mode);
+  }
+});
+
+test("legacy byte cleanup is site-scoped even though the schema version is shared", async t => {
+  const { f, legacy, make } = await legacyFixture(t), otherSite = "https://other-retention.fixture.test";
+  const body = { ...INPUT, attachments: [file()] };
+  await legacy.execute(CTX, body);
+  await make(otherSite).execute({ ...CTX, erpSite: otherSite }, body);
+  f.make(f.db);
+  let rows = intakeFiles(f);
+  assert.equal(rows.find(row => row.erp_site === SITE).content_base64, "");
+  assert.equal(rows.find(row => row.erp_site === otherSite).content_base64, body.attachments[0].contentBase64);
+  f.make(f.db, otherSite);
+  rows = intakeFiles(f);
+  assert.ok(rows.every(row => row.content_base64 === ""));
+});
+
+test("failed migration rolls back the version, all byte changes and trigger replacement together", async t => {
+  const { f, legacy } = await legacyFixture(t);
+  await legacy.execute(CTX, { ...INPUT, attachments: [file("first.txt"), file("second.txt")] });
+  f.db.exec("CREATE TRIGGER fixture_purge_failure BEFORE UPDATE OF content_base64 ON support_client_intake_files " +
+    "WHEN NEW.content_base64='' AND OLD.file_index=1 BEGIN SELECT RAISE(ABORT,'Synthetic migration interruption'); END");
+  const before = completeStoreState(f.db);
+  assert.throws(() => f.make(f.db), /Synthetic migration interruption/);
+  assert.deepEqual(completeStoreState(f.db), before);
+  f.db.exec("DROP TRIGGER fixture_purge_failure");
+  assert.equal(f.make(f.db).schemaVersion, 2);
+  assert.ok(intakeFiles(f).every(row => row.content_base64 === ""));
+});
+
+test("unknown schema versions and altered immutable guards are rejected without repair or partial migration", async t => {
+  for (const mode of ["version", "missing", "altered"]) {
+    const { f, legacy } = await legacyFixture(t);
+    await legacy.execute(CTX, { ...INPUT, attachments: [file()] });
+    if (mode === "version") f.db.exec("UPDATE support_client_intake_schema SET version=99");
+    else {
+      f.db.exec("DROP TRIGGER support_client_file_identity_immutable");
+      if (mode === "altered") f.db.exec("CREATE TRIGGER support_client_file_identity_immutable BEFORE UPDATE ON support_client_intake_files " +
+        "WHEN 0 BEGIN SELECT RAISE(ABORT,'Client attachment identity is immutable'); END");
+    }
+    const before = completeStoreState(f.db);
+    assert.throws(() => f.make(f.db), { status: 503 });
+    assert.deepEqual(completeStoreState(f.db), before);
+  }
+});
+
+
+for (const revision of Object.keys(legacyIntakePins)) {
+  test("pinned prior intake " + revision.slice(0, 8) + " refuses schema2 without any state change or provider dispatch", async t => {
+    const f = fixture(t), priorFactory = await legacyIntakeFactory(f, revision);
+    await f.workflow.execute(CTX, { ...INPUT, attachments: [file()] });
+    const before = completeStoreState(f.db), calls = JSON.stringify(f.state.calls);
+    assert.throws(() => priorFactory({ db: f.db, erpSite: SITE, providers: f.providers, clock: () => f.state.now }), { status: 503 });
+    assert.deepEqual(completeStoreState(f.db), before);
+    assert.equal(JSON.stringify(f.state.calls), calls);
+    assert.equal(f.make(f.db).schemaVersion, 2);
+    assert.deepEqual(completeStoreState(f.db), before);
+  });
+}
+
+test("keyset migration clears every eligible request while preserving a pending payload between them", async t => {
+  const { f, legacy } = await legacyFixture(t);
+  for (let index = 1; index <= 12; index++) {
+    const requestId = "11c1f906-e743-4d38-a0c5-" + String(index).padStart(12, "0");
+    await legacy.execute(CTX, { ...INPUT, requestId, attachments: [file()] });
+    if (index === 6) f.db.prepare("UPDATE support_client_intake_files SET state='PENDING' WHERE request_id=?").run(requestId);
+  }
+  const before = intakeFiles(f);
+  f.reopen();
+  assert.deepEqual(intakeFiles(f), before.map(row => row.state === "VERIFIED" ? { ...row, content_base64: "" } : row));
+  assert.equal(intakeFiles(f).filter(row => row.content_base64 !== "").length, 1);
 });

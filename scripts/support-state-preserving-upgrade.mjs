@@ -24,6 +24,15 @@ function exact(path,h,uid,privateMode=false){file(path,uid,privateMode);fail(dig
 function json(path,uid,privateMode=true){file(path,uid,privateMode,1048576);return JSON.parse(readFileSync(path,"utf8"));}
 function equal(a,b,code){try{assert.deepEqual(a,b);}catch{throw Object.assign(new Error(code),{code});}}
 
+/** Bind the exact schema-recovery receipt before importing its sealed candidate validator. */
+export function supportUpgradeClientIntakeRecoveryInput({upgrade,configuration,rollbackReview}={}){
+ const receipt=configuration?.deployment?.rollback?.clientIntakeSchemaCompatibility;
+ fail(receipt&&typeof receipt==="object"&&!Array.isArray(receipt),"CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED");
+ equal(rollbackReview?.clientIntakeSchemaCompatibility,receipt,"CLIENT_INTAKE_SCHEMA_RECOVERY_REVIEW_REQUIRED");
+ return {receipt,candidate:{sourceRevision:upgrade?.sourceRevision,buildId:upgrade?.buildId,artifactDigest:upgrade?.artifactDigest},
+  prior:{sourceRevision:upgrade?.prior?.sourceRevision,buildId:upgrade?.prior?.buildId}};
+}
+
 /** Bind the generated HTTP manifest to the exact reviewed on-disk publication. */
 export function supportPublicManifestExpectation(asset,bytes){
  fail(asset?.fileName==="manifest.webmanifest"&&Number.isSafeInteger(asset.bytes)&&asset.bytes>0&&asset.bytes<=65536&&
@@ -127,6 +136,8 @@ function expectedUpgradeConfiguration(old,newer,upgrade){
  expected.nativeScope.clientScopeSha256=newer.nativeScope.clientScopeSha256;expected.approval=clone(newer.approval);
  expected.deployment.allowNewService=false;expected.deployment.expectedCurrentUnitSha256=upgrade.prior.backendUnitSha256;
  expected.deployment.rollback.action="RESTORE_PRIOR_UNIT_STOPPED";expected.deployment.rollback.evidenceSha256=upgrade.rollbackReviewSha256;
+ if(Object.hasOwn(newer.deployment.rollback,"clientIntakeSchemaCompatibility"))
+  expected.deployment.rollback.clientIntakeSchemaCompatibility=clone(newer.deployment.rollback.clientIntakeSchemaCompatibility);
  expected.deployment.bridge.frontendArtifactDigest=newer.artifactDigest;expected.deployment.bridge.acceptanceEvidenceSha256=upgrade.reviewSha256;
  return expected;
 }
@@ -668,7 +679,9 @@ def messaging_pause(plan):
  preflight=json_file(amendment['preflightPath'],0)
  captured=int(datetime.datetime.fromisoformat(preflight['capturedAt'].replace('Z','+00:00')).timestamp()*1000)
  require(captured<=now() and now()-captured<=900000,'WHATSAPP_PREFLIGHT_STALE')
- path=STATE/'portal.sqlite';before=identity(path)
+ # Portal workflow/settings tables use SUPPORT_SESSION_DB, distinct from applicationDbPath.
+ path=STATE/'sessions.sqlite';before=identity(path)
+ require(before==plan['expectedState']['files']['sessions.sqlite'],'WHATSAPP_SETTINGS_STORE_CHANGED')
  db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None)
  db.row_factory=sqlite3.Row
  try:
@@ -948,6 +961,11 @@ async function main(){
  exact(plan.releaseRoot+"/scripts/install-support-backend.mjs",plan.candidateInstallerSha256,0);
  const {verifySupportCandidate}=await import(pathToFileURL(plan.releaseRoot+"/scripts/package-support-candidate.mjs"));
  const candidate=verifySupportCandidate(plan.releaseRoot);fail(candidate.sourceCommit===plan.sourceRevision&&String(candidate.buildId)===String(plan.buildId)&&candidate.contentDigest===plan.artifactDigest,"CANDIDATE_CHANGED");
+ // Import only the complete checksum-verified candidate. The standalone sealed
+ // control file has no unsealed sibling-module dependency.
+ const {validateClientIntakeRecoveryReceipt}=await import(pathToFileURL(plan.releaseRoot+"/scripts/support-v2-migration.mjs"));
+ result.clientIntakeSchemaRecovery=validateClientIntakeRecoveryReceipt(
+  supportUpgradeClientIntakeRecoveryInput({upgrade:plan,configuration:config,rollbackReview:rollback}));
  if(Object.hasOwn(plan,"stoppedSavedPrecisionException")){
   exact(plan.releaseRoot+"/server/support-time-writer.js",plan.stoppedSavedPrecisionException.candidateVerifierSha256,0);
   ({verifySupportTimesheet:stoppedPrecisionVerifier}=await import(pathToFileURL(plan.releaseRoot+"/server/support-time-writer.js")));

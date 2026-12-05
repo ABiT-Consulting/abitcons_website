@@ -27,15 +27,19 @@ jobs:
           $ErrorActionPreference='Stop'
           npm ci --no-audit --no-fund
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          $smoke=Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'support-windows-internal/native-smoke'
+          node_modules/.bin/electron.cmd ../../../scripts/verify-support-desktop-downloads.cjs --package-root . --output $smoke
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           npm run build:win -- --config.win.signAndEditExecutable=false
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           $destination=Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'support-windows-internal'
           New-Item -ItemType Directory -Path $destination -Force|Out-Null
           Copy-Item 'dist/*.exe' $destination
         workingDirectory: platforms/support-dev/desktop
-        displayName: Build unsigned internal NSIS installer without installation
+        displayName: Verify real Electron downloads and build unsigned internal NSIS installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          SUPPORT_INTERNAL_DISTRIBUTION: 'true'
       - pwsh: |
           $ErrorActionPreference='Stop'
           $destination=Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'support-windows-internal'
@@ -74,12 +78,14 @@ jobs:
       - bash: |
           set -eu
           npm ci --no-audit --no-fund
+          smoke="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-macos-internal/native-smoke"
+          node_modules/.bin/electron ../../../scripts/verify-support-desktop-downloads.cjs --package-root . --output "$smoke"
           npm run build:mac
           destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-macos-internal"
           mkdir -p "$destination"
           cp dist/*.zip "$destination/"
         workingDirectory: platforms/support-dev/desktop
-        displayName: Build unsigned non-notarized arm64 and x64 ZIP packages
+        displayName: Verify real Electron downloads and build arm64 and x64 ZIP packages
         env:
           SUPPORT_INTERNAL_DISTRIBUTION: 'true'
       - bash: |
@@ -159,7 +165,7 @@ jobs:
           SUPPORT_ANDROID_KEYSTORE_PASSWORD: $(SUPPORT_ANDROID_SIGNING_PASSWORD)
           SUPPORT_ANDROID_KEY_PASSWORD: $(SUPPORT_ANDROID_SIGNING_PASSWORD)
           SUPPORT_ANDROID_KEY_ALIAS: abit-support-release
-          SUPPORT_PLATFORM_RELEASE_REVIEW_ID: support-internal-app-distribution-20261203
+          SUPPORT_PLATFORM_RELEASE_REVIEW_ID: support-audit36-native-candidate-20261205
       - task: PublishPipelineArtifact@1
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)/support-android-internal

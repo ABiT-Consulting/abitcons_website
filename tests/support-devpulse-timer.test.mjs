@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { TimeSessionStore } from "../server/vendor/devpulse/time-session-store.mjs";
 import { createSupportDevPulseTimer, verifySupportTimesheet } from "../server/support-devpulse-timer.js";
+import { MAX_SUPPORT_NATIVE_TIME_ROWS } from "../server/support-time-writer.js";
 
 const SITE = "https://erp.fixture.test";
 const USER = "engineer@example.test";
@@ -710,4 +711,109 @@ test("authoritative active-clock rejection proves exact unstarted request withou
   await assert.rejects(f.timer.start({ ...INPUT, description: "Different payload same ID" }), error => {
     assert.equal(error.status, 409); assert.equal(error.timer, undefined); return true;
   });
+});
+
+const seedRecordedIntervals = (f, sessionId, count, { running = false, zeroIntervals = 0 } = {}) => {
+  const base = Math.floor(f.state.now / 1000) * 1000;
+  const resumedAt = base + count * 2000;
+  f.store.transaction(() => {
+    const insert = f.store.db.prepare("INSERT INTO segments(session_id,from_ms,to_ms) VALUES(?,?,?)");
+    for (let index = 0; index < count; index++) insert.run(sessionId, base + index * 2000, base + index * 2000 + 1000);
+    for (let index = 0; index < zeroIntervals; index++) insert.run(sessionId, resumedAt, resumedAt);
+    f.store.db.prepare("UPDATE sessions SET status=?,active_since_ms=?,elapsed_ms=?,ended_ms=NULL,updated_ms=? WHERE id=? AND user=?")
+      .run(running ? "running" : "paused", running ? resumedAt : null, count * 1000, resumedAt, sessionId, USER);
+  });
+  f.state.now = resumedAt + (running ? 1000 : 0) + 123;
+};
+
+test("recorded interval boundary blocks another Resume but preserves all zero intervals and saves the exact allowed native rows", async t => {
+  const f = fixture(t), session = await f.timer.start(INPUT);
+  assert.equal(MAX_SUPPORT_NATIVE_TIME_ROWS, 2048);
+  seedRecordedIntervals(f, session.id, MAX_SUPPORT_NATIVE_TIME_ROWS - 1, { zeroIntervals: 4 });
+  assert.equal((await f.timer.resume(CTX, session.id)).status, "running");
+  f.advance(1000);
+  assert.equal((await f.timer.pause(CTX, session.id)).elapsedSeconds, MAX_SUPPORT_NATIVE_TIME_ROWS);
+  const paused = clone(f.store.get(session.id, USER)), intervals = clone(f.store.segments(session.id));
+  await assert.rejects(f.timer.resume(CTX, session.id), { status: 409, code: "NATIVE_INTERVAL_LIMIT_REACHED" });
+  assert.deepEqual(clone(f.store.get(session.id, USER)), paused);
+  assert.deepEqual(clone(f.store.segments(session.id)), intervals);
+  assert.equal(f.state.posted.length, 0);
+  const saved = await f.timer.stop(CTX, session.id);
+  assert.equal(saved.status, "completed"); assert.equal(saved.verified, true);
+  assert.equal(saved.elapsedSeconds, MAX_SUPPORT_NATIVE_TIME_ROWS);
+  assert.equal(f.state.posted.length, 1);
+  assert.equal(f.state.posted[0].time_logs.length, MAX_SUPPORT_NATIVE_TIME_ROWS);
+  assert.equal(JSON.parse(f.save(session.id).segments_json).length, MAX_SUPPORT_NATIVE_TIME_ROWS);
+  assert.deepEqual(clone(f.store.segments(session.id)), intervals);
+  assert.equal((await f.timer.stop(CTX, session.id)).timesheet, saved.timesheet);
+  assert.equal(f.state.posted.length, 1);
+});
+
+test("oversized existing single and independent clocks stop once with every interval retained and no native intent", async t => {
+  for (const mode of ["SINGLE", "INDEPENDENT"]) await t.test(mode, async child => {
+    const f = fixture(child), session = await f.timer.start({ ...INPUT, mode });
+    seedRecordedIntervals(f, session.id, MAX_SUPPORT_NATIVE_TIME_ROWS, { running: true });
+    const prior = clone(f.store.segments(session.id));
+    await assert.rejects(f.timer.stop({ ...CTX, erpUser: "foreign@example.test" }, session.id), { status: 404 });
+    assert.equal(f.store.get(session.id, USER).status, "running");
+    const result = await f.timer.stop(CTX, session.id);
+    assert.equal(result.status, "needs_review");
+    assert.equal(result.errorCode, "NATIVE_INTERVAL_LIMIT_EXCEEDED");
+    assert.equal(result.saveState, "NOT_REQUESTED");
+    assert.equal(result.verified, false); assert.equal(result.timesheet, null);
+    assert.equal(result.elapsedSeconds, MAX_SUPPORT_NATIVE_TIME_ROWS + 1);
+    assert.match(result.endedAt, /^2026-12-02T.*Z$/);
+    const stopped = clone(f.store.get(session.id, USER)), intervals = clone(f.store.segments(session.id));
+    assert.equal(stopped.active_since_ms, null);
+    assert.equal(intervals.length, MAX_SUPPORT_NATIVE_TIME_ROWS + 1);
+    assert.deepEqual(intervals.slice(0, -1), prior);
+    assert.ok(!f.save(session.id));
+    assert.equal(f.state.posted.length, 0);
+    f.advance(3600000);
+    const reopened = f.reopen();
+    for (const receipt of [await reopened.stop(CTX, session.id), await reopened.reconcile(CTX, session.id),
+      (await reopened.status(CTX)).active.find(row => row.id === session.id)]) {
+      assert.equal(receipt.elapsedSeconds, result.elapsedSeconds);
+      assert.equal(receipt.endedAt, result.endedAt);
+      assert.equal(receipt.errorCode, result.errorCode);
+      assert.equal(receipt.saveState, "NOT_REQUESTED");
+      assert.equal(receipt.verified, false);
+    }
+    assert.deepEqual(clone(f.store.get(session.id, USER)), stopped);
+    assert.deepEqual(clone(f.store.segments(session.id)), intervals);
+    assert.ok(!f.save(session.id)); assert.equal(f.state.posted.length, 0);
+    assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_audit WHERE session_id=? AND event='NATIVE_INTENT_NOT_PREPARED'")
+      .get(session.id).n, 1);
+  });
+});
+
+test("unquantized retained intervals stop for explicit review without rewriting their original evidence", async t => {
+  const f = fixture(t), session = await f.timer.start(INPUT);
+  seedRecordedIntervals(f, session.id, 1);
+  f.store.db.prepare("UPDATE segments SET from_ms=from_ms+1,to_ms=to_ms+1 WHERE session_id=?").run(session.id);
+  const intervals = clone(f.store.segments(session.id));
+  const result = await f.timer.stop(CTX, session.id);
+  assert.equal(result.status, "needs_review");
+  assert.equal(result.errorCode, "NATIVE_INTERVAL_REVIEW_REQUIRED");
+  assert.equal(result.saveState, "NOT_REQUESTED");
+  assert.equal(result.elapsedSeconds, 1);
+  assert.equal(result.verified, false); assert.equal(result.timesheet, null);
+  assert.deepEqual(clone(f.store.segments(session.id)), intervals);
+  f.advance(60000);
+  assert.equal((await f.timer.stop(CTX, session.id)).endedAt, result.endedAt);
+  assert.equal((await f.timer.reconcile(CTX, session.id)).elapsedSeconds, 1);
+  assert.ok(!f.save(session.id)); assert.equal(f.state.posted.length, 0);
+});
+
+test("database intent failures still roll back the stop instead of falsely claiming pure preparation recovery", async t => {
+  const f = fixture(t), session = await f.timer.start(INPUT);
+  f.advance(1000);
+  const before = clone(f.store.get(session.id, USER));
+  f.store.db.exec("CREATE TRIGGER fixture_block_native_intent BEFORE INSERT ON support_timer_saves BEGIN SELECT RAISE(ABORT,'fixture intent write failed'); END");
+  await assert.rejects(f.timer.stop(CTX, session.id), /fixture intent write failed/);
+  assert.deepEqual(clone(f.store.get(session.id, USER)), before);
+  assert.deepEqual(f.store.segments(session.id), []);
+  assert.ok(!f.save(session.id)); assert.equal(f.state.posted.length, 0);
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_audit WHERE session_id=? AND event='NATIVE_INTENT_NOT_PREPARED'")
+    .get(session.id).n, 0);
 });

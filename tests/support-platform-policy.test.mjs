@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
 import vm from "node:vm";
+import { EventEmitter } from "node:events";
 import { prepareDevConfiguration } from "../platforms/support-dev/scripts/prepare-config.mjs";
 import { installSupportDevPwa } from "../platforms/support-dev/pwa/install.mjs";
 
 const require = createRequire(import.meta.url);
-const { validateDevConfig, navigationDecision, microphoneRequestAllowed } = require("../platforms/support-dev/runtime-policy.cjs");
+const { validateDevConfig, validateProductionConfig, navigationDecision, microphoneRequestAllowed, supportDownloadAllowed, createSupportDownloadHandler } = require("../platforms/support-dev/runtime-policy.cjs");
 const ORIGIN = "https://support-dev.fixture.test";
 const configuration = extra => ({ schemaVersion: 1, environment: "DEV", reviewed: true,
   applicationId: "ai.abit.supportportal.dev", origin: ORIGIN, startPath: "/#support-portal", externalOrigins: [], ...extra });
@@ -188,4 +189,133 @@ test("PWA cache cleanup preserves DevPulse and every unrelated application names
   f.events.activate({ waitUntil: promise => { finished = promise; } }); await finished;
   assert.deepEqual(f.state.deleted, ["abit-support-portal-dev-static-old"]);
   assert.equal(f.state.claims, 1);
+});
+
+const downloadPolicyInput = targetUrl => ({ currentUrl: ORIGIN + "/#support-portal",
+  initiatorOrigin: ORIGIN, targetUrl, urlChain: [targetUrl] });
+
+test("desktop downloads admit exact-origin HTTPS and generated blob bytes without admitting blob navigation", () => {
+  const config = validateDevConfig(configuration({ externalOrigins: ["https://erp-dev.fixture.test"] }));
+  for (const url of [ORIGIN + "/api/support/reports/export?format=csv", "blob:" + ORIGIN + "/8e633a1b-4804-4a20-af7e-8f0212b41330"]) {
+    assert.equal(supportDownloadAllowed(config, downloadPolicyInput(url)), true);
+    assert.equal(navigationDecision(config, url), url.startsWith("blob:") ? "DENY" : "IN_APP");
+  }
+  const target = ORIGIN + "/private/report.pdf";
+  assert.equal(supportDownloadAllowed(config, { ...downloadPolicyInput(target),
+    urlChain: [ORIGIN + "/api/support/reports/export", target] }), true);
+  assert.equal(supportDownloadAllowed(config, { ...downloadPolicyInput(target),
+    urlChain: Array.from({ length: 32 }, () => target) }), true);
+  assert.equal(supportDownloadAllowed(config, downloadPolicyInput("https://erp-dev.fixture.test/report.pdf")), false);
+});
+
+test("desktop blob policy inspects the embedded HTTPS URL, origin and every redirect hop", () => {
+  const config = validateDevConfig(configuration()), allowed = "blob:" + ORIGIN + "/synthetic-object";
+  const denied = [
+    "blob:https://reader:password@support-dev.fixture.test/opaque",
+    "blob:https://reader@support-dev.fixture.test/opaque",
+    "blob:https://support-dev.fixture.test.evil.test/opaque",
+    "blob:https://support-dev.fixture.test:8443/opaque",
+    "blob:https://other.fixture.test/opaque",
+    "blob:http://support-dev.fixture.test/opaque",
+    "blob:blob:" + ORIGIN + "/opaque", "blob:null/opaque", "blob:" + ORIGIN + "/",
+    allowed + "?query=unreviewed", allowed + "#fragment", "blob:" + ORIGIN + "/bad\\path",
+    "blob:" + ORIGIN + "/bad\npath", "blob:" + ORIGIN + "/bad\u0000path",
+    "https://reader@support-dev.fixture.test/report.pdf", ORIGIN + "/bad\\path",
+    "https://support-dev.fixture.test.evil.test/report.pdf", "http://support-dev.fixture.test/report.pdf",
+    "file:///tmp/report.pdf", "data:text/plain,bytes", "javascript:alert(1)", "", null,
+  ];
+  for (const target of denied) {
+    assert.equal(supportDownloadAllowed(config, downloadPolicyInput(target)), false, String(target));
+    assert.equal(supportDownloadAllowed(config, { ...downloadPolicyInput(allowed), urlChain: [target, allowed] }), false, String(target));
+  }
+  for (const patch of [
+    { initiatorOrigin: null }, { initiatorOrigin: "" }, { initiatorOrigin: ORIGIN + "/" },
+    { initiatorOrigin: "https://other.fixture.test" }, { currentUrl: "https://other.fixture.test" },
+    { currentUrl: "blob:" + ORIGIN + "/document" }, { currentUrl: ORIGIN + "/bad\npath" },
+    { urlChain: [] }, { urlChain: null }, { urlChain: "not-an-array" },
+    { urlChain: [ORIGIN + "/different-final-url"] },
+    { urlChain: Array.from({ length: 33 }, () => allowed) },
+  ]) assert.equal(supportDownloadAllowed(config, { ...downloadPolicyInput(allowed), ...patch }), false);
+});
+
+const nativeDownloadFixture = () => {
+  const state = { currentUrl: ORIGIN + "/#support-portal", destroyed: false,
+    initiatorOrigin: ORIGIN, target: "blob:" + ORIGIN + "/synthetic-object",
+    dialogOptions: [], interrupted: 0 };
+  const webContents = { getURL: () => state.currentUrl, isDestroyed: () => state.destroyed };
+  const item = new EventEmitter();
+  Object.assign(item, { getInitiatorOrigin: () => state.initiatorOrigin, getURL: () => state.target,
+    getURLChain: () => [state.target], setSaveDialogOptions: options => state.dialogOptions.push(options),
+    setSavePath: () => assert.fail("production handler must leave destination choice to the OS dialog") });
+  const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  const handler = createSupportDownloadHandler({ config: validateDevConfig(configuration()), webContents,
+    onInterrupted: () => { state.interrupted++; } });
+  return { state, webContents, item, event, handler };
+};
+
+test("desktop actual handler retains the OS dialog and does not confuse admission, cancellation or interruption with saved bytes", () => {
+  for (const completion of ["completed", "cancelled", "interrupted"]) {
+    const f = nativeDownloadFixture();
+    assert.equal(f.handler(f.event, f.item, f.webContents), true);
+    assert.equal(f.event.defaultPrevented, false);
+    assert.deepEqual(f.state.dialogOptions, [{ title: "Save Support file" }]);
+    assert.equal(f.state.interrupted, 0);
+    assert.equal(f.item.listenerCount("done"), 1);
+    f.item.emit("done", {}, completion);
+    assert.equal(f.state.interrupted, completion === "interrupted" ? 1 : 0);
+    f.item.emit("done", {}, "interrupted");
+    assert.equal(f.state.interrupted, completion === "interrupted" ? 1 : 0);
+  }
+});
+
+test("desktop handler denies foreign windows, stale origins and absent or failing initiator APIs before offering a save", () => {
+  const cases = [
+    f => ({ source: { getURL: () => f.state.currentUrl, isDestroyed: () => false } }),
+    f => { f.state.destroyed = true; },
+    f => { f.state.currentUrl = "https://other.fixture.test"; },
+    f => { f.state.initiatorOrigin = "https://other.fixture.test"; },
+    f => { f.state.initiatorOrigin = null; },
+    f => { delete f.item.getInitiatorOrigin; },
+    f => { delete f.item.getURLChain; },
+    f => { delete f.item.setSaveDialogOptions; },
+    f => { f.item.getURLChain = () => [ORIGIN + "/api/report", "https://other.fixture.test/report", f.state.target]; },
+    f => { f.item.getInitiatorOrigin = () => { throw new Error("Synthetic unavailable attribution"); }; },
+    f => { Object.defineProperty(f.item, "getInitiatorOrigin", { get() { throw new Error("Synthetic unavailable API getter"); } }); },
+    f => { f.webContents.getURL = () => { throw new Error("Synthetic disposed window"); }; },
+    f => { f.item.setSaveDialogOptions = () => { throw new Error("Synthetic OS dialog failure"); }; },
+  ];
+  for (const change of cases) {
+    const f = nativeDownloadFixture(), patch = change(f);
+    assert.equal(f.handler(f.event, f.item, patch?.source || f.webContents), false);
+    assert.equal(f.event.defaultPrevented, true);
+    assert.deepEqual(f.state.dialogOptions, []);
+    assert.equal(f.item.listenerCount("done"), 0);
+    assert.equal(f.state.interrupted, 0);
+  }
+});
+
+test("desktop interrupted-save feedback cannot escape through a throwing callback", () => {
+  const f = nativeDownloadFixture();
+  const handler = createSupportDownloadHandler({ config: validateDevConfig(configuration()), webContents: f.webContents,
+    onInterrupted: () => { throw new Error("Synthetic detached feedback UI"); } });
+  assert.equal(handler(f.event, f.item, f.webContents), true);
+  assert.doesNotThrow(() => f.item.emit("done", {}, "interrupted"));
+});
+
+test("reviewed production password recovery requires an explicit gesture and only the ERP origin is external", async () => {
+  const input = JSON.parse(await readFile(new URL("../platforms/support-dev/configuration.production.json", import.meta.url), "utf8"));
+  const config = validateProductionConfig(input, { expectedOrigin: "https://support.abit.ai",
+    applicationId: "ai.abit.supportportal", now: Date.parse("2026-12-05T00:00:00Z") });
+  assert.deepEqual(config.externalOrigins, ["https://erp.abit.ai"]);
+  const reset = "https://erp.abit.ai/login#forgot";
+  assert.equal(navigationDecision(config, reset, false), "DENY");
+  assert.equal(navigationDecision(config, reset, true), "CONFIRM_EXTERNAL");
+  for (const target of ["https://erp.abit.ai.evil.test/login#forgot", "https://other.fixture.test/login#forgot",
+    "https://user@erp.abit.ai/login#forgot", "https://erp.abit.ai:8443/login#forgot",
+    "http://erp.abit.ai/login#forgot", "blob:https://erp.abit.ai/opaque", "https://erp.abit.ai/\\evil",
+    "https://erp.abit.ai/login\n#forgot"])
+    assert.equal(navigationDecision(config, target, true), "DENY", target);
+  assert.equal(supportDownloadAllowed(config, { currentUrl: config.startUrl, initiatorOrigin: config.origin,
+    targetUrl: reset, urlChain: [reset] }), false);
+  assert.throws(() => validateDevConfig(configuration({ externalOrigins: ["https://erp.abit.ai"] })));
 });

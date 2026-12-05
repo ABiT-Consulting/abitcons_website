@@ -10,7 +10,7 @@
     "build:mac": "electron-builder --mac zip --x64 --arm64 --publish never"
   },
   "devDependencies": {
-    "electron": "36.9.5",
+    "electron": "45.6.1",
     "electron-builder": "26.0.12"
   },
   "build": {

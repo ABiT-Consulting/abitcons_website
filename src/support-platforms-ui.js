@@ -83,7 +83,99 @@ export function renderSupportPlatformControls({ identity, state } = {}) {
     description: "Install your Support workspace on desktop, mobile or tablet.", body: cards + pwa });
 }
 
-/** Shared byte-to-file boundary. Browser saving is a request, not a verified disk write. */
+const nativeDownloadSessions = new WeakSet();
+const nativeDownloadProtocol = 1;
+const nativeDownloadChunkBytes = 48 * 1024;
+
+function supportDownloadRequestId(browser) {
+  if (typeof browser.crypto?.randomUUID === "function") return browser.crypto.randomUUID();
+  if (typeof browser.crypto?.getRandomValues !== "function") throw new Error("Secure file saving is unavailable.");
+  const bytes = browser.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2,"0")).join("");
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+}
+
+/** Native messages carry verified bytes only; no URL, token or filesystem path crosses this boundary. */
+async function saveSupportNativeDownload({ content, mimeType, fileName, sha256, signal }, browser, bridge) {
+  if (!bridge || typeof bridge.postMessage !== "function" ||
+      typeof bridge.addEventListener !== "function" || typeof bridge.removeEventListener !== "function")
+    throw new Error("Update Android System WebView to save Support files.");
+  if (nativeDownloadSessions.has(bridge)) throw new Error("Finish the current save dialog before another download.");
+  const id = supportDownloadRequestId(browser);
+  nativeDownloadSessions.add(bridge);
+  let waiting = null, completed = false, listening = false;
+  const abortError = () => new DOMException("Download cancelled.", "AbortError");
+  const settle = (error, value) => {
+    if (!waiting) return;
+    const pending = waiting; waiting = null; browser.clearTimeout(pending.timer);
+    if (error) pending.reject(error); else pending.resolve(value);
+  };
+  const receive = event => {
+    if (typeof event?.data !== "string" || event.data.length > 2048) return;
+    let value; try { value = JSON.parse(event.data); } catch { return; }
+    if (value?.id !== id) return;
+    if (value.version !== nativeDownloadProtocol || typeof value.type !== "string") {
+      settle(new Error("The native save response could not be verified.")); return;
+    }
+    if (value.type === "error") {
+      settle(new Error(typeof value.message === "string" && value.message.length <= 240
+        ? value.message : "The file could not be saved.")); return;
+    }
+    if (!waiting) return;
+    if (value.type === "canceled" || waiting.type === value.type) settle(null,value);
+    else settle(new Error("The native save sequence could not be verified."));
+  };
+  const abort = () => settle(abortError());
+  const exchange = (message, type, timeoutMs = 30_000) => new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortError()); return; }
+    if (waiting) { reject(new Error("A native save response is already pending.")); return; }
+    waiting = { type, resolve, reject, timer: browser.setTimeout(() =>
+      settle(new Error("The save request did not finish. Choose Download again.")),timeoutMs) };
+    try { bridge.postMessage(JSON.stringify({ version:nativeDownloadProtocol,id,...message })); }
+    catch { settle(new Error("The native save connection is unavailable.")); }
+  });
+  const cancelled = () => Object.freeze({ state:"canceled",saved:false,fileName,bytes:0 });
+  try {
+    bridge.addEventListener("message",receive); listening=true;
+    signal?.addEventListener("abort",abort,{once:true});
+    const ready = await exchange({ type:"begin",fileName,mimeType,totalBytes:content.byteLength,sha256 },"ready",180_000);
+    if (ready.type === "canceled") { completed=true; return cancelled(); }
+    if (ready.maxChunkBytes !== nativeDownloadChunkBytes) throw new Error("The native save size limit could not be verified.");
+    let sequence = 0;
+    for (let offset = 0; offset < content.byteLength; offset += nativeDownloadChunkBytes) {
+      if (signal?.aborted) throw abortError();
+      const part = content.subarray(offset,Math.min(offset+nativeDownloadChunkBytes,content.byteLength));
+      let binary=""; for (const byte of part) binary += String.fromCharCode(byte);
+      const encoded = browser.btoa(binary);
+      const ack = await exchange({ type:"chunk",sequence,base64:encoded },"ack");
+      if (ack.type === "canceled") { completed=true; return cancelled(); }
+      if (ack.sequence !== sequence) throw new Error("The native save acknowledgement could not be verified.");
+      sequence++;
+    }
+    const saved = await exchange({ type:"finish",sequence },"saved");
+    if (signal?.aborted) throw abortError();
+    if (saved.type === "canceled") { completed=true; return cancelled(); }
+    if (saved.fileName !== fileName || saved.bytes !== content.byteLength || saved.sha256 !== sha256)
+      throw new Error("The saved file receipt did not match the download.");
+    completed=true;
+    return Object.freeze({ state:"saved",saved:true,fileName,bytes:content.byteLength,sha256 });
+  } finally {
+    if (!completed) {
+      try { bridge.postMessage(JSON.stringify({ version:nativeDownloadProtocol,id,type:"cancel" })); } catch { }
+    }
+    try {
+      signal?.removeEventListener("abort",abort);
+      if (listening) bridge.removeEventListener("message",receive);
+    } finally {
+      if (waiting) { browser.clearTimeout(waiting.timer); waiting=null; }
+      nativeDownloadSessions.delete(bridge);
+    }
+  }
+}
+
+
+/** Native completion is verified; ordinary browser/Desktop saving remains a request. */
 export async function saveSupportDownload({ bytes, mimeType, fileName, sha256, signal } = {}, browser = globalThis) {
   const cancelled = () => { if (signal?.aborted) throw new DOMException("Download cancelled.", "AbortError"); };
   cancelled();
@@ -93,16 +185,28 @@ export async function saveSupportDownload({ bytes, mimeType, fileName, sha256, s
       typeof mimeType !== "string" || mimeType.length > 180 || /[\r\n\u0000-\u001f]/.test(mimeType) ||
       !/^[a-z0-9.+_-]+\/[a-z0-9.+_-]+(?:;|$)/i.test(mimeType))
     throw new Error("The download content or filename could not be verified.");
-  const safeName = [...fileName.replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g, "_").trim()].slice(0, 180).join("");
+  let safeName = [...fileName.replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g, "_").trim()]
+    .map(character => { const cp=character.codePointAt(0); return cp>=0xd800&&cp<=0xdfff ? "_" : character; })
+    .slice(0,180).join("").replace(/[. ]+$/g,"");
   if (!safeName || /^[. ]+$/.test(safeName)) throw new Error("The download filename is invalid.");
-  if (sha256 !== undefined) {
-    if (!/^[a-f0-9]{64}$/.test(sha256) || !browser.crypto?.subtle?.digest)
+  if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[.]|$)/i.test(safeName)) safeName=["_",...safeName].slice(0,180).join("").replace(/[. ]+$/g,"");
+  const native = /\bABiTSupportAndroid\/1(?:\s|$)/.test(String(browser.navigator?.userAgent || ""));
+  const bridge = native ? browser.abitSupportDownloads : null;
+  if (native && (!bridge || typeof bridge.postMessage !== "function" ||
+      typeof bridge.addEventListener !== "function" || typeof bridge.removeEventListener !== "function"))
+    throw new Error("Update Android System WebView to save Support files.");
+  let verifiedSha256=sha256;
+  if (sha256 !== undefined || native) {
+    if ((sha256 !== undefined && !/^[a-f0-9]{64}$/.test(sha256)) || !browser.crypto?.subtle?.digest)
       throw new Error("The download checksum could not be verified.");
     const actual = [...new Uint8Array(await browser.crypto.subtle.digest("SHA-256", content))]
       .map(value => value.toString(16).padStart(2, "0")).join("");
-    if (actual !== sha256) throw new Error("The download checksum did not match.");
+    if (sha256 !== undefined && actual !== sha256) throw new Error("The download checksum did not match.");
+    verifiedSha256=actual;
   }
   cancelled();
+  if (native) return saveSupportNativeDownload({ content, mimeType:mimeType.split(";")[0].toLowerCase(),
+    fileName:safeName, sha256:verifiedSha256, signal },browser,bridge);
   const page = browser.document, urls = browser.URL;
   if (!page?.createElement || !page.body?.append || !urls?.createObjectURL || !urls?.revokeObjectURL)
     throw new Error("Saving files is not available in this browser.");

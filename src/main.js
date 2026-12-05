@@ -3530,7 +3530,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
 }
 
 const heroPhotoShowcase = document.querySelector("[data-photo-showcase]");
-if (heroPhotoShowcase) {
+if (heroPhotoShowcase && !isDedicatedSupportHost) {
   const photoImage = heroPhotoShowcase.querySelector("[data-photo-image]");
   const quoteNode = heroPhotoShowcase.querySelector("[data-photo-title]");
   const autoRotateDelay = 60000;

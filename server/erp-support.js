@@ -41,14 +41,18 @@ const readJson = async (response) => {
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch {}
   if (!response.ok) {
-    const message =
-      data?.message ||
-      data?.exception ||
-      data?.exc_type ||
-      data?._server_messages ||
-      ("ERPNext request failed with HTTP " + response.status);
-    const error = new Error(typeof message === "string" ? message.slice(0, 700) : "ERPNext request failed.");
+    // Upstream diagnostics can contain SQL, paths, record names and credentials.
+    // Keep only fixed public text and a private bounded machine classification.
+    const error = new Error(response.status === 404 ? "The requested ERP record is unavailable." :
+      response.status === 401 || response.status === 403 ? "ERPNext denied this request." :
+      response.status === 429 ? "ERPNext is busy. Please try again shortly." :
+      response.status >= 500 ? "ERPNext is temporarily unavailable. Please try again." :
+      "ERPNext could not accept this request. Refresh the record and check the entered values.");
     error.status = response.status;
+    if (typeof data?.exc_type === "string" && data.exc_type === data.exc_type.trim() &&
+        /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(data.exc_type)) {
+      Object.defineProperty(error, "upstreamExceptionType", { value: data.exc_type });
+    }
     throw error;
   }
   return data;

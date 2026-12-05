@@ -209,3 +209,140 @@ test("shared save releases its object URL when the current account is cancelled"
   await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.txt",signal:cancellation.signal},browser);
   cancellation.abort();assert.equal(value.revoked.length,1);assert.equal(value.timers.size,0);
 });
+
+function nativeSaveBrowser({ intercept } = {}) {
+  const state={messages:[],parts:[],listeners:new Set(),timers:new Map(),timerId:0,begin:null};
+  const emit=value=>{for(const listener of [...state.listeners])listener({data:JSON.stringify(value)});};
+  const reply=(message,value)=>emit({version:1,id:message.id,...value});
+  const normal=message=>{
+    if(message.type==="begin"){state.begin=message;reply(message,{type:"ready",maxChunkBytes:48*1024});}
+    if(message.type==="chunk"){state.parts.push(Buffer.from(message.base64,"base64"));reply(message,{type:"ack",sequence:message.sequence});}
+    if(message.type==="finish")reply(message,{type:"saved",fileName:state.begin.fileName,bytes:state.begin.totalBytes,sha256:state.begin.sha256});
+  };
+  const bridge={
+    addEventListener(type,listener){assert.equal(type,"message");state.listeners.add(listener);},
+    removeEventListener(type,listener){assert.equal(type,"message");state.listeners.delete(listener);},
+    postMessage(raw){const message=JSON.parse(raw);state.messages.push(message);
+      queueMicrotask(()=>{if(intercept)intercept(message,{state,reply,normal});else normal(message);});}
+  };
+  const browser={navigator:{userAgent:"Mozilla/5.0 ABiTSupportAndroid/1"},abitSupportDownloads:bridge,
+    crypto:webcrypto,btoa:binary=>Buffer.from(binary,"binary").toString("base64"),
+    setTimeout(fn){const id=++state.timerId;state.timers.set(id,fn);return id;},clearTimeout(id){state.timers.delete(id);},
+    document:{createElement(){assert.fail("Android must not fall through to a blob download.");}}};
+  return{state,browser,reply,normal};
+}
+const untilNative=async predicate=>{for(let i=0;i<1000&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,5));assert.equal(Boolean(predicate()),true,"native exchange reached expected checkpoint");};
+test("Android saves CSV, PDF and installer bytes in ordered bounded chunks with an independently checked hash",async t=>{
+  for(const [name,mimeType,content] of [
+    ["وقت.csv","text/csv;charset=utf-8",Buffer.from("task,notes\n1,اردو العربية 😀\n")],
+    ["report.pdf","application/pdf",Buffer.from("%PDF-1.4\nsynthetic report\n%%EOF")],
+    ["App.exe","application/vnd.microsoft.portable-executable",Buffer.concat([Buffer.from("MZ"),Buffer.alloc(110001,0xa5)])]
+  ])await t.test(name,async()=>{
+    const {state,browser}=nativeSaveBrowser();
+    const result=await saveSupportDownload({bytes:content,mimeType,fileName:name},browser);
+    assert.equal(result.state,"saved");assert.equal(result.saved,true);assert.equal(result.sha256,sha(content));
+    assert.equal(state.begin.sha256,sha(content));assert.equal(state.begin.mimeType,mimeType.split(";")[0]);
+    assert.deepEqual(Buffer.concat(state.parts),content);
+    assert.deepEqual(state.messages.filter(m=>m.type==="chunk").map(m=>m.sequence),state.parts.map((_,i)=>i));
+    for(const part of state.parts)assert.ok(part.length<=48*1024);
+    for(const message of state.messages)assert.equal(Object.keys(message).some(key=>/url|token|path|cookie|authorization/i.test(key)),false);
+    assert.equal(state.listeners.size,0);assert.equal(state.timers.size,0);
+  });
+});
+test("Android verifies a zero-byte file without emitting empty chunks",async()=>{
+  const {state,browser}=nativeSaveBrowser(),content=Buffer.alloc(0);
+  const result=await saveSupportDownload({bytes:content,mimeType:"text/plain",fileName:"empty.txt"},browser);
+  assert.equal(result.bytes,0);assert.equal(result.sha256,sha(content));
+  assert.equal(state.messages.filter(m=>m.type==="chunk").length,0);
+});
+test("Android rejects a supplied checksum mismatch before opening the save dialog",async()=>{
+  const {state,browser}=nativeSaveBrowser();
+  await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe",sha256:"0".repeat(64)},browser),/checksum/);
+  assert.equal(state.messages.length,0);
+});
+test("Android user cancellation at picker or transfer stages never reports a saved file",async t=>{
+  for(const cancelAt of ["begin","chunk","finish"])await t.test(cancelAt,async()=>{
+    const {state,browser}=nativeSaveBrowser({intercept(message,{reply,normal}){
+      if(message.type===cancelAt)reply(message,{type:"canceled"});else normal(message);
+    }});
+    const result=await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe"},browser);
+    assert.deepEqual(result,{state:"canceled",saved:false,fileName:"fixture.exe",bytes:0});
+    assert.equal(state.listeners.size,0);assert.equal(state.timers.size,0);
+  });
+});
+test("Android rejects wrong sequence, size, filename, hash and protocol receipts and cancels the transfer",async t=>{
+  for(const [name,stage,patch] of [
+    ["sequence","chunk",{sequence:44}],["bytes","finish",{bytes:0}],["filename","finish",{fileName:"other.exe"}],
+    ["hash","finish",{sha256:"0".repeat(64)}],["protocol","begin",{version:7}],["chunk limit","begin",{maxChunkBytes:8192}]
+  ])await t.test(name,async()=>{
+    const {state,browser}=nativeSaveBrowser({intercept(message,{state,reply,normal}){
+      if(message.type!==stage){normal(message);return;}
+      if(stage==="begin"){state.begin=message;reply(message,{type:"ready",maxChunkBytes:48*1024,...patch});}
+      if(stage==="chunk")reply(message,{type:"ack",sequence:message.sequence,...patch});
+      if(stage==="finish")reply(message,{type:"saved",fileName:state.begin.fileName,bytes:state.begin.totalBytes,sha256:state.begin.sha256,...patch});
+    }});
+    await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe"},browser));
+    assert.equal(state.messages.at(-1).type,"cancel");assert.equal(state.listeners.size,0);assert.equal(state.timers.size,0);
+  });
+});
+test("Android identity cancellation aborts a pending picker and ignores its late completion",async()=>{
+  let begin;const cancellation=new AbortController();
+  const {state,browser,reply}=nativeSaveBrowser({intercept(message,{normal}){if(message.type==="begin")begin=message;else normal(message);}});
+  const pending=saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe",signal:cancellation.signal},browser);
+  await untilNative(()=>begin);cancellation.abort();
+  await assert.rejects(pending,{name:"AbortError"});reply(begin,{type:"ready",maxChunkBytes:48*1024});
+  assert.equal(state.messages.at(-1).type,"cancel");assert.equal(state.messages.some(m=>m.type==="chunk"),false);
+  assert.equal(state.listeners.size,0);assert.equal(state.timers.size,0);
+});
+test("Android cancellation between final response and promise continuation cannot return saved",async()=>{
+  const cancellation=new AbortController();
+  const {state,browser}=nativeSaveBrowser({intercept(message,{normal}){normal(message);if(message.type==="finish")cancellation.abort();}});
+  await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe",signal:cancellation.signal},browser),{name:"AbortError"});
+  assert.equal(state.messages.at(-1).type,"cancel");assert.equal(state.listeners.size,0);
+});
+test("Android ignores foreign request receipts, times out cleanly and releases listeners",async()=>{
+  const {state,browser}=nativeSaveBrowser({intercept(message,{reply}){
+    if(message.type==="begin")reply({...message,id:"00000000-0000-4000-8000-000000000000"},{type:"ready",maxChunkBytes:48*1024});
+  }});
+  const pending=saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.exe"},browser);
+  await untilNative(()=>state.timers.size>0);
+  [...state.timers.values()][0]();
+  await assert.rejects(pending,/did not finish/);
+  assert.equal(state.messages.at(-1).type,"cancel");assert.equal(state.listeners.size,0);assert.equal(state.timers.size,0);
+});
+test("Android coalescing rejects another save while pending and admits a later request after cancellation",async()=>{
+  let held=true,begin;
+  const {state,browser,reply}=nativeSaveBrowser({intercept(message,{normal}){
+    if(held&&message.type==="begin")begin=message;else normal(message);
+  }});
+  const first=saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"one.exe"},browser);
+  await untilNative(()=>begin);
+  await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"two.exe"},browser),/current save dialog/);
+  reply(begin,{type:"canceled"});assert.equal((await first).saved,false);
+  held=false;
+  assert.equal((await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"three.exe"},browser)).saved,true);
+  assert.equal(state.listeners.size,0);
+});
+test("Android unsupported bridge fails visibly while ordinary browsers preserve their existing blob save",async()=>{
+  const {value,browser}=saveBrowser();browser.navigator={userAgent:"ABiTSupportAndroid/1"};
+  await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"file.exe"},browser),/Update Android System WebView/);
+  assert.equal(value.clicks.length,0);
+  browser.navigator.userAgent="ordinary browser";
+  browser.abitSupportDownloads={postMessage(){assert.fail("A web page cannot select the native path merely by adding an object.");}};
+  assert.equal((await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"file.exe"},browser)).state,"requested");
+});
+test("shared filenames retain valid Unicode and avoid reserved Windows names or invalid surrogate units",async()=>{
+  for(const [name,expected] of [["CON.txt","_CON.txt"],["عرض 😀.csv","عرض 😀.csv"],["bad\uD800.txt","bad_.txt"],["time.txt. ","time.txt"]]){
+    const {state,browser}=nativeSaveBrowser();
+    await saveSupportDownload({bytes:windows,mimeType:"text/plain",fileName:name},browser);
+    assert.equal(state.begin.fileName,expected);
+  }
+});
+
+test("reserved-name prefix preserves an emoji at the 180-code-point native filename boundary",async()=>{
+  const {state,browser}=nativeSaveBrowser(),fileName="CON."+"a".repeat(174)+"😀";
+  await saveSupportDownload({bytes:windows,mimeType:"text/plain",fileName},browser);
+  assert.equal(state.begin.fileName,"_"+fileName);
+  assert.equal([...state.begin.fileName].length,180);
+  assert.equal(state.begin.fileName.endsWith("😀"),true);
+});

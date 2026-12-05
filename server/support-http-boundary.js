@@ -195,6 +195,49 @@ export function supportPublicBuildInfo(identity) {
   });
 }
 
+/** Metadata for a reviewed dedicated Support runtime; ordinary website HTML stays intact. */
+export function renderSupportPortalIndex(html, publicOrigin) {
+  let origin;
+  try { origin = new URL(publicOrigin); } catch { return html; }
+  if (origin.protocol !== "https:" || origin.origin !== publicOrigin ||
+      !["support.abit.ai", "support.abitcons.com"].includes(origin.hostname)) return html;
+  if (typeof html !== "string" || !/<head\b[^>]*>[\s\S]*?<\/head>/i.test(html))
+    throw boundaryError(503, "SUPPORT_INDEX_INVALID", "The Support entry page is unavailable.");
+  const title = "ABIT Care | Support Portal";
+  const description = "Sign in to ABIT Care to manage support tasks, conversations and work time.";
+  return html.replace(/(<head\b[^>]*>)([\s\S]*?)(<\/head>)/i, (_all, open, head, close) => {
+    const stripped = head.replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, "")
+      .replace(/<link\b(?=[^>]*\brel\s*=\s*["']canonical["'])[^>]*>/gi, "")
+      .replace(/<meta\b(?=[^>]*\b(?:name|property)\s*=\s*["'](?:description|keywords|og:title|og:description|og:url|og:site_name|twitter:title|twitter:description)["'])[^>]*>/gi, "");
+    return open + stripped + '\n<title>' + title + '</title>\n<link rel="canonical" href="' + origin.origin + '/">\n' +
+      '<meta name="description" content="' + description + '">\n' +
+      '<meta property="og:title" content="' + title + '">\n' +
+      '<meta property="og:description" content="' + description + '">\n' +
+      '<meta property="og:url" content="' + origin.origin + '/">\n' +
+      '<meta property="og:site_name" content="ABIT Care">\n' +
+      '<meta name="twitter:title" content="' + title + '">\n' +
+      '<meta name="twitter:description" content="' + description + '">\n' + close;
+  });
+}
+
+const retiredWordPressPageIds = new Set(["38817", "39087", "39488", "39492", "39493", "39494",
+  "39495", "40487", "40549", "41032", "41035"]);
+const retiredArchiveBody = JSON.stringify({ code: "SUPPORT_LEGACY_EXPORT_RETIRED",
+  error: "This archived WordPress page export is no longer available." });
+const isRetiredWordPressPage = pathname => {
+  const match = /^\/wp-json\/wp\/v2\/pages\/(\d+)(?:\/(?:index\.html)?)?$/.exec(decodeSupportPathname(pathname));
+  return Boolean(match && retiredWordPressPageIds.has(match[1]));
+};
+// The legacy export stored literal percent escapes in this one directory name.
+// Keep the compatibility mapping exact; never fall back to arbitrary encoded paths.
+const legacyArticleSlug = "does-your-business-need-application-development-hire-a-best-app-development-company";
+const legacyArticleDiskPath = "/" + legacyArticleSlug + "%ef%bf%bc";
+const resolveLegacyArticlePath = pathname => {
+  const source = "/" + legacyArticleSlug + "\ufffc";
+  return pathname === source || pathname === source + "/" || pathname === source + "/index.html"
+    ? legacyArticleDiskPath + pathname.slice(source.length) : pathname;
+};
+
 const inside = (path, root) => {
   const remainder = relative(root, path);
   return remainder === "" || (!isAbsolute(remainder) && remainder !== ".." && !remainder.startsWith(".." + sep));
@@ -210,7 +253,7 @@ export function resolveSupportStaticFile(publicDir, encodedPathname) {
   const pathname = decodeSupportPathname(encodedPathname);
   if (isSupportPrivatePath(encodedPathname)) return missing();
   const lexicalRoot = resolve(publicDir);
-  let path = resolve(lexicalRoot, "." + pathname);
+  let path = resolve(lexicalRoot, "." + resolveLegacyArticlePath(pathname));
   if (!inside(path, lexicalRoot)) return missing();
   try {
     const root = realpathSync(lexicalRoot);
@@ -242,6 +285,12 @@ export function serveSupportStatic(request, response, requestUrl, {
   if (!["GET", "HEAD"].includes(request.method || "")) {
     response.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "no-store", "Content-Length": "0" });
     response.end();
+    return;
+  }
+  if (isRetiredWordPressPage(requestUrl.pathname)) {
+    response.writeHead(410, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff", "Content-Length": Buffer.byteLength(retiredArchiveBody) });
+    response.end(request.method === "HEAD" ? undefined : retiredArchiveBody);
     return;
   }
   const file = resolveSupportStaticFile(publicDir, requestUrl.pathname);

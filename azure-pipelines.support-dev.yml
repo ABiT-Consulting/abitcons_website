@@ -106,6 +106,13 @@ jobs:
           version: $(node_version)
         displayName: Use Node 24 with built-in SQLite support
 
+      - task: JavaToolInstaller@0
+        inputs:
+          versionSpec: '17'
+          jdkArchitectureOption: 'x64'
+          jdkSourceOption: 'PreInstalled'
+        displayName: Use Java 17 for the isolated Android transfer tests
+
       - bash: |
           python3 - <<'PYCOLLECTOR'
           import ast

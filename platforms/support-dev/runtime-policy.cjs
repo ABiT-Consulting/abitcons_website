@@ -93,4 +93,54 @@ function microphoneRequestAllowed(config, { requestingOrigin, currentUrl, mediaT
       mediaTypes.length !== 1 || mediaTypes[0] !== "audio") return false;
   return true;
 }
-module.exports = { validateDevConfig, validateProductionConfig, validatePackagedConfig, navigationDecision, microphoneRequestAllowed };
+
+/** Blob URLs are downloadable bytes only; navigationDecision intentionally still denies them. */
+function supportDownloadAllowed(config, { currentUrl, initiatorOrigin, targetUrl, urlChain } = {}) {
+  try {
+    if (typeof config?.origin !== "string" || typeof currentUrl !== "string" ||
+        currentUrl.length > 8192 || navigationDecision(config, currentUrl) !== "IN_APP" ||
+        initiatorOrigin !== config.origin || !Array.isArray(urlChain) ||
+        urlChain.length < 1 || urlChain.length > 32 || urlChain[urlChain.length - 1] !== targetUrl) return false;
+    const sameOriginBytes = value => {
+      if (typeof value !== "string" || value.length < 1 || value.length > 8192 ||
+          /[\\\u0000-\u0020\u007f]/.test(value)) return false;
+      const url = new URL(value);
+      if (url.protocol === "https:")
+        return url.origin === config.origin && !url.username && !url.password;
+      if (url.protocol !== "blob:" || !value.startsWith("blob:https://") || url.origin !== config.origin) return false;
+      // The outer blob URL hides its embedded credentials; inspect the inner URL too.
+      const inner = new URL(value.slice(5));
+      return inner.protocol === "https:" && inner.origin === config.origin &&
+        !inner.username && !inner.password && inner.pathname.length > 1 && !inner.search && !inner.hash;
+    };
+    return sameOriginBytes(targetUrl) && urlChain.every(sameOriginBytes);
+  } catch { return false; }
+}
+
+/** The caller registers this exact handler on the owning WebContents session. */
+function createSupportDownloadHandler({ config, webContents, onInterrupted = () => {} } = {}) {
+  if (!config || !webContents || typeof onInterrupted !== "function")
+    fail("A configured Support window and download handler are required.");
+  return (event, item, initiatingWebContents) => {
+    const deny = () => { try { event.preventDefault(); } catch {} return false; };
+    try {
+      if (initiatingWebContents !== webContents || typeof webContents.isDestroyed !== "function" ||
+          webContents.isDestroyed() || typeof webContents.getURL !== "function" ||
+          typeof item?.getInitiatorOrigin !== "function" || typeof item.getURL !== "function" ||
+          typeof item.getURLChain !== "function" || typeof item.setSaveDialogOptions !== "function" ||
+          typeof item.once !== "function" || !supportDownloadAllowed(config, {
+            currentUrl: webContents.getURL(), initiatorOrigin: item.getInitiatorOrigin(),
+            targetUrl: item.getURL(), urlChain: item.getURLChain(),
+          })) return deny();
+      // The user chooses the OS destination. Production never sets a path or opens the result.
+      item.setSaveDialogOptions({ title: "Save Support file" });
+      item.once("done", (_event, state) => {
+        if (state !== "interrupted") return;
+        try { onInterrupted(); } catch {}
+      });
+      return true; // Admission is not proof that a file has been saved.
+    } catch { return deny(); }
+  };
+}
+
+module.exports = { validateDevConfig, validateProductionConfig, validatePackagedConfig, navigationDecision, microphoneRequestAllowed, supportDownloadAllowed, createSupportDownloadHandler };

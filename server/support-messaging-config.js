@@ -722,7 +722,8 @@ export function createConfiguredSupportMessaging({
     const rows = db.prepare("SELECT t.* FROM " + intentTable + " t JOIN support_ticket_notification_deliveries d " +
       "ON d.erp_site=t.erp_site AND d.delivery_id=t.delivery_id AND d.provider_id=t.provider_id " +
       "WHERE t.erp_site=? AND t.kind='TICKET_CREATED' AND t.alert_bound=0 " +
-      "AND t.state IN ('ACCEPTED','DELIVERED') AND d.status IN ('ACCEPTED','DELIVERED') ORDER BY t.created_ms LIMIT ?").all(erpSite, limit);
+      "AND t.state IN ('ACCEPTED','DELIVERED') AND d.status IN ('ACCEPTED','DELIVERED') " +
+      "AND t.alert_expires_ms>? ORDER BY t.created_ms,t.delivery_id LIMIT ?").all(erpSite, clock(), limit);
     const results = [];
     for (const row of rows) {
       try {
@@ -730,6 +731,8 @@ export function createConfiguredSupportMessaging({
         const input = { deliveryId: row.delivery_id, providerMessageId: row.provider_id, senderId: row.recipient,
           expectedVersion: row.expected_version, expiresMs: row.alert_expires_ms,
           ...(row.channel === "email" ? { replyToken: await openToken(row) } : {}) };
+        // Secret resolution may await I/O; eligibility must still hold before binding.
+        if (row.alert_expires_ms <= clock()) throw fail("The sent alert has expired.");
         await registerReceipt(input);
         db.prepare("UPDATE " + intentTable + " SET alert_bound=1,updated_ms=? WHERE erp_site=? AND delivery_id=?")
           .run(clock(), erpSite, row.delivery_id);

@@ -28,6 +28,122 @@ const uuid = value => {
 };
 const digest = value => createHash("sha256").update(value).digest("hex");
 const jsonHash = value => digest(JSON.stringify(value));
+
+export const CLIENT_INTAKE_SCHEMA_VERSION = 2;
+const fileGuardPrefix = [
+  "CREATE TRIGGER support_client_file_identity_immutable BEFORE UPDATE ON support_client_intake_files",
+  " WHEN OLD.erp_site!=NEW.erp_site OR OLD.request_id!=NEW.request_id OR OLD.file_index!=NEW.file_index",
+  " OR OLD.file_name!=NEW.file_name OR OLD.content_type!=NEW.content_type OR OLD.byte_size!=NEW.byte_size",
+];
+const fileGuardSuffix = [
+  " OR (OLD.file_id IS NOT NULL AND OLD.file_id IS NOT NEW.file_id)",
+  " BEGIN SELECT RAISE(ABORT,'Client attachment identity is immutable'); END;",
+];
+export const CLIENT_INTAKE_FILE_GUARDS = Object.freeze({
+  1: [...fileGuardPrefix, " OR OLD.content_hash!=NEW.content_hash OR OLD.content_base64!=NEW.content_base64", ...fileGuardSuffix].join("\n"),
+  2: [...fileGuardPrefix, " OR OLD.content_hash!=NEW.content_hash",
+    " OR (OLD.content_base64!=NEW.content_base64 AND NOT(OLD.content_base64!='' AND NEW.content_base64=''",
+    " AND OLD.state='VERIFIED' AND NEW.state='VERIFIED' AND OLD.error_code IS NULL AND NEW.error_code IS NULL",
+    " AND OLD.file_id IS NOT NULL AND length(OLD.file_id)>0 AND OLD.file_id IS NEW.file_id))", ...fileGuardSuffix].join("\n"),
+});
+// SQLite normalizes CREATE/IF NOT EXISTS and the final statement separator.
+// No expression, identifier or literal normalization is permitted here.
+export const clientIntakeFileGuardDigest = sql => digest(String(sql || "")
+  .replace(/^CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?/i, "CREATE TRIGGER ")
+  .trim().replace(/;$/, "").split(/('(?:''|[^'])*')/g)
+  .map((part, index) => index % 2 ? part : part.replace(/\s+/g, " ")).join(""));
+const retentionKey = row => JSON.stringify([row.erp_site, row.request_id]);
+const indexOfFile = value => typeof value === "bigint" ? Number(value) : value;
+/** Pure local proof: never treats a state label alone as permission to discard bytes. */
+export function clientIntakeRetentionCandidates({ erpSite, intakes = [], files = [], tickets = [], audit = [] }) {
+  const site = normalizeErpSite(erpSite);
+  const parents = new Map(intakes.map(row => [retentionKey(row), row]));
+  const accepted = new Map(tickets.map(row => [retentionKey(row), row]));
+  const groups = new Map(), nativeIds = new Map(), verified = new Set(), intentProofs = new Set();
+  for (const file of files) {
+    const key = retentionKey(file);
+    groups.set(key, (groups.get(key) || 0) + 1);
+    intentProofs.add(JSON.stringify([file.erp_site, file.request_id, indexOfFile(file.file_index), file.content_hash]));
+    if (file.file_id) {
+      const nativeKey = JSON.stringify([file.erp_site, file.file_id]);
+      nativeIds.set(nativeKey, (nativeIds.get(nativeKey) || 0) + 1);
+    }
+  }
+  for (const entry of audit) {
+    if (entry.erp_site !== site || entry.event !== "ATTACHMENT_VERIFIED") continue;
+    try {
+      const detail = JSON.parse(entry.details_json), parent = parents.get(retentionKey(entry));
+      const proofKey = JSON.stringify([entry.erp_site, entry.request_id, detail.index, detail.hash]);
+      if (parent && entry.creator === parent.creator && entry.task_id === parent.task_id &&
+          Number.isInteger(detail.index) && typeof detail.hash === "string" && intentProofs.has(proofKey)) {
+        verified.add(proofKey);
+      }
+    } catch { /* An unreadable historical receipt cannot authorize deletion. */ }
+  }
+  return files.filter(file => {
+    if (file.erp_site !== site || file.state !== "VERIFIED" || file.error_code !== null ||
+        typeof file.content_base64 !== "string" || !file.content_base64) return false;
+    try {
+      const key = retentionKey(file), parent = parents.get(key), ticket = accepted.get(key);
+      const index = indexOfFile(file.file_index), size = indexOfFile(file.byte_size);
+      canonical(file.file_id, "verified ERP File ID");
+      if (nativeIds.get(JSON.stringify([site, file.file_id])) !== 1 || !parent || !ticket ||
+          !["ACCEPTED", "COMPLETE"].includes(parent.state) || parent.error_code !== null ||
+          !parent.task_id || parent.erp_site !== site || ticket.erp_site !== site ||
+          ticket.ticket_id !== parent.ticket_id || ticket.erp_task_id !== parent.task_id ||
+          ["creator", "customer", "company", "project_id"].some(name => ticket[name] !== parent[name])) return false;
+      uuid(parent.request_id);
+      for (const name of ["creator", "customer", "company", "project_id", "task_id", "ticket_id"]) canonical(parent[name], name);
+      const payload = JSON.parse(parent.payload_json), proof = JSON.parse(parent.verified_json);
+      if (jsonHash(payload) !== parent.payload_hash || !Array.isArray(payload.attachments) ||
+          payload.attachments.length !== groups.get(key) || !Number.isInteger(index) || index < 0 || index >= 5 ||
+          !Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES ||
+          proof?.verified !== true || proof.taskId !== parent.task_id || proof.projectId !== parent.project_id ||
+          proof.subject !== payload.subject || !Number.isFinite(Date.parse(proof.modified))) return false;
+      const original = payload.attachments[index];
+      if (!original || original.fileName !== file.file_name || original.contentType !== file.content_type ||
+          original.size !== size || original.hash !== file.content_hash || !/^[a-f0-9]{64}$/.test(file.content_hash) ||
+          !verified.has(JSON.stringify([site, file.request_id, index, file.content_hash])) ||
+          file.content_base64.length > MAX_BASE64_LENGTH || file.content_base64.length % 4 ||
+          !/^[A-Za-z0-9+/]*={0,2}$/.test(file.content_base64)) return false;
+      const bytes = Buffer.from(file.content_base64, "base64");
+      return bytes.length === size && bytes.toString("base64") === file.content_base64 && digest(bytes) === file.content_hash;
+    } catch { return false; }
+  });
+}
+function purgeVerifiedClientIntakeBytes(db, erpSite, requestId = null) {
+  if (requestId === null) {
+    // Keyset scanning keeps startup memory bounded and does not hold a mutable
+    // SELECT cursor while clearing its qualifying rows. Pending bytes are never
+    // loaded merely to discover which accepted requests need retention cleanup.
+    const next = db.prepare("SELECT request_id FROM support_client_intake_files WHERE erp_site=? " +
+      "AND request_id>? AND state='VERIFIED' AND content_base64!='' GROUP BY request_id ORDER BY request_id LIMIT 1");
+    let previous = "", row;
+    while ((row = next.get(erpSite, previous))) {
+      previous = row.request_id;
+      purgeVerifiedClientIntakeBytes(db, erpSite, previous);
+    }
+    return;
+  }
+  const select = table => db.prepare("SELECT * FROM " + table + " WHERE erp_site=? AND request_id=?").all(erpSite, requestId);
+  const files = db.prepare("SELECT erp_site,request_id,file_index,file_name,content_type,byte_size,content_hash," +
+    "CASE WHEN state='VERIFIED' AND length(content_base64)<=? THEN content_base64 ELSE '' END AS content_base64,state,file_id,error_code,attempts,updated_ms " +
+    "FROM support_client_intake_files WHERE erp_site=? AND request_id=?").all(MAX_BASE64_LENGTH, erpSite, requestId);
+  const audit = db.prepare("SELECT erp_site,request_id,creator,event,task_id,details_json FROM support_client_intake_audit " +
+    "WHERE erp_site=? AND request_id=? AND event='ATTACHMENT_VERIFIED' ORDER BY id").iterate(erpSite, requestId);
+  const candidates = clientIntakeRetentionCandidates({ erpSite, intakes: select("support_client_intakes"),
+    files, tickets: select("support_client_tickets"), audit });
+  const other = db.prepare("SELECT 1 FROM support_client_intake_files WHERE erp_site=? AND file_id=? " +
+    "AND NOT(request_id=? AND file_index=?) LIMIT 1");
+  const clear = db.prepare("UPDATE support_client_intake_files SET content_base64='' " +
+    "WHERE erp_site=? AND request_id=? AND file_index=? AND state='VERIFIED' AND file_id=? AND content_hash=?");
+  for (const file of candidates) {
+    const index = indexOfFile(file.file_index);
+    if (!other.get(erpSite, file.file_id, file.request_id, index))
+      clear.run(erpSite, file.request_id, index, file.file_id, file.content_hash);
+  }
+}
+
 function transaction(db, action) {
   const name = "support_client_intake_" + (++transactionCounter);
   db.exec("SAVEPOINT " + name);
@@ -116,13 +232,23 @@ export function createClientIntakeWorkflow({
     return value;
   };
   transaction(db, () => {
+    const existing = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='support_client_intake_schema'").get();
+    const prior = existing ? db.prepare("SELECT singleton,version FROM support_client_intake_schema").all() : [];
+    const version = existing && prior.length === 1 && prior[0].singleton === 1 ? prior[0].version : existing ? null : 2;
+    if (![1, 2].includes(version)) throw problem("Unsupported Client intake schema; reviewed migration required.", 503);
+    if (existing) {
+      const guard = db.prepare("SELECT sql,tbl_name FROM sqlite_schema WHERE type='trigger' AND name='support_client_file_identity_immutable'").get();
+      if (guard?.tbl_name !== "support_client_intake_files" ||
+          clientIntakeFileGuardDigest(guard.sql) !== clientIntakeFileGuardDigest(CLIENT_INTAKE_FILE_GUARDS[version])) {
+        throw problem("Client attachment guard differs from its reviewed schema.", 503);
+      }
+    } else if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('support_client_intakes','support_client_intake_files') LIMIT 1").get()) {
+      throw problem("Unversioned Client intake state requires reviewed migration.", 503);
+    }
     db.exec([
       "CREATE TABLE IF NOT EXISTS support_client_intake_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL);",
-      "INSERT OR IGNORE INTO support_client_intake_schema(singleton,version) VALUES(1,1);",
+      "INSERT OR IGNORE INTO support_client_intake_schema(singleton,version) VALUES(1,2);",
     ].join("\n"));
-    if (db.prepare("SELECT version FROM support_client_intake_schema WHERE singleton=1").get()?.version !== 1) {
-      throw problem("Unsupported Client intake schema; reviewed migration required.", 503);
-    }
     db.exec([
       "CREATE TABLE IF NOT EXISTS support_client_intakes(",
       " erp_site TEXT NOT NULL,request_id TEXT NOT NULL,creator TEXT NOT NULL,customer TEXT NOT NULL,",
@@ -156,24 +282,23 @@ export function createClientIntakeWorkflow({
       ");",
       "CREATE INDEX IF NOT EXISTS idx_support_client_intake_state ON support_client_intakes(erp_site,state,updated_ms);",
       "CREATE INDEX IF NOT EXISTS idx_support_client_intake_audit ON support_client_intake_audit(erp_site,request_id,id);",
+      "CREATE INDEX IF NOT EXISTS idx_support_client_native_file ON support_client_intake_files(erp_site,file_id);",
       "CREATE TRIGGER IF NOT EXISTS support_client_intake_identity_immutable BEFORE UPDATE ON support_client_intakes",
       " WHEN OLD.erp_site!=NEW.erp_site OR OLD.request_id!=NEW.request_id OR OLD.creator!=NEW.creator OR OLD.customer!=NEW.customer",
       " OR OLD.company!=NEW.company OR OLD.project_id!=NEW.project_id OR OLD.ticket_id!=NEW.ticket_id",
       " OR OLD.payload_hash!=NEW.payload_hash OR OLD.payload_json!=NEW.payload_json",
       " OR (OLD.task_id IS NOT NULL AND OLD.task_id IS NOT NEW.task_id)",
       " BEGIN SELECT RAISE(ABORT,'Client intake identity is immutable'); END;",
-      "CREATE TRIGGER IF NOT EXISTS support_client_file_identity_immutable BEFORE UPDATE ON support_client_intake_files",
-      " WHEN OLD.erp_site!=NEW.erp_site OR OLD.request_id!=NEW.request_id OR OLD.file_index!=NEW.file_index",
-      " OR OLD.file_name!=NEW.file_name OR OLD.content_type!=NEW.content_type OR OLD.byte_size!=NEW.byte_size",
-      " OR OLD.content_hash!=NEW.content_hash OR OLD.content_base64!=NEW.content_base64",
-      " OR (OLD.file_id IS NOT NULL AND OLD.file_id IS NOT NEW.file_id)",
-      " BEGIN SELECT RAISE(ABORT,'Client attachment identity is immutable'); END;",
       "CREATE TRIGGER IF NOT EXISTS support_client_ticket_identity_immutable BEFORE UPDATE ON support_client_tickets",
       " WHEN OLD.erp_site!=NEW.erp_site OR OLD.ticket_id!=NEW.ticket_id OR OLD.request_id!=NEW.request_id",
       " OR OLD.erp_task_id!=NEW.erp_task_id OR OLD.creator!=NEW.creator OR OLD.customer!=NEW.customer",
       " OR OLD.company!=NEW.company OR OLD.project_id!=NEW.project_id",
       " BEGIN SELECT RAISE(ABORT,'Accepted Client ticket identity is immutable'); END;",
     ].join("\n"));
+    if (version === 1) db.exec("DROP TRIGGER support_client_file_identity_immutable");
+    if (!existing || version === 1) db.exec(CLIENT_INTAKE_FILE_GUARDS[2]);
+    purgeVerifiedClientIntakeBytes(db, erpSite);
+    if (version === 1) db.prepare("UPDATE support_client_intake_schema SET version=2 WHERE singleton=1 AND version=1").run();
   });
   const user = ctx => {
     if (!ctx?.erpUser) throw problem("An authenticated Client identity is required.", 401);
@@ -463,6 +588,9 @@ export function createClientIntakeWorkflow({
       return;
     } else if (verified) {
       updateFile(row, file, { file_id: fileId, state: "VERIFIED", error_code: null }, "ATTACHMENT_VERIFIED");
+      // The verified receipt and removal of its redundant private bytes commit
+      // together. Immutable hash/size/native identity still bind every replay.
+      purgeVerifiedClientIntakeBytes(db, erpSite, id);
     } else if (!file.file_id) {
       // Persist a native acknowledgement before any later File/content read can
       // fail. An observed ID is evidence of dispatch, not yet verified success.
@@ -655,5 +783,5 @@ export function createClientIntakeWorkflow({
       };
     }) };
   };
-  return Object.freeze({ erpSite, schemaVersion: 1, execute, status, listExceptions });
+  return Object.freeze({ erpSite, schemaVersion: CLIENT_INTAKE_SCHEMA_VERSION, execute, status, listExceptions });
 }
