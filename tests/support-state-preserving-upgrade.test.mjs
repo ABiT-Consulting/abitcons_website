@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS } from "../server/support-client-intake.js";
-import { SUPPORT_TASK_STATUS_SCHEMA_SQL } from "../server/support-task-status.js";
+import { SUPPORT_TASK_STATUS_SCHEMA_SQL, createSupportTaskStatusWorkflow } from "../server/support-task-status.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -1432,7 +1432,7 @@ test("only explicit compatible recovery may remove Task status and retain every 
 
 const RELEASE_SITE="https://erp.abit.ai";
 const noNative=()=>{throw Error("Synthetic release fixture must not dispatch native work");};
-function releaseWorkflowFixture({schemaVersion=1,statusPresent=false}={}){
+function releaseWorkflowFixture({schemaVersion=1,statusPresent=false,nativeFileIndexPresent=schemaVersion!==1}={}){
   const db=new DatabaseSync(":memory:");
   db.exec("CREATE TABLE preserved_history(id TEXT PRIMARY KEY,payload TEXT NOT NULL); INSERT INTO preserved_history VALUES('existing','private fixture bytes');");
   const initialize=()=>createClientIntakeWorkflow({db,erpSite:RELEASE_SITE,
@@ -1440,11 +1440,16 @@ function releaseWorkflowFixture({schemaVersion=1,statusPresent=false}={}){
   initialize();
   if(schemaVersion===1){db.exec("DROP TRIGGER support_client_file_identity_immutable; UPDATE support_client_intake_schema SET version=1;");
     db.exec(CLIENT_INTAKE_FILE_GUARDS[1]);}
-  if(statusPresent)db.exec(SUPPORT_TASK_STATUS_SCHEMA_SQL);
+  if(!nativeFileIndexPresent)db.exec("DROP INDEX idx_support_client_native_file");
+  const initializeStatus=()=>createSupportTaskStatusWorkflow({db,erpSite:RELEASE_SITE,clock:()=>NOW,
+    providers:{authorizeActor:noNative,authorizeTask:noNative,prepareChange:noNative,dispatchChange:noNative,
+      readReceiptTask:noNative,getTaskAccess:noNative}});
+  if(statusPresent)initializeStatus();
   const before=captureCandidateSnapshot(db,{erpSite:RELEASE_SITE,atMs:NOW});
-  initialize();if(!statusPresent)db.exec(SUPPORT_TASK_STATUS_SCHEMA_SQL);
+  initialize();initializeStatus();
   const options={erpSite:RELEASE_SITE,atMs:NOW,baselineColumns:Object.fromEntries(before.tables.map(table=>[table.name,table.columns]))};
   const capture=()=>captureCandidateSnapshot(db,options),after=capture();
+  initialize();initializeStatus();const reopened=capture();
   const upgrade=plan();upgrade.expectedState={files:{"sessions.sqlite":{device:"1",inode:"22",uid:999}}};
   const compatibility=syntheticUpgradeRecoveryReceipt();compatibility.beforeVersion=schemaVersion;
   compatibility.priorSourceReopenCompatible=schemaVersion===2;compatibility.priorRefusalPreservesState=schemaVersion===1?true:null;
@@ -1457,7 +1462,7 @@ function releaseWorkflowFixture({schemaVersion=1,statusPresent=false}={}){
     prior:{sourceRevision:PRIOR,buildId:upgrade.prior.buildId,artifactDigest:HASH},
     candidate:{sourceRevision:SOURCE,buildId:upgrade.buildId,artifactDigest:HASH},
     recoveryArtifact:{sourceRevision:SOURCE,buildId:upgrade.buildId,artifactDigest:HASH},
-    before,after,reopened:structuredClone(after),recovery:structuredClone(after),
+    before,after,reopened,recovery:structuredClone(after),
     priorReopen:{compatible:schemaVersion===2,refusedWithoutChange:schemaVersion===1},
     sourceUnchanged:true,integrityVerified:true,nativeOperations:0,runtimeChanges:0};
   return {db,upgrade,review,evidence,old,newer,capture,
@@ -1467,11 +1472,38 @@ test("release migration gate admits the actual zero-file schema1 upgrade and exa
   const f=releaseWorkflowFixture();try{
     const before=JSON.stringify(f.evidence),value=validateSupportWorkflowMigrationEvidence(f);
     assert.equal(value.eligibleFileCount,0);assert.equal(value.beforeVersion,1);assert.equal(value.afterVersion,2);
+    assert.equal(f.evidence.before.objects.some(object=>object.name==="idx_support_client_native_file"),false);
+    assert.deepEqual(f.evidence.after.objects.find(object=>object.name==="idx_support_client_native_file"),{
+      type:"index",name:"idx_support_client_native_file",table:"support_client_intake_files",
+      sqlHash:"271d4f829012c6c6759019c6e27d6f58dce8d44f34937f8c16bec569fa5602ed"});
+    assert.deepEqual(f.evidence.reopened,f.evidence.after);
     assert.deepEqual(value.addedTables,["support_task_status_audit","support_task_status_requests","support_task_status_tasks"]);
     assert.equal(value.existingRecordsPreserved,true);assert.equal(value.nativeOperations,0);
     assert.equal(JSON.stringify(f.evidence),before);assert.equal(assertSupportWorkflowSnapshot(f.capture(),f.evidence.after),true);
     assert.doesNotMatch(JSON.stringify(value),/private fixture bytes/);
   }finally{f.db.close();}
+});
+test("release migration admits only the exact reviewed native-file index definition",()=>{
+  for(const sql of [
+    "CREATE INDEX idx_support_client_native_file ON support_client_intake_files(file_id,erp_site)",
+    "CREATE INDEX idx_support_client_native_file ON preserved_history(payload)",
+    "CREATE VIEW idx_support_client_native_file AS SELECT file_id FROM support_client_intake_files",
+  ]){
+    const f=releaseWorkflowFixture();
+    try{
+      f.db.exec("DROP INDEX idx_support_client_native_file");f.db.exec(sql);f.recapture();
+      assert.throws(()=>validateSupportWorkflowMigrationEvidence(f),{code:"WORKFLOW_UNREVIEWED_NEW_SCHEMA"});
+    }finally{f.db.close();}
+  }
+});
+test("native-file index addition is limited to schema1 upgrade and cannot amend schema2 or recovery",()=>{
+  for(const operation of ["UPGRADE","RECOVERY"]){
+    const f=releaseWorkflowFixture({schemaVersion:2,statusPresent:true,nativeFileIndexPresent:false});
+    try{
+      if(operation==="RECOVERY"){f.upgrade.purpose="SUPPORT_STATE_PRESERVING_RECOVERY";f.evidence.operation="RECOVERY";}
+      assert.throws(()=>validateSupportWorkflowMigrationEvidence(f),{code:"WORKFLOW_UNREVIEWED_NEW_SCHEMA"});
+    }finally{f.db.close();}
+  }
 });
 test("release migration gate rejects any unrelated old row column schema or new-object change despite valid snapshot hashes",()=>{
   const cases=[

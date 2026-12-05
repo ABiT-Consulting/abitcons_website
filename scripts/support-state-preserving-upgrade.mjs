@@ -305,6 +305,8 @@ const WORKFLOW_STATUS_OBJECTS=new Set([...WORKFLOW_STATUS_TABLES,
  "support_task_status_terminal_immutable","support_task_status_transition","support_task_status_generation_guard",
  "support_task_status_request_retained","support_task_status_generation_retained","support_task_status_audit_immutable",
  "support_task_status_audit_retained"]);
+const WORKFLOW_CLIENT_NATIVE_FILE_INDEX=Object.freeze({type:"index",name:"idx_support_client_native_file",
+ table:"support_client_intake_files",sqlHash:"271d4f829012c6c6759019c6e27d6f58dce8d44f34937f8c16bec569fa5602ed"});
 export const supportReleaseValueSha256=value=>sha(Buffer.from(JSON.stringify(canonicalValue(value))));
 const releaseIdentity=value=>({sourceRevision:value?.sourceRevision,buildId:Number(value?.buildId),artifactDigest:value?.artifactDigest});
 function taskStatusAmendmentShape(value,upgrade){
@@ -442,10 +444,18 @@ export function validateSupportWorkflowMigrationEvidence({upgrade,review,evidenc
   }else equal(fresh,object,"WORKFLOW_SCHEMA_CHANGED");
  }
  const added=after.objects.filter(object=>!oldObjects.has(object.type+":"+object.name));
- if(added.length){
-  equal(added.map(object=>object.name).sort(),[...WORKFLOW_STATUS_OBJECTS].sort(),"WORKFLOW_UNREVIEWED_NEW_SCHEMA");
+ // The reviewed schema1 attachment migration adds this exact lookup index.
+ // It is not a general allowance for indexes or later schema2/recovery changes.
+ const nativeFileIndexes=added.filter(object=>object.name===WORKFLOW_CLIENT_NATIVE_FILE_INDEX.name);
+ for(const object of nativeFileIndexes){
+  fail(operation==="UPGRADE"&&b.version===1&&a.version===2,"WORKFLOW_UNREVIEWED_NEW_SCHEMA");
+  equal(object,WORKFLOW_CLIENT_NATIVE_FILE_INDEX,"WORKFLOW_UNREVIEWED_NEW_SCHEMA");
+ }
+ const statusAdded=added.filter(object=>object.name!==WORKFLOW_CLIENT_NATIVE_FILE_INDEX.name);
+ if(statusAdded.length){
+  equal(statusAdded.map(object=>object.name).sort(),[...WORKFLOW_STATUS_OBJECTS].sort(),"WORKFLOW_UNREVIEWED_NEW_SCHEMA");
   equal(addedTables.map(table=>table.name).sort(),[...WORKFLOW_STATUS_TABLES].sort(),"WORKFLOW_NEW_TABLE_SET_INVALID");
-  for(const object of added)fail(WORKFLOW_STATUS_TABLES.includes(object.table),"WORKFLOW_NEW_SCHEMA_SCOPE_INVALID");
+  for(const object of statusAdded)fail(WORKFLOW_STATUS_TABLES.includes(object.table),"WORKFLOW_NEW_SCHEMA_SCOPE_INVALID");
  }else fail(addedTables.length===0,"WORKFLOW_NEW_TABLE_SET_INVALID");
  if(operation==="RECOVERY"){
   fail(b.version===2&&b.eligibleFileCount===0&&added.length===0,"RECOVERY_SCHEMA_TRANSFORMATION_FORBIDDEN");
