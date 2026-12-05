@@ -223,3 +223,9 @@ test("PHP overview fallback normalizes only the documented GET time option", () 
   const path="/api/support/overview?include_time=0";
   assert.equal(supportApiFallbackRouteKey(path,"POST"),path);
 });
+
+test("background workspace synchronization preserves visible action progress and success",()=>{
+  assert.equal(canReplaceSupportActionAlert({silent:true,currentSource:"action",currentIsError:false}),false);
+  assert.equal(canReplaceSupportActionAlert({silent:true,currentSource:"workspace",currentIsError:false}),true);
+  assert.equal(canReplaceSupportActionAlert({silent:false,currentSource:"action",currentIsError:false}),true);
+});

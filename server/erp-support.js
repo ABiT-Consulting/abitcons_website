@@ -758,8 +758,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const task = await getAccessibleTask(session, taskId);
 
     const [comments, communications, activitySettings] = await Promise.all([
-      erpList("Comment", {
-        fields: [
+      strictOptionRows("Comment", [
           "name",
           "comment_type",
           "content",
@@ -770,16 +769,11 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           "modified",
           "reference_doctype",
           "reference_name",
-        ],
-        filters: [
+        ], [
           ["reference_doctype", "=", "Task"],
           ["reference_name", "=", task.name],
-        ],
-        orderBy: "creation asc",
-        limit: 500,
-      }),
-      erpList("Communication", {
-        fields: [
+        ]),
+      strictOptionRows("Communication", [
           "name",
           "communication_type",
           "communication_medium",
@@ -794,18 +788,18 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           "owner",
           "reference_doctype",
           "reference_name",
-        ],
-        filters: [
+        ], [
           ["reference_doctype", "=", "Task"],
           ["reference_name", "=", task.name],
-        ],
-        orderBy: "communication_date asc",
-        limit: 500,
-      }),
+        ]),
       session.accountKind === "Client" ? null :
         erpRequest("GET", "/api/resource/System%20Settings/System%20Settings").then(result => result.data).catch(() => null),
     ]);
 
+    if ([...comments, ...communications].some(row =>
+        row.reference_doctype !== "Task" || row.reference_name !== task.name)) {
+      throw applicationError("The complete Task activity scope could not be verified.", 503);
+    }
     const activity = [
       ...comments.map((comment) => {
         const content = comment.content || "";
@@ -2665,6 +2659,75 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   } });
   const nativeIntakeCorrelation = clientIntakeAdapter?.supportsNativeCorrelation === true &&
     typeof clientIntakeAdapter.createTask === "function" && typeof clientIntakeAdapter.resolveCreatedTask === "function";
+  const intakeAttachmentScope = async (ctx, value) => {
+    await validateClientIntake(ctx, { ...value, stage: "attachment" });
+    const ticket = db.prepare("SELECT * FROM support_client_tickets WHERE erp_site=? AND request_id=?")
+      .get(erpSite, value.requestId);
+    const intent = db.prepare("SELECT * FROM support_client_intake_files WHERE erp_site=? AND request_id=? AND file_index=?")
+      .get(erpSite, value.requestId, value.index);
+    if (!ticket || ticket.creator !== ctx.erpUser || ticket.creator !== value.creator ||
+        ticket.customer !== value.customer || ticket.company !== value.company ||
+        ticket.project_id !== value.projectId || ticket.erp_task_id !== value.taskId ||
+        !intent || intent.content_hash !== value.hash || intent.file_name !== value.file?.fileName ||
+        intent.byte_size !== value.file?.size || intent.content_type !== value.file?.contentType) {
+      throw applicationError("The original Client attachment scope could not be verified.", 403);
+    }
+    const actor = await requireSession(ctx.request);
+    const task = await getAccessibleTask(actor, value.taskId), mapping = workItems.get(value.taskId);
+    if (actor.erpUser !== ticket.creator || actor.accountKind !== "Client" || actor.customer !== ticket.customer ||
+        task.project !== ticket.project_id || mapping?.origin !== "CLIENT_TICKET" ||
+        mapping.originatingSupportTicket !== ticket.ticket_id || mapping.customerVisible !== true) {
+      throw applicationError("The accepted Client Task attachment scope changed.", 403);
+    }
+    return intent;
+  };
+  const attachmentApiPrincipal = async () => {
+    // Native File.owner is the authenticated bridge principal, not the Client.
+    // The accepted ticket separately binds the exact original Client creator.
+    const current = await erpRequest("GET", "/api/method/frappe.auth.get_logged_user");
+    const principal = exactIdentifier(current?.message, "native attachment principal");
+    if (principal === "Guest") throw applicationError("The native attachment principal is unavailable.", 503);
+    return principal;
+  };
+  const attachmentMatchesIntent = (file, value, owner) => Boolean(file &&
+    file.attached_to_doctype === "Task" && file.attached_to_name === value.taskId &&
+    Number(file.is_private) === 1 && /^\/private\/files\//.test(String(file.file_url || "")) &&
+    file.file_name === value.file.fileName && Number(file.file_size) === value.file.size && file.owner === owner);
+  const verifyIntakeAttachment = async (ctx, value, fileId, owner) => {
+    let file;
+    try { file = await readNativeDocument("File", exactIdentifier(fileId, "native File ID")); }
+    catch (error) { if (error.status === 404) return null; throw error; }
+    if (file?.name !== fileId || !attachmentMatchesIntent(file, value, owner)) return null;
+    const content = await downloadAttachment(ctx.request, value.taskId, fileId);
+    if (content.bytes.length !== value.file.size ||
+        createHash("sha256").update(content.bytes).digest("hex") !== value.hash) return null;
+    const fresh = await readNativeDocument("File", fileId);
+    if (fresh?.name !== fileId || !attachmentMatchesIntent(fresh, value, owner) || fresh.file_url !== file.file_url) return null;
+    return { verified: true, fileId, taskId: value.taskId, hash: value.hash,
+      requestId: value.requestId, index: value.index, creator: value.creator,
+      customer: value.customer, erpSite };
+  };
+  const resolveIntakeAttachment = async (ctx, value) => {
+    const intent = await intakeAttachmentScope(ctx, value);
+    const owner = await attachmentApiPrincipal();
+    const candidates = intent.file_id ? [{ name: intent.file_id }] : await strictOptionRows("File",
+      ["name", "file_name", "file_size", "is_private", "attached_to_doctype", "attached_to_name", "file_url", "owner"],
+      [["attached_to_doctype", "=", "Task"], ["attached_to_name", "=", value.taskId],
+        ["file_name", "=", value.file.fileName], ["is_private", "=", 1]]);
+    const matches = [];
+    for (const file of candidates) {
+      if (!intent.file_id && !attachmentMatchesIntent(file, value, owner)) continue;
+      const bound = db.prepare("SELECT 1 AS bound FROM support_client_intake_files WHERE erp_site=? AND file_id=? " +
+        "AND NOT(request_id=? AND file_index=?) LIMIT 1").get(erpSite, file.name, value.requestId, value.index);
+      if (bound) continue;
+      const proof = await verifyIntakeAttachment(ctx, value, file.name, owner);
+      if (proof) matches.push(proof);
+      if (matches.length > 1) break;
+    }
+    if (matches.length !== 1) throw applicationError("One exact private attachment receipt could not be verified.", 503);
+    await intakeAttachmentScope(ctx, value);
+    return matches[0];
+  };
   const clientIntake = createClientIntakeWorkflow({ db, erpSite, providers: {
     validate: validateClientIntake,
     createTask: async (ctx, value) => {
@@ -2725,23 +2788,18 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       return { verified: true, eventId: event.eventId };
     },
     uploadAttachment: async (ctx, value) => {
-      await validateClientIntake(ctx, { ...value, stage: "attachment" });
+      await intakeAttachmentScope(ctx, value);
       const file = await uploadAttachment(value.taskId, value.file, { request: ctx.request,
         actorUserId: ctx.erpUser, customer: value.customer, company: value.company,
-        projectId: value.projectId, requestId: value.requestId, fileIndex: value.index ?? value.file.index });
-      exactIdentifier(file?.name, "uploaded File ID");
-      const saved = (await erpRequest("GET", "/api/resource/File/" + encodeURIComponent(file.name))).data;
-      if (!saved || saved.name !== file.name || saved.attached_to_doctype !== "Task" ||
-          saved.attached_to_name !== value.taskId || Number(saved.is_private) !== 1 ||
-          !/^\/private\/files\//.test(String(saved.file_url || ""))) {
-        throw applicationError("The uploaded private File could not be verified.", 503);
-      }
-      const content = await downloadAttachment(ctx.request, value.taskId, file.name);
-      if (createHash("sha256").update(content.bytes).digest("hex") !== value.hash) {
-        throw applicationError("The uploaded File content could not be verified.", 503);
-      }
-      return { verified: true, fileId: file.name, taskId: value.taskId, hash: value.hash };
+        projectId: value.projectId, requestId: value.requestId, fileIndex: value.index });
+      const fileId = exactIdentifier(file?.name, "uploaded File ID");
+      value.recordFileId(fileId);
+      const proof = await verifyIntakeAttachment(ctx, value, fileId, await attachmentApiPrincipal());
+      if (!proof) throw applicationError("The uploaded private File could not be verified against its exact intent.", 503);
+      await intakeAttachmentScope(ctx, value);
+      return proof;
     },
+    resolveAttachment: resolveIntakeAttachment,
     ...(nativeIntakeCorrelation ? { resolveCreatedTask: async (ctx, value) => {
       await validateClientIntake(ctx, { ...value, stage: "reconcile" });
       return clientIntakeAdapter.resolveCreatedTask({ request: ctx.request, erpSite, creator: ctx.erpUser,
@@ -3106,6 +3164,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (!supportAssignmentRowsActionable(catalog)) throw applicationError("The current command catalog could not be verified.", 503);
     const internal = await getInternalTaskOptions(scope.request);
     const timer = timerAvailable() ? await internalTaskTimer.status(scope) : { active: [], history: [] };
+    const activityCatalog = timerAvailable() ? await internalTaskTimer.listActivities(scope) : { activities: [] };
     const multi = internalTaskTimer?.multiTime ? await internalTaskTimer.multiTime.status(scope) : { active: [], history: [], manualAvailable: false };
     const assignment = current.isSupportAdmin ? await getAssignmentOptions(scope.request) : { tasks: [], assignees: [] };
     const readableTasks = catalog.tasks.filter(row => row.available);
@@ -3143,6 +3202,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     const fresh = await timeIdentity(scope);
     if (fresh.isSupportAdmin !== current.isSupportAdmin) throw applicationError("Command permissions changed.", 403);
     return { complete: true, erpSite, erpUser: current.erpUser, taskIds, assignmentTaskIds,
+      activityNames: activityCatalog.activities.map(activity => activity.name),
       startableTaskIds: catalog.tasks.filter(row => row.canStart).map(row => row.id),
       manualTaskIds: multi.manualAvailable ? readableTasks.map(row => row.id) : [],
       projectIds: internal.creationAvailable ? internal.projects.map(row => row.id) : [],

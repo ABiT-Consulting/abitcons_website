@@ -94,7 +94,7 @@ export function createSupportReportsController({ request, download, onChange = (
     const result = await download("/api/support/time-reports/export", { reportId: report.reportId, reportHash: report.reportHash, format });
     if (!current(stamp)) return;
     if (result.reportHash !== report.reportHash || !result.blob) failure("Export does not match the displayed report.");
-    onDownload(result.blob, "support-time-" + report.filters.from + "-" + report.filters.to + "." + format.toLowerCase());
+    await onDownload(result.blob, "support-time-" + report.filters.from + "-" + report.filters.to + "." + format.toLowerCase());
     return true;
   });
   return Object.freeze({ setIdentity, clear, load, query, acceptReport, exportReport, getState: () => clone(state) });

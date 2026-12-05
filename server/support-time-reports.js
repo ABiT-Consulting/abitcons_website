@@ -42,6 +42,9 @@ function filtersOf(input = {}, today) {
     categories: array(input.categories, "category", categories), states: array(input.states, "state", new Set(states)),
     startMs: first.startMs, endMs: last.endMs };
 }
+// Shared by command planning so malformed filters fail before its execution claim.
+export { filtersOf as normalizeSupportTimeReportFilters };
+
 const fields = ["draftSeconds", "submittedSeconds", "pendingSeconds", "needsReviewSeconds"];
 const emptyTotals = () => ({ seconds: 0, draftSeconds: 0, submittedSeconds: 0, pendingSeconds: 0,
   needsReviewSeconds: 0, erpStoredSeconds: 0, erpRoundingDifferenceSeconds: 0 });

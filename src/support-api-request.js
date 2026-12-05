@@ -110,7 +110,7 @@ export function supportWorkspaceRefreshFeedback(error, lastSyncedLabel = "") {
   };
 }
 
-// A background refresh must not erase a failed ticket/task/time action.
+// A background refresh must not erase progress, success or failure of a user action.
 export function canReplaceSupportActionAlert({ silent, currentSource, currentIsError }) {
-  return !silent || currentSource === "workspace" || !currentIsError;
+  return !silent || currentSource !== "action";
 }

@@ -83,6 +83,43 @@ export function renderSupportPlatformControls({ identity, state } = {}) {
     description: "Install your Support workspace on desktop, mobile or tablet.", body: cards + pwa });
 }
 
+/** Shared byte-to-file boundary. Browser saving is a request, not a verified disk write. */
+export async function saveSupportDownload({ bytes, mimeType, fileName, sha256, signal } = {}, browser = globalThis) {
+  const cancelled = () => { if (signal?.aborted) throw new DOMException("Download cancelled.", "AbortError"); };
+  cancelled();
+  const content = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : ArrayBuffer.isView(bytes)
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
+  if (!content || content.byteLength > 512 * 1024 * 1024 || typeof fileName !== "string" || !fileName.trim() ||
+      typeof mimeType !== "string" || mimeType.length > 180 || /[\r\n\u0000-\u001f]/.test(mimeType) ||
+      !/^[a-z0-9.+_-]+\/[a-z0-9.+_-]+(?:;|$)/i.test(mimeType))
+    throw new Error("The download content or filename could not be verified.");
+  const safeName = [...fileName.replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/g, "_").trim()].slice(0, 180).join("");
+  if (!safeName || /^[. ]+$/.test(safeName)) throw new Error("The download filename is invalid.");
+  if (sha256 !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(sha256) || !browser.crypto?.subtle?.digest)
+      throw new Error("The download checksum could not be verified.");
+    const actual = [...new Uint8Array(await browser.crypto.subtle.digest("SHA-256", content))]
+      .map(value => value.toString(16).padStart(2, "0")).join("");
+    if (actual !== sha256) throw new Error("The download checksum did not match.");
+  }
+  cancelled();
+  const page = browser.document, urls = browser.URL;
+  if (!page?.createElement || !page.body?.append || !urls?.createObjectURL || !urls?.revokeObjectURL)
+    throw new Error("Saving files is not available in this browser.");
+  const blob = new (browser.Blob || Blob)([content], { type: mimeType });
+  const url = urls.createObjectURL(blob), anchor = page.createElement("a");
+  let timer;
+  const cleanup = () => { urls.revokeObjectURL(url); signal?.removeEventListener("abort", cleanup); if (timer) browser.clearTimeout?.(timer); };
+  anchor.href = url; anchor.download = safeName; anchor.hidden = true;
+  try { cancelled(); page.body.append(anchor); anchor.click(); }
+  catch (error) { cleanup(); throw error; }
+  finally { anchor.remove(); }
+  if (signal?.aborted) { cleanup(); cancelled(); }
+  signal?.addEventListener("abort", cleanup, { once: true });
+  timer = browser.setTimeout(cleanup, 60_000);
+  return Object.freeze({ state: "requested", saved: false, fileName: safeName, bytes: content.byteLength });
+}
+
 /** The parent supplies the existing authenticated fetch. Tokens never enter a URL or this module. */
 export async function downloadSupportPlatformPackage({ identity, state, id, fetchPackage, onDownload,
   crypto = globalThis.crypto } = {}) {
@@ -104,8 +141,8 @@ export async function downloadSupportPlatformPackage({ identity, state, id, fetc
   const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
     .map(value => value.toString(16).padStart(2, "0")).join("");
   if (hash !== entry.sha256) throw new Error("The app download checksum did not match. Try again.");
-  await onDownload(new Blob([bytes], { type: type.type }), entry.fileName);
-  return Object.freeze({ downloaded: true, id, fileName: entry.fileName, bytes: entry.bytes, sha256: entry.sha256,
+  const save = await onDownload(new Blob([bytes], { type: type.type }), entry.fileName, entry.sha256);
+  return Object.freeze({ downloaded: save?.state !== "canceled", saveState: save?.state || "requested", id, fileName: entry.fileName, bytes: entry.bytes, sha256: entry.sha256,
     installedWorkflowVerified: false });
 }
 

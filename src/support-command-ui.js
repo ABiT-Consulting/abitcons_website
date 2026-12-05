@@ -2,7 +2,23 @@ import { supportWorkspaceAccess, supportExternalTimeUrl, renderSupportStaffPage,
 const esc = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const blank = () => ({ authorized: false, busy: false, options: null, text: "", channel: "text",
-  recording: false, language: "en-US", pending: null, receipt: null, recoveryRequestId: "", error: "", notice: "", externalTimeTracking: null });
+  recording: false, language: "en-US", pending: null, receipt: null, notExecuted: null, recoveryRequestId: "", error: "", notice: "", externalTimeTracking: null });
+const notExecutedReasons = Object.freeze({
+  PLANNING_EXPIRED: { title: "Planning expired", message: "Planning did not finish in time. No action was run. Start a new request when ready." },
+  PLAN_VALIDATION_FAILED: { title: "Request was not run", message: "The proposed plan failed validation. Correct the request and start a new request." },
+  PRE_EXECUTION_VALIDATION_FAILED: { title: "Request was not run", message: "The request failed validation before execution. Review the current task and use a new request or the manual controls." },
+  PLANNING_FAILED: { title: "Request was not run", message: "The planner could not prepare this request. No action was run. Start a new request or use the manual controls." },
+});
+const verifiedNonexecution = (receipt, identity) => {
+  const result = receipt?.result;
+  if (!result || result.outcome !== "NOT_EXECUTED" && result.executionNotDispatched === undefined) return null;
+  if (receipt.state !== "UNCERTAIN" || result.outcome !== "NOT_EXECUTED" || result.executionNotDispatched !== true ||
+      result.verified === true || result.erpSite !== identity?.erpSite || result.erpUser !== identity?.erpUser ||
+      result.requestId !== receipt.requestId || !Object.hasOwn(notExecutedReasons, result.reasonCode) ||
+      typeof result.message !== "string" || !result.message.trim() || result.message.length > 500)
+    throw new Error("The nonexecution outcome could not be verified. Keep the original request and check its receipt.");
+  return { ...notExecutedReasons[result.reasonCode], reasonCode: result.reasonCode };
+};
 export function createSupportCommandController({ request, randomId = () => crypto.randomUUID(),
   onChange = () => {}, onAccessLost = () => {}, onResult = () => {} } = {}) {
   let identity = null, session = "", generation = 0, state = blank();
@@ -51,6 +67,9 @@ export function createSupportCommandController({ request, randomId = () => crypt
         JSON.stringify(value.plan) !== JSON.stringify(state.receipt.plan))) {
       throw new Error("The reviewed command plan or hash changed. Check the original receipt.");
     }
+    const notExecuted = verifiedNonexecution(value, identity);
+    if (["EXECUTING", "PENDING"].includes(state.receipt?.state) && value.state === "UNCERTAIN" && !notExecuted)
+      throw new Error("Execution remains unconfirmed. Keep the original request and check its receipt.");
     if (value.state === "COMPLETED") {
       const result = value.result;
       if (result?.erpSite !== identity.erpSite || result.erpUser !== identity.erpUser ||
@@ -62,7 +81,7 @@ export function createSupportCommandController({ request, randomId = () => crypt
     // original prompt or admits another Interpret submission under this ID.
     if (recovered) state.pending = { requestId: expectedRequestId, recoveryOnly: true };
     if (value.state === "COMPLETED") onResult(value);
-    state.receipt = value; emit(); return value;
+    state.receipt = value; state.notExecuted = notExecuted; emit(); return value;
   };
   const load = () => operation(async stamp => {
     const value = await request("/api/support/commands");
@@ -78,6 +97,16 @@ export function createSupportCommandController({ request, randomId = () => crypt
     if (!identity || state.busy || state.pending) return false;
     state.text = String(text || "").slice(0, 6000); state.channel = channel === "voice" ? "voice" : "text"; emit(); return true;
   };
+  const lookupAfterFailure = async (stamp, requestId) => {
+    try {
+      const value = await request("/api/support/commands/requests/" + encodeURIComponent(requestId));
+      if (!current(stamp)) return null;
+      return accept(value, { expectedRequestId: requestId });
+    } catch (error) {
+      if (current(stamp) && [401, 403].includes(error.status)) throw error;
+      return null;
+    }
+  };
   const interpret = (text = state.text, channel = state.channel) => operation(async stamp => {
     if (state.pending?.recoveryOnly) throw new Error("This saved request is open for status checks. Use New request for a different command.");
     if (state.options?.available !== true) throw new Error("The existing Support relay is not configured. Manual controls remain available.");
@@ -87,7 +116,16 @@ export function createSupportCommandController({ request, randomId = () => crypt
     }
     state.text = text; state.channel = channel;
     state.pending ||= { requestId: randomId(), text, channel }; emit();
-    const result = await request("/api/support/commands/interpret", { method: "POST", payload: state.pending });
+    let result;
+    try { result = await request("/api/support/commands/interpret", { method: "POST", payload: state.pending }); }
+    catch (error) {
+      if (!current(stamp)) return;
+      if (![401, 403].includes(error.status)) {
+        const recovered = await lookupAfterFailure(stamp, state.pending.requestId);
+        if (recovered) return recovered;
+      }
+      throw error;
+    }
     if (!current(stamp)) return;
     return accept(result);
   });
@@ -95,15 +133,22 @@ export function createSupportCommandController({ request, randomId = () => crypt
     const receipt = state.receipt;
     if (!receipt || receipt.state !== "PLANNED") throw new Error("Review a verified proposed command first.");
     state.receipt = { ...receipt, state: "EXECUTING" }; emit();
+    let result;
     try {
-      const result = await request("/api/support/commands/execute", { method: "POST", payload: {
+      result = await request("/api/support/commands/execute", { method: "POST", payload: {
         requestId: receipt.requestId, planHash: receipt.planHash, confirmed: receipt.confirmationRequired === true } });
-      if (!current(stamp)) return;
-      return accept(result);
     } catch (error) {
-      if (current(stamp)) { state.receipt = { ...receipt, state: "PENDING" }; emit(); }
+      if (!current(stamp)) return;
+      state.receipt = { ...receipt, state: "PENDING" }; state.notExecuted = null; emit();
+      if (![401, 403].includes(error.status)) {
+        const recovered = await lookupAfterFailure(stamp, receipt.requestId);
+        if (recovered) return recovered;
+      }
       throw error;
     }
+    if (!current(stamp)) return;
+    try { return accept(result); }
+    catch (error) { state.receipt = { ...receipt, state: "PENDING" }; state.notExecuted = null; emit(); throw error; }
   });
   const checkStatus = () => operation(async stamp => {
     if (!state.pending) return null;
@@ -124,7 +169,7 @@ export function createSupportCommandController({ request, randomId = () => crypt
   });
   const newRequest = () => {
     if (!identity || state.busy || ["EXECUTING", "PENDING", "PLANNING"].includes(state.receipt?.state)) return false;
-    state.pending = null; state.receipt = null; state.recoveryRequestId = ""; state.text = ""; state.error = ""; state.notice = ""; emit(); return true;
+    state.pending = null; state.receipt = null; state.notExecuted = null; state.recoveryRequestId = ""; state.text = ""; state.error = ""; state.notice = ""; emit(); return true;
   };
   return Object.freeze({ setIdentity, clear, load, setText, interpret, execute, checkStatus, recoverRequest, newRequest,
     language: value => { if (!state.recording && ["en-US", "ur-PK"].includes(value)) { state.language = value; emit(); } },
@@ -219,11 +264,12 @@ export function renderSupportCommands(state) {
       notes: ["Assigned Tasks, My Time and Time Reports use your current permissions.", "No command runs without your review.", "Your existing tasks and time entries are preserved."],
     });
   const recovery = state.pending || receipt ? '<section class="sp-panel"><div class="sp-panel-head"><div><h2>Request status</h2>' +
-    '<p>Keep this request until its outcome is confirmed.</p></div>' +
+    '<p>' + (state.notExecuted ? 'No action was run. You can start a new request.' : 'Keep this request until its outcome is confirmed.') + '</p></div>' +
     (state.pending ? '<button type="button" class="sp-plain-btn" data-command-status' + busy + '>Check receipt</button>' : '') + '</div>' +
     (state.pending ? '<p class="support-staff-details">Request: ' + esc(state.pending.requestId) + '</p>' : '') +
-    (receipt ? '<div><h3>' + esc(receipt.state) + '</h3>' +
-      (receipt.plan?.action === "CLARIFY" ? '<p>' + esc(receipt.plan.question) + '</p>' :
+    (receipt ? '<div><h3>' + esc(state.notExecuted?.title || (receipt.state === "UNCERTAIN" ? "Planning not confirmed" : receipt.state)) + '</h3>' +
+      (state.notExecuted ? '<p role="status">' + esc(state.notExecuted.message) + '</p>' :
+        receipt.plan?.action === "CLARIFY" ? '<p>' + esc(receipt.plan.question) + '</p>' :
         receipt.plan ? renderPlan(receipt.plan) : '<p>The planner has not returned a verified decision.</p>') +
       (receipt.state === "PLANNED" && available ? '<div class="support-staff-actions"><button type="button" class="sp-plain-btn support-staff-primary" data-command-execute' + busy + '>' +
         (receipt.confirmationRequired ? "Confirm and run this action" : "Show report") + '</button></div>' : '') +

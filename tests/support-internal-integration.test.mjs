@@ -2509,3 +2509,40 @@ test("Client overview payload is unchanged by the Staff progressive option and C
     assert.equal((await f.route("/api/support/my-tasks?include_time=1",request)).status,403);
   });
 });
+
+
+test("WF01 integrated command validation uses native activities and never leaves a pre-dispatch timer request pending", async () => {
+  let seenCatalog;
+  await withFixture(async f => {
+    const staff = await f.login(STAFF);
+    for (const [index, text] of ["invalid-activity", "oversized-description"].entries()) {
+      const requestId = "command-preflight-boundary-" + index;
+      const interpreted = await f.route("/api/support/commands/interpret", staff.request, { method: "POST", body: {
+        requestId, channel: "text", text,
+      } });
+      assert.equal(interpreted.status, 422, interpreted.text);
+      const receipt = await f.route("/api/support/commands/requests/" + requestId, staff.request);
+      assert.equal(receipt.status, 200, receipt.text); assert.equal(receipt.value.state, "UNCERTAIN");
+      assert.equal(receipt.value.plan, null); assert.equal(receipt.value.planHash, null);
+      assert.equal(receipt.value.result.erpSite, SITE); assert.equal(receipt.value.result.erpUser, STAFF);
+      assert.equal(receipt.value.result.requestId, requestId); assert.equal(receipt.value.result.outcome, "NOT_EXECUTED");
+      assert.equal(receipt.value.result.reasonCode, "PLAN_VALIDATION_FAILED");
+      assert.equal(receipt.value.result.executionNotDispatched, true);
+      const replay = await f.route("/api/support/commands/interpret", staff.request, { method: "POST", body: {
+        requestId, channel: "text", text,
+      } });
+      assert.equal(replay.status, 200, replay.text); assert.deepEqual(replay.value, receipt.value);
+    }
+    assert.ok(seenCatalog.activityNames.includes("Development"));
+    assert.equal(f.relayEvents.length, 2); assert.equal(f.timerStore.actives(STAFF).length, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_timer_requests").get().n, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT COUNT(*) AS n FROM support_timer_saves").get().n, 0);
+    assert.equal(f.timesheets.length, 0); assert.equal(f.taskWrites().length, 0); assert.equal(f.assignmentWrites().length, 0);
+  }, { nativeTimer: true, relay: async (_scope, input) => {
+    seenCatalog = structuredClone(input.catalog);
+    return { action: "START", taskId: OWN_TASK,
+      activity: input.text === "invalid-activity" ? "Not in native catalog" : "Development",
+      description: input.text === "oversized-description" ? "x".repeat(1001) : "Reviewed work" };
+  } });
+});

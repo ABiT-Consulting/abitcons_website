@@ -57,7 +57,9 @@ html.support-host .sp-top-profile{display:flex;align-items:center;gap:10px;paddi
 html.support-host .sp-top-avatar{display:grid;place-items:center;width:35px;height:35px;background:#266ee8;color:#fff;border-radius:50%;font-size:.75rem;font-weight:850}
 html.support-host .sp-top-name{max-width:135px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.82rem;font-weight:800;color:var(--sp-ink)}
 html.support-host .sp-icon{flex:none;vertical-align:middle}
-html.support-host .support-alert:not(.is-error){display:none!important}
+html.support-host .support-alert:not(.is-error):not([data-support-alert-source="action"]){display:none!important}
+html.support-host [data-support-alert][hidden]{display:none!important}
+html.support-host [data-support-alert][data-support-alert-source="action"]:not(.is-error){display:block;background:var(--sp-card);border:1px solid var(--sp-line);color:var(--sp-ink);padding:12px 15px;border-radius:9px}
 html.support-host .support-alert.is-error{background:rgba(238,63,81,.11);border:1px solid rgba(238,63,81,.3);color:var(--sp-red);margin:0 0 15px}
 html.support-host .support-view{min-height:0!important}
 html.support-host .support-view[hidden]{display:none!important}
@@ -578,3 +580,12 @@ html.support-host:not(.support-authenticated) #support-portal [data-support-sign
   padding: 10px 4px;
   border-radius: 5px;
 }
+
+/* Task files belong to the shared Client/Staff conversation, including narrow screens. */
+html.support-host .support-task-attachments{margin:0 0 18px;padding:14px;border:1px solid var(--sp-line);border-radius:10px;min-width:0}
+html.support-host .support-task-attachments ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+html.support-host .support-task-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+html.support-host .support-task-attachments li>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+html.support-host .support-task-attachments small{color:var(--sp-muted)}
+html.support-host .support-task-attachments button{min-height:40px;flex-shrink:0}
+html.support-host .support-task-attachments [role="alert"]{color:var(--sp-red)}

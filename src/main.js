@@ -1,4 +1,4 @@
-import { supportStaffActivityLabel } from "./support-activity-ui.js";
+import { supportStaffActivityLabel, supportTaskAttachmentPath, verifiedSupportTaskAttachments, downloadSupportTaskAttachment } from "./support-activity-ui.js";
 import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
 import "./support-assignee-ui.css";
@@ -8,7 +8,7 @@ import { createSupportTimerDisplayClock, formatSupportTimerSeconds } from "./sup
 import { createSupportMessagingController, renderSupportMessaging } from "./support-messaging-ui.js";
 import { isSupportPortalHost, isVerifiedLoopbackSupportHost } from "./support-host.js";
 import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
-import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage } from "./support-platforms-ui.js";
+import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage, saveSupportDownload } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime, patchSupportTimeReadView, supportTimeNeedsRefresh } from "./support-operations-ui.js";
@@ -752,6 +752,8 @@ if (supportPortal) {
   let clientTicketSubmitting = false;
   let clientDraftGeneration = 0;
   const clientDraftReaders = new Set();
+  const supportDownloadControllers = new Set();
+  const taskThreadRequests = new Map();
   let authFeedbackGeneration = 0;
   let signOutPending = null;
   const projectSelect = supportPortal.querySelector("[data-support-project-select]");
@@ -1233,6 +1235,29 @@ if (supportPortal) {
   reportsView.className = "support-view"; reportsView.dataset.supportView = "reports"; reportsView.hidden = true;
   supportViews[0]?.parentElement?.append(reportsView); supportViews.push(reportsView);
   const reportsNav = devPulseNav.querySelector('[data-support-tab="reports"]');
+  const saveCurrentSupportDownload = async ({ blob, bytes, fileName, mimeType, sha256, signal } = {}) => {
+    const token = verifiedSessionToken, generation = clientDraftGeneration;
+    const cancellation = new AbortController();
+    const abort = () => cancellation.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    supportDownloadControllers.add(cancellation);
+    const current = () => {
+      if (!token || generation !== clientDraftGeneration || token !== verifiedSessionToken ||
+          token !== getStoredAuthToken() || cancellation.signal.aborted)
+        throw new DOMException("The download session changed.", "AbortError");
+    };
+    try {
+      current();
+      const content = blob ? await blob.arrayBuffer() : bytes;
+      current();
+      const result = await saveSupportDownload({ bytes: content, mimeType: mimeType || blob?.type || "application/octet-stream",
+        fileName, ...(sha256 ? { sha256 } : {}), signal: cancellation.signal }, window);
+      current(); return result;
+    } finally { signal?.removeEventListener("abort", abort); supportDownloadControllers.delete(cancellation); }
+  };
+  const downloadStatus = result => result?.state === "saved" ? "File saved." : result?.state === "canceled"
+    ? "Download cancelled." : "Download requested. Check your browser downloads.";
   const reportsController = createSupportReportsController({
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     download: async (path, payload) => {
@@ -1255,10 +1280,10 @@ if (supportPortal) {
     onAccessLost: error => {
       handleSupportAccessLost(error, "Report permissions changed. Refreshing your workspace.");
     },
-    onDownload: (blob, fileName) => {
-      const url = URL.createObjectURL(blob), anchor = document.createElement("a");
-      anchor.href = url; anchor.download = fileName; anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onDownload: async (blob, fileName) => {
+      const result = await saveCurrentSupportDownload({ blob, fileName });
+      setAlert(downloadStatus(result));
+      return result;
     },
   });
   const syncReportIdentity = () => reportsController.setIdentity(
@@ -1432,17 +1457,15 @@ if (supportPortal) {
           assertCurrent();
           return response;
         },
-        onDownload: (blob, fileName) => {
+        onDownload: async (blob, fileName, sha256) => {
           assertCurrent();
-          const url = URL.createObjectURL(blob), anchor = document.createElement("a");
-          anchor.href = url; anchor.download = fileName; anchor.hidden = true;
-          try { document.body.append(anchor); anchor.click(); }
-          finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+          const saved = await saveCurrentSupportDownload({ blob, fileName, sha256 });
+          assertCurrent(); return saved;
         },
       });
       assertCurrent();
       platformState = fresh;
-      if (status()) status().textContent = result.fileName + " was verified. Your browser is saving the download.";
+      if (status()) status().textContent = result.fileName + " was verified. " + downloadStatus({ state: result.saveState });
     } catch (failure) {
       if (generation !== platformGeneration || session !== platformSession || getStoredAuthToken() !== token) return;
       if ([401, 403].includes(failure.status)) {
@@ -1588,7 +1611,10 @@ if (supportPortal) {
       return;
     }
     alertBox.textContent = message;
+    alertBox.hidden = !message;
     alertBox.dataset.supportAlertSource = source;
+    alertBox.setAttribute("role", isError ? "alert" : "status");
+    alertBox.setAttribute("aria-live", isError ? "assertive" : "polite");
     alertBox.classList.toggle("is-error", isError);
   };
 
@@ -1965,26 +1991,90 @@ if (supportPortal) {
       '</form>';
   };
 
-  const loadTaskThread = async (taskId, container, { force = false } = {}) => {
-    if (!container || !taskId) return;
-    if (container.dataset.loaded === "true" && !force) return;
-    container.innerHTML = '<p class="support-empty">Loading conversation...</p>';
+  const closeTaskThreadRequests = () => {
+    for (const state of taskThreadRequests.values()) state.cancellation.abort();
+    taskThreadRequests.clear();
+  };
+  const taskRequestCurrent = state => state && !state.cancellation.signal.aborted && state.container.isConnected &&
+    state.generation === clientDraftGeneration && state.token === verifiedSessionToken && state.token === getStoredAuthToken() &&
+    taskThreadRequests.get(state.taskId) === state;
+  const renderTaskAttachments = state => {
+    if (!taskRequestCurrent(state)) return;
+    const section = state.attachmentsSection;
+    const list = section.querySelector("[data-task-attachment-list]");
+    const feedback = section.querySelector("[data-task-attachment-feedback]");
+    const refresh = section.querySelector("[data-task-attachments-refresh]");
+    refresh.disabled = state.attachmentsLoading;
+    section.setAttribute("aria-busy", String(state.attachmentsLoading));
+    list.replaceChildren();
+    feedback.textContent = state.attachmentsLoading ? "Loading attachments…" : state.attachmentError ||
+      (state.attachments.length ? state.attachments.length + " attachment(s)." : "No attachments on this task.");
+    feedback.setAttribute("role", state.attachmentError ? "alert" : "status");
+    if (state.attachmentsLoading || state.attachmentError) return;
+    for (const file of state.attachments.slice(0, state.visibleAttachmentCount)) {
+      const row = document.createElement("li"), copy = document.createElement("span"), name = document.createElement("strong"), size = document.createElement("small");
+      name.textContent = file.fileName;
+      size.textContent = file.size ? (file.size / 1024).toFixed(1) + " KB" : "Size unavailable";
+      copy.append(name, size);
+      const button = document.createElement("button"); button.type = "button"; button.className = "sp-plain-btn";
+      button.dataset.taskAttachmentDownload = file.id; button.textContent = "Download";
+      button.setAttribute("aria-label", "Download " + file.fileName);
+      row.append(copy, button); list.append(row);
+    }
+    if (state.visibleAttachmentCount < state.attachments.length) {
+      const row = document.createElement("li"), more = document.createElement("button");
+      more.type = "button"; more.className = "sp-plain-btn"; more.dataset.taskAttachmentsMore = "true";
+      more.textContent = "Show more attachments"; row.append(more); list.append(row);
+    }
+  };
+  const loadTaskAttachments = async state => {
+    if (!taskRequestCurrent(state) || state.attachmentsLoading) return;
+    state.attachmentsLoading = true; state.attachmentError = ""; state.attachments = []; renderTaskAttachments(state);
     try {
-      const data = await apiJsonRequest(
-        "/api/support/tasks/" + encodeURIComponent(taskId) + "/activity",
-        { auth: true }
-      );
-      renderTaskThread(container, data);
-      container.dataset.loaded = "true";
+      const data = await apiJsonRequest(supportTaskAttachmentPath(state.taskId), {
+        auth: true, sessionToken: state.token, signal: state.cancellation.signal, allowPhpFallback: false,
+      });
+      if (!taskRequestCurrent(state)) return;
+      state.attachments = verifiedSupportTaskAttachments(data, state.taskId); state.visibleAttachmentCount = 50;
     } catch (error) {
-      container.innerHTML =
-        '<p class="support-empty support-thread-error">' +
-        escapeText(error instanceof Error ? error.message : "Conversation could not be loaded.") +
-        '</p>';
+      if (!taskRequestCurrent(state) || error?.name === "AbortError") return;
+      if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Attachment access changed. Refreshing your workspace."); return; }
+      state.attachmentError = error.message || "Attachments could not be loaded. Try Refresh files.";
+    } finally {
+      if (taskRequestCurrent(state)) { state.attachmentsLoading = false; renderTaskAttachments(state); }
+    }
+  };
+  const loadTaskThread = async (taskId, container, { force = false } = {}) => {
+    if (!container?.isConnected || !taskId || !verifiedSessionToken || verifiedSessionToken !== getStoredAuthToken()) return;
+    if (container.dataset.loaded === "true" && !force) return;
+    taskThreadRequests.get(taskId)?.cancellation.abort();
+    container.innerHTML = '<section class="support-task-attachments" aria-label="Task attachments">' +
+      '<div class="support-thread-head"><strong>Attachments</strong><button type="button" class="sp-plain-btn" data-task-attachments-refresh>Refresh files</button></div>' +
+      '<p role="status" aria-live="polite" data-task-attachment-feedback></p><ul data-task-attachment-list></ul></section>' +
+      '<div data-task-conversation><p class="support-empty">Loading conversation…</p></div>';
+    const state = { taskId, container, cancellation: new AbortController(), token: verifiedSessionToken,
+      generation: clientDraftGeneration, attachmentsSection: container.querySelector(".support-task-attachments"),
+      attachments: [], attachmentsLoading: false, attachmentError: "", visibleAttachmentCount: 50, downloading: new Set() };
+    taskThreadRequests.set(taskId, state); container.dataset.loaded = "true";
+    const conversation = container.querySelector("[data-task-conversation]");
+    void loadTaskAttachments(state);
+    try {
+      const data = await apiJsonRequest("/api/support/tasks/" + encodeURIComponent(taskId) + "/activity",
+        { auth: true, sessionToken: state.token, signal: state.cancellation.signal, allowPhpFallback: false });
+      if (!taskRequestCurrent(state)) return;
+      if (data?.task?.id !== taskId) throw new Error("The task conversation could not be verified.");
+      renderTaskThread(conversation, data);
+    } catch (error) {
+      if (!taskRequestCurrent(state) || error?.name === "AbortError") return;
+      if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Task access changed. Refreshing your workspace."); return; }
+      conversation.innerHTML = '<p class="support-empty support-thread-error" role="alert">' +
+        escapeText(error.message || "Conversation could not be loaded.") + '</p>' +
+        '<button type="button" class="sp-plain-btn" data-task-conversation-retry>Retry conversation</button>';
     }
   };
 
   const renderTasks = (tasks = supportTasks) => {
+    closeTaskThreadRequests();
     supportTasks = Array.isArray(tasks) ? tasks : [];
     updateTaskFilterCounts();
     const visibleTasks = activeTaskStatus === "all" ? supportTasks : supportTasks.filter((task) => normalizeTaskStatus(task.stage) === activeTaskStatus);
@@ -2018,6 +2108,44 @@ if (supportPortal) {
       '</article>';
     }).join("");
   };
+
+  tasksList?.addEventListener("click", async event => {
+    const thread = event.target.closest("[data-task-thread]");
+    if (!thread) return;
+    const state = taskThreadRequests.get(thread.dataset.taskThread);
+    if (!taskRequestCurrent(state)) return;
+    if (event.target.closest("[data-task-attachments-refresh]")) { await loadTaskAttachments(state); return; }
+    if (event.target.closest("[data-task-conversation-retry]")) { await loadTaskThread(state.taskId, thread, { force: true }); return; }
+    if (event.target.closest("[data-task-attachments-more]")) { state.visibleAttachmentCount += 50; renderTaskAttachments(state); return; }
+    const button = event.target.closest("[data-task-attachment-download]");
+    const file = state.attachments.find(item => item.id === button?.dataset.taskAttachmentDownload);
+    if (!button || !file || button.disabled || state.downloading.has(file.id)) return;
+    state.downloading.add(file.id); button.disabled = true;
+    const feedback = state.attachmentsSection.querySelector("[data-task-attachment-feedback]");
+    feedback.setAttribute("role", "status"); feedback.textContent = "Downloading " + file.fileName + "…";
+    try {
+      const result = await downloadSupportTaskAttachment({ taskId: state.taskId, attachment: file, signal: state.cancellation.signal,
+        fetchContent: async (path, { signal }) => {
+          if (!taskRequestCurrent(state)) throw new DOMException("Task session changed.", "AbortError");
+          const url = new URL(apiBaseUrl + path, window.location.origin);
+          if (url.origin !== window.location.origin || url.pathname !== path || url.search || url.hash)
+            throw new Error("Attachments must use this Support Portal's authenticated connection.");
+          const response = await fetch(url.href, { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+            headers: { Authorization: "Bearer " + state.token }, signal });
+          if (!taskRequestCurrent(state)) throw new DOMException("Task session changed.", "AbortError");
+          return response;
+        },
+        saveDownload: async options => {
+          if (!taskRequestCurrent(state)) throw new DOMException("Task session changed.", "AbortError");
+          return saveCurrentSupportDownload(options);
+        } });
+      if (taskRequestCurrent(state)) feedback.textContent = downloadStatus(result);
+    } catch (error) {
+      if (!taskRequestCurrent(state) || error?.name === "AbortError") return;
+      if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Attachment access changed. Refreshing your workspace."); return; }
+      feedback.setAttribute("role", "alert"); feedback.textContent = error.message || "Attachment download failed. Try again.";
+    } finally { state.downloading.delete(file.id); if (taskRequestCurrent(state) && button.isConnected) button.disabled = false; }
+  });
 
   tasksList?.addEventListener("click", async (event) => {
     const toggle = event.target.closest("[data-task-thread-toggle]");
@@ -2373,8 +2501,85 @@ if (supportPortal) {
     if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
     if (event.target.closest("[data-staff-refresh]")) loadSupportOverview({ refreshTotals: true });
   });
+  const attachmentRecoveryPanel = document.createElement("section");
+  attachmentRecoveryPanel.className = "support-task-attachments support-attachment-recovery";
+  attachmentRecoveryPanel.dataset.clientAttachmentRecovery = "true";
+  attachmentRecoveryPanel.setAttribute("aria-label", "Attachment checks");
+  attachmentRecoveryPanel.hidden = true;
+  alertBox?.after(attachmentRecoveryPanel);
+  let attachmentRecoveryReferences = [], attachmentRecoveryRender = 0;
+  const attachmentRecoveryBusy = new Set();
+  const renderAttachmentRecoveries = (message = "", isError = false) => {
+    attachmentRecoveryPanel.replaceChildren();
+    attachmentRecoveryPanel.hidden = !verifiedSupportAccess.isClient || (!attachmentRecoveryReferences.length && !message);
+    if (attachmentRecoveryPanel.hidden) return;
+    const title = document.createElement("h3"), copy = document.createElement("p"), feedback = document.createElement("p"), list = document.createElement("ul");
+    title.textContent = "Attachment checks";
+    copy.textContent = "These tasks were created. Check the original request to confirm attachment results; this does not upload files again.";
+    feedback.textContent = message; feedback.hidden = !message; feedback.dataset.clientAttachmentFeedback = "true";
+    feedback.setAttribute("role", isError ? "alert" : "status"); feedback.setAttribute("aria-live", isError ? "assertive" : "polite");
+    for (const reference of attachmentRecoveryReferences) {
+      const row = document.createElement("li"), details = document.createElement("span"), task = document.createElement("strong"), request = document.createElement("small"), button = document.createElement("button");
+      task.textContent = reference.taskId; request.textContent = "Request: " + reference.requestId; details.append(task, request);
+      button.type = "button"; button.className = "sp-plain-btn"; button.dataset.clientAttachmentCheck = reference.requestId;
+      button.disabled = attachmentRecoveryBusy.has(reference.requestId);
+      button.textContent = button.disabled ? "Checking attachment status…" : "Check attachment status";
+      button.setAttribute("aria-label", "Check attachment status for " + reference.taskId);
+      row.append(details, button); list.append(row);
+    }
+    attachmentRecoveryPanel.append(title, copy, feedback, list);
+  };
+  const refreshAttachmentRecoveries = async () => {
+    const version = ++attachmentRecoveryRender, generation = clientDraftGeneration, token = verifiedSessionToken;
+    const current = () => version === attachmentRecoveryRender && generation === clientDraftGeneration &&
+      token && token === verifiedSessionToken && token === getStoredAuthToken() && verifiedSupportAccess.isClient;
+    if (!verifiedSupportAccess.isClient || !clientIntake) { attachmentRecoveryReferences = []; renderAttachmentRecoveries(); return; }
+    try {
+      const references = await clientIntake.attachmentRecoveries();
+      if (current()) { attachmentRecoveryReferences = references; renderAttachmentRecoveries(); }
+    } catch (error) {
+      if (current()) { attachmentRecoveryReferences = []; renderAttachmentRecoveries(error.message || "Attachment check references could not be loaded.", true); }
+    }
+  };
+  attachmentRecoveryPanel.addEventListener("click", async event => {
+    const button = event.target.closest("[data-client-attachment-check]");
+    const reference = attachmentRecoveryReferences.find(item => item.requestId === button?.dataset.clientAttachmentCheck);
+    if (!reference || button.disabled || attachmentRecoveryBusy.has(reference.requestId)) return;
+    const generation = clientDraftGeneration, token = verifiedSessionToken;
+    const current = () => generation === clientDraftGeneration && token && token === verifiedSessionToken &&
+      token === getStoredAuthToken() && verifiedSupportAccess.isClient;
+    if (!current()) return;
+    attachmentRecoveryBusy.add(reference.requestId); renderAttachmentRecoveries("Checking attachment status for " + reference.taskId + "…");
+    try {
+      const result = await clientIntake.checkAttachments(reference);
+      if (!current()) return;
+      await refreshAttachmentRecoveries();
+      if (!current()) return;
+      const remaining = result.attachmentErrors.length;
+      const message = "Task " + reference.taskId + ": " + result.attachmentCount + " attachment(s) confirmed." +
+        (remaining ? " " + remaining + " attachment result(s) still need attention. " + result.attachmentErrors.join(" ") : " All attachment results are confirmed.") +
+        " Request: " + reference.requestId + ".";
+      setAlert(message, remaining > 0);
+    } catch (error) {
+      if (!current() || error?.name === "AbortError") return;
+      if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Attachment access changed. Refreshing your workspace."); return; }
+      renderAttachmentRecoveries(error.message || "Attachment status is unconfirmed. Keep the original request and check again.", true);
+    } finally {
+      attachmentRecoveryBusy.delete(reference.requestId);
+      if (current()) {
+        const currentButton = Array.from(attachmentRecoveryPanel.querySelectorAll("[data-client-attachment-check]"))
+          .find(item => item.dataset.clientAttachmentCheck === reference.requestId);
+        if (currentButton) { currentButton.disabled = false; currentButton.textContent = "Check attachment status"; }
+      }
+    }
+  });
   const clearClientTicketDraft = () => {
     clientDraftGeneration++;
+    for (const cancellation of supportDownloadControllers) cancellation.abort();
+    supportDownloadControllers.clear();
+    closeTaskThreadRequests();
+    attachmentRecoveryRender++; attachmentRecoveryReferences = []; attachmentRecoveryBusy.clear();
+    attachmentRecoveryPanel.hidden = true; attachmentRecoveryPanel.replaceChildren();
     clientTicketSubmitting = false;
     for (const cancel of [...clientDraftReaders]) cancel();
     clientDraftReaders.clear();
@@ -2551,6 +2756,7 @@ if (supportPortal) {
     renderProjects(overview.projects);
     renderProjectOptions(overview.projects);
     renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
+    void refreshAttachmentRecoveries();
     if (needsLanding) devPulseNav.open = false;
     const requestedView = parseSupportWorkspaceRoute(window.location.hash);
     const landingView = access.isStaff && requestedView.code.toLowerCase() === String(currentUser.clientCode || "").toLowerCase()
@@ -2945,6 +3151,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
         (ticketForm.elements.message?.value?.trim() || "") === payload.message &&
         currentFiles.length === files.length && currentFiles.every((file, index) => file === files[index]);
       clientIntake.acknowledge(createResult);
+      void refreshAttachmentRecoveries();
       if (!unchangedForm) {
         setAlert("Support ticket created. The edited form has been kept and has not been submitted.", true);
         return;
@@ -2955,17 +3162,22 @@ forgotPasswordButton?.addEventListener("click", async () => {
         selectedFilesBox.innerHTML = "";
       }
       setAlert("Support ticket created. Refreshing your workspace...");
-      await loadSupportOverview();
+      await loadSupportOverview({ silent: true });
       if (!isSubmittingClientCurrent()) return;
       activateSupportTab("tasks");
       if (Array.isArray(createResult?.attachmentErrors) && createResult.attachmentErrors.length) {
-        setAlert("Task created, but " + createResult.attachmentErrors.length + " attachment(s) could not be uploaded to ERPNext.", true);
+        setAlert("Task " + createResult.task.id + " created. " + createResult.attachmentErrors.length +
+          " attachment result(s) need attention. " + createResult.attachmentErrors.join(" ") +
+          " Request: " + createResult.intake.requestId + "." +
+          (createResult.intake.attachmentRecoveryAvailable === true ? " Use Check attachment status to verify the original request." : ""), true);
       } else if (files.length) {
-        setAlert("Task created with " + files.length + " attachment(s) in ERPNext.");
-      }
+        setAlert("Task created with " + createResult.attachmentCount + " attachment(s) confirmed in ERPNext.");
+      } else setAlert("Support ticket created.");
     } catch (error) {
-      if (isSubmittingClientCurrent() && error?.name !== "AbortError")
+      if (isSubmittingClientCurrent() && error?.name !== "AbortError") {
         setAlert(error instanceof Error ? error.message : "Support ticket could not be created.", true);
+        if (error?.code === "CLIENT_INTAKE_PREVIOUS_COMPLETE") void refreshAttachmentRecoveries();
+      }
     } finally {
       // Drop prepared attachment bytes even when an identity change aborted transport.
       if (payload) {

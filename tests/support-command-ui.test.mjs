@@ -88,7 +88,7 @@ test("W12 foreign or unverified native success is not displayed as completed",as
 });
 test("W12 network uncertainty recovers original receipt using GET without repeat execute or new UUID",async()=>{
   const f=fixture();await f.ready();const receipt=await f.controller.interpret("Start");
-  f.state.handler=async path=>{if(path.endsWith("/execute"))throw new Error("Network acknowledgement lost");};
+  f.state.handler=async path=>{if(path.endsWith("/execute")||path.includes("/requests/"))throw new Error("Network acknowledgement lost");};
   await f.controller.execute();assert.equal(f.controller.getState().receipt.state,"PENDING");
   assert.equal(f.controller.newRequest(),false);assert.equal(f.controller.setText("Changed command"),false);
   await f.controller.execute();assert.equal(f.calls.filter(row=>row.path.endsWith("/execute")).length,1);
@@ -379,4 +379,55 @@ test("unavailable command workflow offers no new saved-request lookup because it
   const html=renderSupportCommands(f.controller.getState());
   assert.doesNotMatch(html,/data-support-command-recovery-form|data-support-command-form/);
   assert.match(html,/Refresh availability/);
+});
+
+const notExecuted = (f, requestId, reasonCode="PRE_EXECUTION_VALIDATION_FAILED", patch={}) => f.planned(requestId, {state:"UNCERTAIN",
+  result:{erpSite:SITE,erpUser:USER,requestId,outcome:"NOT_EXECUTED",reasonCode,executionNotDispatched:true,
+    message:"No action was dispatched.",...patch}});
+test("proven planning and pre-execution failures offer a new request without claiming native success",async()=>{
+  for(const reason of["PLANNING_EXPIRED","PLAN_VALIDATION_FAILED","PRE_EXECUTION_VALIDATION_FAILED","PLANNING_FAILED"]){
+    const f=fixture();await f.ready();
+    f.state.handler=async(path,options)=>path.endsWith("/interpret")?notExecuted(f,options.payload.requestId,reason):undefined;
+    await f.controller.interpret("Review request");
+    const value=f.controller.getState();assert.equal(value.notExecuted.reasonCode,reason);
+    assert.match(renderSupportCommands(value),reason==="PLANNING_EXPIRED"?/Planning expired/:/Request was not run/);
+    assert.equal(f.results.length,0);assert.equal(f.controller.newRequest(),true);
+    assert.equal(f.calls.filter(item=>item.path.endsWith("/execute")).length,0);
+  }
+});
+test("a rejected execute performs one exact status read and only proven nonexecution unlocks a new request",async()=>{
+  const f=fixture();await f.ready();const receipt=await f.controller.interpret("Start assigned work");
+  f.state.handler=async path=>{
+    if(path.endsWith("/execute"))throw Object.assign(new Error("Activity failed validation"),{status:422});
+    if(path.includes("/requests/"))return notExecuted(f,receipt.requestId);
+  };
+  await f.controller.execute();assert.equal(f.controller.getState().notExecuted.reasonCode,"PRE_EXECUTION_VALIDATION_FAILED");
+  assert.equal(f.controller.newRequest(),true);assert.equal(f.results.length,0);
+  assert.equal(f.calls.filter(item=>item.path.endsWith("/execute")).length,1);
+  assert.equal(f.calls.filter(item=>item.path.includes("/requests/")).length,1);
+  assert.equal(f.calls.at(-1).path,"/api/support/commands/requests/"+receipt.requestId);
+});
+test("foreign, missing, contradictory or unknown nonexecution proof cannot unlock an uncertain execution",async()=>{
+  for(const patch of[{erpUser:OTHER},{erpSite:"https://foreign.fixture"},{requestId:"another-request"},
+    {executionNotDispatched:false},{outcome:"PENDING"},{reasonCode:"UNKNOWN"},{verified:true}]){
+    const f=fixture();await f.ready();const receipt=await f.controller.interpret("Start assigned work");
+    f.state.handler=async path=>{
+      if(path.endsWith("/execute"))throw Object.assign(new Error("Unconfirmed request"),{status:422});
+      if(path.includes("/requests/"))return notExecuted(f,receipt.requestId,"PRE_EXECUTION_VALIDATION_FAILED",patch);
+    };
+    await f.controller.execute();assert.equal(f.controller.getState().receipt.state,"PENDING");
+    assert.equal(f.controller.getState().notExecuted,null);assert.equal(f.controller.newRequest(),false);assert.equal(f.results.length,0);
+  }
+});
+test("authorization errors skip automatic lookup and late failure lookups cannot cross identity",async()=>{
+  const denied=fixture();await denied.ready();await denied.controller.interpret("Start");
+  denied.state.handler=async()=>{throw Object.assign(new Error("Role changed"),{status:403});};
+  await denied.controller.execute();assert.equal(denied.accessLost.length,1);
+  assert.equal(denied.calls.filter(item=>item.path.includes("/requests/")).length,0);
+  const f=fixture();await f.ready();const receipt=await f.controller.interpret("Start"),gate=deferred(),started=deferred();
+  f.state.handler=async path=>{if(path.endsWith("/execute"))throw new Error("Connection lost");
+    if(path.includes("/requests/")){started.resolve();return gate.promise;}};
+  const running=f.controller.execute();await started.promise;f.controller.setIdentity(identity(false,OTHER),"new-account");
+  gate.resolve(notExecuted(f,receipt.requestId));await running;
+  assert.equal(f.controller.getState().receipt,null);assert.equal(f.controller.getState().notExecuted,null);assert.equal(f.results.length,0);
 });

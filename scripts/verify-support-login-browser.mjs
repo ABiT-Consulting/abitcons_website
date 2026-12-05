@@ -30,11 +30,33 @@ const immediateLoginUx = record.immediateLoginUx;
 const identityBoundary = record.identityBoundary = { schemaVersion: "support-identity-boundary-v1",
   synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
   realCredentialsUsed: false, checks: [], passed: false };
+const attachmentJourney = record.attachmentJourney = { schemaVersion: "support-attachment-journey-v1",
+  synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
+  realCredentialsUsed: false, checks: [], downloads: [], passed: false };
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
 const calls = [];
 const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
+Object.assign(state, { attachmentRegression: false, attachmentListGate: null, attachmentContentGate: null,
+  attachmentListStatus: 200, attachmentContentStatus: 200, attachmentEmpty: false, attachmentUnsafe: false,
+  intakeGate: null, attachmentRecovered: false });
+const intakeReceipts = new Map();
+const fixtureAttachmentBytes = Buffer.from("Synthetic attachment bytes: اردو\n\x00\x01\xff", "utf8");
+const fixtureTaskId = user => user.accountKind === "Client" ? "FIXTURE-" + user.customer + "-TASK" : "FIXTURE-LOGIN-TASK";
+const fixtureAttachment = user => ({ id: "FIXTURE-FILE", fileName: "support-fixture-" + user.login + "-<safe>-اردو.txt",
+  size: fixtureAttachmentBytes.length,
+  downloadUrl: "/api/support/tasks/" + encodeURIComponent(fixtureTaskId(user)) + "/attachments/FIXTURE-FILE/content" });
+const fixtureAttachmentTask = user => ({ id: fixtureTaskId(user), erpTaskId: fixtureTaskId(user),
+  title: "Synthetic attachment task", stage: "Open", status: "Open", project: "Synthetic project",
+  projectId: user.accountKind === "Client" ? "PROJECT-" + user.customer : "FIXTURE-PROJECT",
+  assignedTo: user.erpUser, assignedUsers: [user.erpUser], priority: "Medium", updatedAt: new Date().toISOString(), description: "Synthetic attachment coverage." });
+const fixtureIntakeResult = (user, requestId) => ({ success: true,
+  task: { ...fixtureAttachmentTask(user), id: "FIXTURE-CREATED-" + user.customer, erpTaskId: "FIXTURE-CREATED-" + user.customer },
+  attachmentCount: state.attachmentRecovered ? 1 : 0,
+  attachmentErrors: state.attachmentRecovered ? [] : ["Attachment outcome is unconfirmed."],
+  intake: { requestId, state: "COMPLETE", taskId: "FIXTURE-CREATED-" + user.customer, retryable: false,
+    attachmentRecoveryAvailable: !state.attachmentRecovered } });
 let tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const staff = role !== "Client", admin = role === "Admin";
@@ -73,7 +95,8 @@ const personal = (user, includeOwnTime = true) => {
 const overview = (user, includeOwnTime = true) => state.workspaceRegression ? ({ ...workspaceRegressionOverview(user),
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) }) : ({ ...user, companies: [],
   projects: user.accountKind === "Client" ? [{ id: "PROJECT-" + user.customer, erpProjectId: "PROJECT-" + user.customer,
-    title: "Synthetic project " + user.customer, stage: "Open", owner: "Synthetic owner", openTasks: 0, progress: 0 }] : [], tasks: [], tickets: [],
+    title: "Synthetic project " + user.customer, stage: "Open", owner: "Synthetic owner", openTasks: 0, progress: 0 }] : [],
+  tasks: state.attachmentRegression ? [fixtureAttachmentTask(user)] : [], tickets: [],
   summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) });
 const send = (res, status, body) => {
@@ -112,6 +135,44 @@ const server = createServer(async (req, res) => {
       }
       const user = sessions.get(token);
       if (!user) return send(res, 401, { error: "Synthetic session expired." });
+      if (state.attachmentRegression) {
+        const taskRoute = /^\/api\/support\/tasks\/([^/]+)\/(activity|attachments)(?:\/([^/]+)\/content)?$/.exec(path);
+        if (taskRoute && req.method === "GET") {
+          if (decodeURIComponent(taskRoute[1]) !== fixtureTaskId(user)) return send(res, 404, { error: "Synthetic task is outside this account." });
+          if (taskRoute[2] === "activity") return send(res, 200, { task: fixtureAttachmentTask(user), activity: [] });
+          const file = fixtureAttachment(user);
+          if (taskRoute[3]) {
+            if (decodeURIComponent(taskRoute[3]) !== file.id) return send(res, 404, { error: "Synthetic file is outside this task." });
+            const gate = state.attachmentContentGate, status = state.attachmentContentStatus;
+            if (gate) await gate.promise;
+            if (status !== 200) return send(res, status, { error: "Synthetic attachment access changed." });
+            if (!res.destroyed) {
+              res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fixtureAttachmentBytes.length),
+                "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.fileName),
+                "cache-control": "private, no-store", "x-content-type-options": "nosniff" }); res.end(fixtureAttachmentBytes);
+            }
+            return;
+          }
+          const gate = state.attachmentListGate, status = state.attachmentListStatus,
+            files = state.attachmentEmpty ? [] : [{ ...file, ...(state.attachmentUnsafe ? {downloadUrl:"https://foreign.fixture/private/files/secret.txt"} : {}) }];
+          if (gate) await gate.promise;
+          return send(res, status, status === 200 ? {attachments:files} : {error:"Synthetic attachment listing unavailable."});
+        }
+        if (path === "/api/support/tickets" && req.method === "POST") {
+          if (user.accountKind !== "Client") return send(res, 403, {error:"Client only."});
+          let raw = ""; for await (const bytes of req) { raw += bytes; assert.ok(raw.length < 10000); }
+          const body = JSON.parse(raw); assert.match(body.requestId, /^[a-f0-9-]{36}$/i);
+          const key = JSON.stringify([user.erpUser,user.customer,body.requestId]);
+          intakeReceipts.set(key,body.requestId);
+          const gate=state.intakeGate; if(gate) await gate.promise;
+          return send(res,201,fixtureIntakeResult(user,body.requestId));
+        }
+        if (path.startsWith("/api/support/ticket-intake/") && req.method === "GET") {
+          const requestId=decodeURIComponent(path.split("/").at(-1)),key=JSON.stringify([user.erpUser,user.customer,requestId]);
+          if(!intakeReceipts.has(key))return send(res,404,{error:"Synthetic request is outside this account."});
+          const result=fixtureIntakeResult(user,requestId);return send(res,200,{...result.intake,result});
+        }
+      }
       if (path === "/api/support/overview") {
         if (state.overviewGate) await state.overviewGate.promise;
         if (state.overviewStatus !== 200)
@@ -482,6 +543,118 @@ try {
     boundaryCheck("An already-expired token still reaches the idempotent logout endpoint without requiring ERP identity reads");
     assert.equal(identityBoundary.checks.length,10);identityBoundary.passed=true;
 
+    // G2 exercises the actual bundle against scoped, synthetic attachment endpoints.
+    state.attachmentRegression = true;
+    const attachmentCheck = (label, detail={}) => attachmentJourney.checks.push({label,passed:true,...detail});
+    const waitUi = async (expression,label) => {
+      const deadline=Date.now()+10000;let result;
+      while(Date.now()<deadline){result=await evaluate(expression);if(result)return result;await delay(50);}
+      throw new Error(label+": "+JSON.stringify(result));
+    };
+    const openAttachmentTask = async role => {
+      if(role==="Assignee") {
+        await evaluate(`document.querySelector("[data-support-devpulse-nav]").open=true;document.querySelector('[data-support-tab="my-tasks"]').click();true`);
+        await waitUi(`!!document.querySelector('[data-staff-open-task="FIXTURE-LOGIN-TASK"]')`,"Visible Assignee task action");
+        await evaluate(`document.querySelector('[data-staff-open-task="FIXTURE-LOGIN-TASK"]').click();true`);
+      } else {
+        await evaluate(`document.querySelector('[data-support-tab="tasks"]').click();document.querySelector("[data-task-thread-toggle]").click();true`);
+      }
+      await waitUi(`!!document.querySelector("[data-task-attachment-download]")`,"Authorized attachment list");
+    };
+    await call("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:output});
+    for(const role of["Client","Assignee","Admin"]){
+      await freshLogin();await submit("fixture-"+role.toLowerCase());
+      await wait(value=>value.workspace&&value.state==="authenticated"&&!value.personalLoading,"Attachment "+role+" login");
+      await openAttachmentTask(role);
+      const user=identity(role),file=fixtureAttachment(user),fileName=file.fileName.replace(/[<>]/g,"_");
+      assert.equal(await evaluate(`document.querySelector("[data-task-attachment-list] strong").textContent`),file.fileName);
+      assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-list] safe").length`),0);
+      await evaluate(`document.querySelector("[data-task-attachment-download]").click();true`);
+      await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("Download requested")`,"Honest browser download feedback");
+      const path=join(output,fileName),deadline=Date.now()+10000;
+      while(!existsSync(path)&&Date.now()<deadline)await delay(50);
+      assert.ok(existsSync(path),"Chrome must save the actual attachment bytes");
+      const bytes=readFileSync(path);assert.deepEqual(bytes,fixtureAttachmentBytes);
+      attachmentJourney.downloads.push({role,fileName,bytes:bytes.length,sha256:digest(bytes)});
+      attachmentCheck(role+" reaches its scoped attachments through visible controls and saves verified bytes",{role,sha256:digest(bytes)});
+    }
+    const listPath="/api/support/tasks/FIXTURE-LOGIN-TASK/attachments";
+    state.attachmentListGate=barrier();
+    await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("Loading attachments")`,"Attachment loading state");
+    assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-download]").length`),0);
+    state.attachmentListGate.release();state.attachmentListGate=null;
+    await waitUi(`!!document.querySelector("[data-task-attachment-download]")`,"Attachment loading completed");
+    state.attachmentListStatus=500;
+    await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.getAttribute("role")==="alert"`,"Attachment error visible");
+    assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-download]").length`),0);
+    state.attachmentListStatus=200;state.attachmentEmpty=true;
+    await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("No attachments")`,"Explicit empty attachment state");
+    state.attachmentEmpty=false;state.attachmentUnsafe=true;
+    await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.getAttribute("role")==="alert"`,"Foreign native file URL is rejected");
+    assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-download]").length`),0);
+    state.attachmentUnsafe=false;
+    await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
+    await waitUi(`!!document.querySelector("[data-task-attachment-download]")`,"Retry restores verified files");
+    state.attachmentContentStatus=404;
+    await evaluate(`document.querySelector("[data-task-attachment-download]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("no longer available")`,"Revoked attachment scope denied");
+    state.attachmentContentStatus=200;
+    assert.ok(calls.filter(item=>item.path===listPath).every(item=>item.token&&!item.query));
+    attachmentCheck("Loading, empty, API failure, invalid native URL and denied-file states remain explicit and recover through Refresh files");
+
+    await freshLogin();await submit("fixture-client");await wait(value=>value.workspace,"Client before stale listing");
+    state.attachmentListGate=barrier();
+    await evaluate(`document.querySelector('[data-support-tab="tasks"]').click();document.querySelector("[data-task-thread-toggle]").click();true`);
+    await waitUi(`document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("Loading attachments")`,"Held old-account listing");
+    await clickLogout();await wait(value=>value.form&&!value.stored,"Old listing account logout");
+    await submit("fixture-client-b");await wait(value=>value.workspace,"New Client while old list is held");
+    state.attachmentListGate.release();state.attachmentListGate=null;await delay(100);
+    assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-download]").length`),0);
+    assert.equal(await evaluate(`document.body.textContent.includes("support-fixture-fixture-client-<safe>-اردو.txt")`),false);
+    attachmentCheck("A delayed Client attachment listing is aborted and cannot appear in another Client workspace");
+    await openAttachmentTask("Client");state.attachmentContentGate=barrier();
+    const oldContentPath="/api/support/tasks/FIXTURE-SYNTHETIC-CUSTOMER-B-TASK/attachments/FIXTURE-FILE/content",beforeOldContent=count(oldContentPath);
+    await evaluate(`document.querySelector("[data-task-attachment-download]").click();true`);
+    for(let n=0;n<100&&count(oldContentPath)===beforeOldContent;n++)await delay(25);
+    assert.equal(count(oldContentPath),beforeOldContent+1);
+    await clickLogout();await wait(value=>value.form&&!value.stored,"Old download account logout");
+    await submit("fixture-admin");await wait(value=>value.workspace,"Admin after Client download cancellation");
+    state.attachmentContentGate.release();state.attachmentContentGate=null;await delay(150);
+    assert.equal(existsSync(join(output,"support-fixture-fixture-client-b-_safe_-اردو.txt")),false);
+    assert.equal(await evaluate(`document.querySelectorAll("[data-task-attachment-download]").length`),0);
+    attachmentCheck("A file response released after Client-to-Admin identity change cannot create a download or stale feedback");
+
+    await freshLogin();await submit("fixture-client");await wait(value=>value.workspace,"Client upload-recovery fixture");
+    await evaluate(`document.querySelector('[data-support-tab="new-task"]').click();(()=>{const f=document.querySelector("[data-support-ticket-form]");f.elements.subject.value="Synthetic attachment recovery";f.elements.message.value="Synthetic upload receipt coverage";f.elements.projectId.selectedIndex=1;const files=new DataTransfer();files.items.add(new File(["synthetic receipt"],"fixture-recovery.txt",{type:"text/plain"}));f.elements.attachments.files=files.files;f.elements.attachments.dispatchEvent(new Event("change",{bubbles:true}));return true})()`);
+    state.intakeGate=barrier();const beforeIntake=count("/api/support/tickets");
+    await evaluate(`document.querySelector("[data-support-ticket-form]").requestSubmit();true`);
+    await waitUi(`(()=>{const e=document.querySelector("[data-support-alert]");return e?.textContent.includes("Creating support ticket")&&e.getBoundingClientRect().height>0&&getComputedStyle(e).display!=="none"&&e.getAttribute("role")==="status"})()`,"Visible announced creation progress");
+    state.intakeGate.release();state.intakeGate=null;
+    await waitUi(`!!document.querySelector("[data-client-attachment-check]")`,"Partial upload recovery reference exposed");
+    const recoveryId=await evaluate(`document.querySelector("[data-client-attachment-check]").dataset.clientAttachmentCheck`);
+    assert.equal(count("/api/support/tickets"),beforeIntake+1);
+    await waitUi(`document.querySelector("[data-support-alert]")?.textContent.includes("Use Check attachment status")`,"Partial result and original request reference visible");
+    assert.match(await evaluate(`document.querySelector("[data-support-alert]").textContent`),/Request:.*Check attachment status/);
+    await call("Page.reload",{ignoreCache:true});await wait(value=>value.workspace,"Recovery metadata survives reload");
+    await waitUi(`!!document.querySelector("[data-client-attachment-check]")`,"Scoped attachment reference restored");
+    await clickLogout();await wait(value=>value.form&&!value.stored,"Recovery account logout");await submit("fixture-client-b");await wait(value=>value.workspace,"Foreign Client recovery isolation");
+    assert.equal(await evaluate(`document.querySelectorAll("[data-client-attachment-check]").length`),0);
+    await clickLogout();await wait(value=>value.form&&!value.stored,"Foreign account logout");await submit("fixture-client");await wait(value=>value.workspace,"Original Client recovery login");
+    await waitUi(`!!document.querySelector("[data-client-attachment-check]")`,"Original recovery reference restored");
+    state.attachmentRecovered=true;
+    await evaluate(`document.querySelector("[data-client-attachment-check]").click();true`);
+    await waitUi(`(()=>{const e=document.querySelector("[data-support-alert]");return e?.textContent.includes("All attachment results are confirmed")&&e.getBoundingClientRect().height>0&&getComputedStyle(e).display!=="none"&&e.getAttribute("role")==="status"})()`,"Visible confirmed upload recovery feedback");
+    assert.equal(await evaluate(`document.querySelectorAll("[data-client-attachment-check]").length`),0);
+    assert.equal(count("/api/support/tickets"),beforeIntake+1);
+    assert.equal(count("/api/support/ticket-intake/"+recoveryId),1);
+    attachmentCheck("Creation progress and confirmed result are visible; partial files recover by scoped GET after reload without a repeated upload");
+    assert.equal(attachmentJourney.checks.length,7);assert.equal(attachmentJourney.downloads.length,3);
+    attachmentJourney.passed=true;state.attachmentRegression=false;
+
     // Deliberately exceed the soft deadline separately from the controlled <=5s dashboard case.
     await freshLogin(); state.signInGate = barrier(); state.overviewGate = barrier();
     const beforeSlowSignIn = count("/api/signin"), beforeSlowOverview = count("/api/support/overview");
@@ -535,9 +708,9 @@ try {
 } catch (error) {
   record.error = error.stack || error.message; throw error;
 } finally {
-  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate]) gate?.release();
+  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate]) gate?.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, synthetic: true }));
 }

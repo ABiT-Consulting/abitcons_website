@@ -34,6 +34,50 @@ export function supportSigninCredentials(body) {
   return { login, password };
 }
 
+/** Decode UTF-8 once, enforce bytes, and let the caller send a complete error response. */
+export function readSupportJsonBody(request, { maxBytes = 1_000_000 } = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError("A positive byte limit is required.");
+  return new Promise((resolveJson, reject) => {
+    let chunks = [], size = 0, settled = false;
+    const fail = (status, code, message) => {
+      if (settled) return;
+      settled = true;
+      chunks = [];
+      reject(boundaryError(status, code, message));
+      // Do not destroy the socket before the handler has written its 400/413.
+      // Discard subsequent data without retaining any of the rejected payload.
+      request.resume?.();
+    };
+    request.on("data", chunk => {
+      if (settled) return;
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.byteLength;
+      if (size > maxBytes) {
+        fail(413, "SUPPORT_REQUEST_BODY_TOO_LARGE", "Request body is too large.");
+        return;
+      }
+      chunks.push(bytes);
+    });
+    request.on("end", () => {
+      if (settled) return;
+      try {
+        const raw = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
+        const value = raw ? JSON.parse(raw) : {};
+        settled = true; chunks = [];
+        resolveJson(value);
+      } catch {
+        fail(400, "SUPPORT_REQUEST_JSON_INVALID", "Request body must be valid UTF-8 JSON.");
+      }
+    });
+    request.on("aborted", () => fail(400, "SUPPORT_REQUEST_BODY_INTERRUPTED", "The request body was interrupted."));
+    request.on("error", () => fail(400, "SUPPORT_REQUEST_BODY_INTERRUPTED", "The request body was interrupted."));
+    const declared = request.headers?.["content-length"];
+    if (typeof declared === "string" && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+      fail(413, "SUPPORT_REQUEST_BODY_TOO_LARGE", "Request body is too large.");
+    }
+  });
+}
+
 /** Parse only the request target; no host, path or credential is echoed in errors. */
 export function parseSupportRequestUrl(request) {
   const target = request.url || "/";

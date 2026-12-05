@@ -123,7 +123,7 @@ async function withFixture(run, config = {}) {
       assert.equal(options.body.get("is_private"), "1");
       const taskId = options.body.get("docname"), blob = options.body.get("file");
       assert.equal(workItems.get(taskId)?.origin, "CLIENT_TICKET", "Verified visible mapping must precede upload.");
-      const file = { name: "INTAKE-FILE-" + uploads, file_name: blob.name,
+      const file = { name: "INTAKE-FILE-" + uploads, file_name: blob.name, file_size: blob.size, owner: API_PRINCIPAL,
         attached_to_doctype: "Task", attached_to_name: taskId, is_private: 1,
         file_url: "/private/files/intake-" + uploads + ".bin", bytes: Buffer.from(await blob.arrayBuffer()) };
       files.push(file);
@@ -482,7 +482,7 @@ test("private attachment bytes are read back and same-request retries never uplo
   });
 });
 
-test("uncertain attachment acknowledgement reports a file exception and never recreates Task or upload", async () => {
+test("lost attachment acknowledgement recovers after restart through status GET without another Task or upload", async () => {
   await withFixture(async f => {
     const client = await f.login(CLIENT); f.controls.uploadMode = "lost";
     const payload = f.payload({ attachments: [{ fileName: "uncertain.txt", contentType: "text/plain",
@@ -490,8 +490,19 @@ test("uncertain attachment acknowledgement reports a file exception and never re
     const result = await post(f, client, payload);
     assert.equal(result.status, 201); assert.equal(result.value.attachmentCount, 0);
     assert.equal(result.value.attachmentErrors.length, 1);
+    assert.equal(result.value.intake.attachmentRecoveryAvailable, true);
     f.controls.uploadMode = "success"; f.restart();
-    assert.equal((await post(f, client, payload)).value.attachmentErrors.length, 1);
+    const before = f.events.length;
+    const recovered = await status(f, client, payload.requestId);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.value.state, "COMPLETE");
+    assert.equal(recovered.value.retryable, false, "Completed Task status can still reconcile its separate attachment receipts.");
+    assert.equal(recovered.value.attachmentRecoveryAvailable, false);
+    assert.equal(recovered.value.result.attachmentCount, 1);
+    assert.deepEqual(recovered.value.result.attachmentErrors, []);
+    assert.equal(recovered.value.result.task.id, result.value.task.id);
+    assert.ok(f.events.slice(before).every(event => event.method === "GET"));
+    assert.equal((await post(f, client, payload)).value.attachmentCount, 1);
     assert.equal(f.uploadCount, 1); assert.equal(f.taskWrites().length, 1);
   });
 });
@@ -933,4 +944,95 @@ test("actual Client intake route composes the native ERP contact directory, dura
     assert.equal(f.inspectDb.prepare("SELECT count(*) AS n FROM support_transport_intents WHERE state='ACCEPTED'").get().n, 2);
     assert.equal(f.inspectDb.prepare("SELECT count(*) AS n FROM support_transport_intents WHERE channel='email'").get().n, 0);
   }, { messagingFactory });
+});
+
+
+test("ambiguous upload recovery rejects nonmatching, duplicate or already-bound native File evidence", async () => {
+  for (const mode of ["name", "size", "hash", "owner", "public", "task", "duplicate", "bound", "unsafe-url"]) {
+    await withFixture(async f => {
+      const client = await f.login(CLIENT);
+      const payload = f.payload({ attachments: [{ fileName: "recovery.txt", contentType: "text/plain",
+        contentBase64: Buffer.from("Exact recovery bytes").toString("base64") }] });
+      f.controls.uploadMode = "lost";
+      const first = await post(f, client, payload);
+      assert.equal(first.value.attachmentCount, 0, mode);
+      const file = f.files[0];
+      if (mode === "name") file.file_name = "different.txt";
+      if (mode === "size") file.file_size++;
+      if (mode === "hash") file.bytes = Buffer.alloc(file.bytes.length, 120);
+      if (mode === "owner") file.owner = OTHER;
+      if (mode === "public") file.is_private = 0;
+      if (mode === "task") file.attached_to_name = "ANOTHER-TASK";
+      if (mode === "unsafe-url") file.file_url = "/private/files/%2e%2e/unrelated";
+      if (mode === "duplicate") f.files.push({ ...file, name: "SECOND-EXACT-FILE", file_url: "/private/files/second-exact.txt" });
+      if (mode === "bound") {
+        // Model a durable receipt already owned by another intake. Recovery
+        // must not claim its File ID for this request's otherwise identical data.
+        f.inspectDb.prepare(`INSERT INTO support_client_intake_files
+          (erp_site,request_id,file_index,file_name,content_type,byte_size,content_hash,content_base64,state,file_id,updated_ms)
+          SELECT erp_site,?,file_index,file_name,content_type,byte_size,content_hash,content_base64,'VERIFIED',?,updated_ms
+          FROM support_client_intake_files WHERE erp_site=? AND request_id=?`).run(randomUUID(), file.name, SITE, payload.requestId);
+      }
+      f.restart();
+      const before = f.events.length;
+      const receipt = await status(f, client, payload.requestId);
+      assert.equal(receipt.status, 200, mode);
+      assert.equal(receipt.value.result.attachmentCount, 0, mode);
+      assert.equal(receipt.value.result.attachmentErrors.length, 1, mode);
+      assert.equal(f.inspectDb.prepare("SELECT state FROM support_client_intake_files WHERE erp_site=? AND request_id=? AND file_index=0")
+        .get(SITE, payload.requestId).state, "UNCERTAIN", mode);
+      assert.ok(f.events.slice(before).every(event => event.method === "GET"), mode);
+      assert.equal((await post(f, client, payload)).value.attachmentCount, 0, mode);
+      assert.equal(f.uploadCount, 1, mode);
+      assert.equal(f.taskWrites().length, 1, mode);
+    });
+  }
+});
+
+test("an observed native File ID survives readback failure and is preferred during exact recovery", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT);
+    const payload = f.payload({ attachments: [{ fileName: "known-id.txt", contentType: "text/plain",
+      contentBase64: Buffer.from("Known acknowledgement bytes").toString("base64") }] });
+    f.controls.onGet = url => {
+      if (url.pathname.startsWith("/api/resource/File/")) throw new Error("Synthetic File readback unavailable");
+    };
+    const first = await post(f, client, payload);
+    assert.equal(first.value.attachmentCount, 0);
+    const intent = f.inspectDb.prepare("SELECT state,file_id FROM support_client_intake_files WHERE erp_site=? AND request_id=?")
+      .get(SITE, payload.requestId);
+    assert.equal(intent.state, "UNCERTAIN");
+    assert.equal(intent.file_id, f.files[0].name);
+    f.controls.onGet = null;
+    f.files.push({ ...f.files[0], name: "OTHER-IDENTICAL-FILE", file_url: "/private/files/other-identical.txt" });
+    f.restart();
+    const before = f.events.length;
+    const recovered = await status(f, client, payload.requestId);
+    assert.equal(recovered.value.result.attachmentCount, 1);
+    assert.deepEqual(recovered.value.result.attachmentErrors, []);
+    assert.equal(f.events.slice(before).some(event => event.path === "/api/resource/File"), false,
+      "A preserved native acknowledgement must not be replaced by a filename search.");
+    assert.equal(f.uploadCount, 1);
+    assert.equal(f.taskWrites().length, 1);
+  });
+});
+
+test("attachment recovery rechecks the original creator and current Project/Customer scope before native File reads", async () => {
+  await withFixture(async f => {
+    const client = await f.login(CLIENT), other = await f.login(OTHER);
+    const payload = f.payload({ attachments: [{ fileName: "private.txt", contentType: "text/plain",
+      contentBase64: Buffer.from("Private original creator bytes").toString("base64") }] });
+    f.controls.uploadMode = "lost";
+    await post(f, client, payload);
+    let before = f.events.length;
+    assert.equal((await status(f, other, payload.requestId)).status, 403);
+    assert.equal(f.events.slice(before).some(event => /\/File(?:\/|$)|\/files\//.test(event.path)), false);
+    f.projects.find(project => project.name === PROJECT).custom_support_customer = FOREIGN;
+    before = f.events.length;
+    assert.equal((await status(f, client, payload.requestId)).status, 403);
+    assert.equal(f.events.slice(before).some(event => /\/File(?:\/|$)|\/files\//.test(event.path)), false);
+    assert.equal(f.inspectDb.prepare("SELECT lease_token FROM support_client_intakes WHERE erp_site=? AND request_id=?")
+      .get(SITE, payload.requestId).lease_token, null);
+    assert.equal(f.uploadCount, 1); assert.equal(f.taskWrites().length, 1);
+  });
 });

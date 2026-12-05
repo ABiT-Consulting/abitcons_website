@@ -1,6 +1,7 @@
 import { supportWorkspaceAccess } from "./support-staff-ui.js";
 
 export const CLIENT_INTAKE_STORAGE_PREFIX = "abit-support-ticket-intake:v1:";
+export const CLIENT_ATTACHMENT_RECOVERY_PREFIX = "abit-support-attachment-recovery:v1:";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const hashPattern = /^[a-f0-9]{64}$/;
 const exactText = value => typeof value === "string" && value.length > 0 && value === value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
@@ -72,7 +73,8 @@ function checkedReceipt(value, record) {
   if (!object(value) || value.requestId !== record.requestId || !["PENDING_SYNC", "COMPLETE"].includes(value.state) ||
       (value.taskId !== null && !exactText(value.taskId)) || (value.state === "COMPLETE" && !value.taskId) ||
       (record.knownTaskId && value.taskId !== record.knownTaskId) ||
-      (value.retryable !== undefined && typeof value.retryable !== "boolean")) {
+      (value.retryable !== undefined && typeof value.retryable !== "boolean") ||
+      (value.attachmentRecoveryAvailable !== undefined && typeof value.attachmentRecoveryAvailable !== "boolean")) {
     throw failure("The ticket receipt could not be verified. Keep the original ticket details and check again.", "CLIENT_INTAKE_RECEIPT_INVALID");
   }
   return value;
@@ -98,6 +100,7 @@ export function createClientIntakeController({
   let completion = null;
   let generation = 0;
   let activeRequest = null;
+  const attachmentChecks = new Set();
 
   const assertCurrent = expected => {
     let current;
@@ -167,11 +170,39 @@ export function createClientIntakeController({
   const pending = (record, message = "The ticket is still syncing. Your form has been kept. Submit the unchanged form again to check the same request.") =>
     failure(message + " Reference: " + record.requestId + ".", "CLIENT_INTAKE_PENDING", { requestId: record.requestId, taskId: record.knownTaskId });
 
+  const attachmentKey = key => CLIENT_ATTACHMENT_RECOVERY_PREFIX + key.slice(CLIENT_INTAKE_STORAGE_PREFIX.length);
+  const readAttachments = key => {
+    requireStorage();
+    try {
+      const raw = storage.getItem(attachmentKey(key)), references = raw === null ? [] : JSON.parse(raw);
+      if (!Array.isArray(references) || references.length > 100 || references.some(reference =>
+        !object(reference) || Object.keys(reference).sort().join(",") !== "requestId,taskId" ||
+        !uuidPattern.test(reference.requestId || "") || !exactText(reference.taskId)) ||
+        new Set(references.map(reference => reference.requestId)).size !== references.length) throw new Error("Invalid attachment references");
+      return references;
+    } catch { throw failure("Saved attachment checks could not be read. Keep the task and request reference for support.", "CLIENT_ATTACHMENT_RECOVERY_INVALID"); }
+  };
+  const updateAttachments = (key, reference, available) => {
+    const references = readAttachments(key).filter(item => item.requestId !== reference.requestId);
+    if (available) references.push({ requestId: reference.requestId, taskId: reference.taskId });
+    if (references.length > 100) throw failure("Resolve the saved attachment checks before creating more requests.", "CLIENT_ATTACHMENT_RECOVERY_FULL");
+    try {
+      const name = attachmentKey(key), raw = JSON.stringify(references);
+      if (references.length) storage.setItem(name, raw); else storage.removeItem(name);
+      if (storage.getItem(name) !== (references.length ? raw : null)) throw new Error("Attachment reference readback failed");
+    } catch { throw failure("The task is created, but its attachment check reference could not be preserved. Keep the task and request reference for support.", "CLIENT_ATTACHMENT_RECOVERY_UNAVAILABLE"); }
+  };
+  const attachmentContext = async () => {
+    const context = { ...clientContext(getContext), generation };
+    const key = CLIENT_INTAKE_STORAGE_PREFIX + await sha256(new TextEncoder().encode(scopeTuple(context)), cryptoProvider);
+    assertCurrent(context); return { context, key };
+  };
   const finish = (key, record, receipt, result, context, matchesPayload) => {
     const verified = checkedSuccess(result, receipt, record);
     remember(key, record, receipt);
     assertCurrent(context);
     if (!matchesPayload) {
+      updateAttachments(key, { requestId: record.requestId, taskId: receipt.taskId }, verified.intake.attachmentRecoveryAvailable === true);
       clear(key, record);
       throw failure("Your earlier ticket " + receipt.taskId + " was created. The edited form has not been submitted. Review it and submit again if you want another ticket.",
         "CLIENT_INTAKE_PREVIOUS_COMPLETE", { requestId: record.requestId, taskId: receipt.taskId });
@@ -189,15 +220,44 @@ export function createClientIntakeController({
       generation++;
       activeRequest?.abort();
       activeRequest = null;
+      for (const cancellation of attachmentChecks) cancellation.abort();
+      attachmentChecks.clear();
       busy = false;
       completion = null;
     },
     acknowledge(result) {
       if (!completion || completion.result !== result) throw failure("The ticket completion could not be verified.", "CLIENT_INTAKE_SUCCESS_INVALID");
       assertCurrent(completion.context);
+      updateAttachments(completion.key, { requestId: completion.record.requestId, taskId: result.task.id },
+        result.intake.attachmentRecoveryAvailable === true);
       clear(completion.key, completion.record);
       completion = null;
       return result;
+    },
+    async attachmentRecoveries() {
+      const { context, key } = await attachmentContext();
+      const references = readAttachments(key); assertCurrent(context); return references;
+    },
+    async checkAttachments(reference) {
+      const { context, key } = await attachmentContext();
+      if (!readAttachments(key).some(item => item.requestId === reference?.requestId && item.taskId === reference?.taskId))
+        throw failure("This attachment check does not belong to your current Client workspace.", "CLIENT_ATTACHMENT_RECOVERY_SCOPE");
+      const cancellation = new AbortController(); attachmentChecks.add(cancellation);
+      try {
+        const response = await request("/api/support/ticket-intake/" + encodeURIComponent(reference.requestId),
+          { method: "GET", signal: cancellation.signal });
+        assertCurrent(context);
+        const record = { requestId: reference.requestId, knownTaskId: reference.taskId };
+        if (response?.status !== 200) throw failure("Attachment status could not be confirmed. Keep this reference and check again.", "CLIENT_ATTACHMENT_RECOVERY_PENDING");
+        const receipt = checkedReceipt(response.data, record);
+        if (receipt.state !== "COMPLETE") throw pending(record, "The task attachments are still being reconciled. Check this same reference again.");
+        const result = checkedSuccess(receipt.result, receipt, record);
+        if (typeof receipt.attachmentRecoveryAvailable !== "boolean" ||
+            receipt.attachmentRecoveryAvailable !== result.intake.attachmentRecoveryAvailable)
+          throw failure("Attachment recovery evidence did not match. Keep this reference and check again.", "CLIENT_ATTACHMENT_RECOVERY_PENDING");
+        updateAttachments(key, reference, receipt.attachmentRecoveryAvailable === true);
+        assertCurrent(context); return result;
+      } finally { attachmentChecks.delete(cancellation); }
     },
     async submit(payload) {
       if (busy) throw failure("A support ticket request is already being processed. Wait for its result.", "CLIENT_INTAKE_BUSY");

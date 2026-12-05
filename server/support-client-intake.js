@@ -219,12 +219,20 @@ export function createClientIntakeWorkflow({
     creator: row.creator, customer: row.customer, company: row.company,
     projectId: row.project_id, projectTitle: row.project_title, payload: effectivePayload(row),
   });
+  const attachmentRecoveryAvailable = row => ["ACCEPTED", "COMPLETE"].includes(row.state) &&
+    typeof providers.resolveAttachment === "function" &&
+    files(row.request_id).some(file => file.state === "UNCERTAIN" && file.error_code !== "FILE_ID_CONFLICT");
+  const completedResult = row => {
+    const result = JSON.parse(row.result_json);
+    return { ...result, intake: { ...result.intake, attachmentRecoveryAvailable: attachmentRecoveryAvailable(row) } };
+  };
   const receipt = row => ({
     requestId: row.request_id, state: row.state === "COMPLETE" ? "COMPLETE" : "PENDING_SYNC",
+    attachmentRecoveryAvailable: attachmentRecoveryAvailable(row),
     taskId: row.task_id,
     retryable: !active(row) && !["COMPLETE", "CONFLICT", "CREATING"].includes(row.state) &&
       (row.state !== "UNCERTAIN" || typeof providers.resolveCreatedTask === "function"),
-    ...(row.state === "COMPLETE" && row.result_json ? { result: JSON.parse(row.result_json) } : {}),
+    ...(row.state === "COMPLETE" && row.result_json ? { result: completedResult(row) } : {}),
   });
   const recoverExpired = row => {
     if (!row?.lease_token || active(row)) return row;
@@ -427,7 +435,7 @@ export function createClientIntakeWorkflow({
     }
   }
   const fileArgument = (row, file) => ({
-    ...envelope(row), index: file.file_index, hash: file.content_hash,
+    ...envelope(row), index: file.file_index, hash: file.content_hash, fileId: file.file_id || null,
     file: Object.freeze({
       fileName: file.file_name, contentType: file.content_type, size: file.byte_size,
       hash: file.content_hash, contentBase64: file.content_base64,
@@ -441,23 +449,33 @@ export function createClientIntakeWorkflow({
     }
     return canonical(result.fileId, "verified ERP File ID");
   };
-  const observeFile = (id, index, fileId) => transaction(db, () => {
+  const observeFile = (id, index, fileId, verified = true) => transaction(db, () => {
+    canonical(fileId, "observed ERP File ID");
     const row = read(id);
     const file = files(id).find(item => item.file_index === index);
-    if (file.file_id && file.file_id !== fileId) {
+    if (!row || !file) throw problem("The original attachment intent is unavailable.", 503);
+    if (file.error_code === "FILE_ID_CONFLICT") return;
+    const other = db.prepare("SELECT 1 AS bound FROM support_client_intake_files WHERE erp_site=? AND file_id=? " +
+      "AND NOT(request_id=? AND file_index=?) LIMIT 1").get(erpSite, fileId, id, index);
+    if (other || file.file_id && file.file_id !== fileId) {
       updateFile(row, file, { state: "UNCERTAIN", error_code: "FILE_ID_CONFLICT" }, "ATTACHMENT_ID_CONFLICT");
-    } else {
+    } else if (file.state === "VERIFIED") {
+      return;
+    } else if (verified) {
       updateFile(row, file, { file_id: fileId, state: "VERIFIED", error_code: null }, "ATTACHMENT_VERIFIED");
+    } else if (!file.file_id) {
+      // Persist a native acknowledgement before any later File/content read can
+      // fail. An observed ID is evidence of dispatch, not yet verified success.
+      updateFile(row, file, { file_id: fileId }, "ATTACHMENT_NATIVE_ID_PERSISTED");
     }
-    // A late, verified upload acknowledgement may arrive after a truthful
-    // partial-success response. Refresh only file outcomes; never create or
-    // re-emit the accepted ticket event.
+    // Late acknowledgements update the existing response without re-emitting
+    // the accepted ticket event or replacing the first observed native ID.
     const latest = read(id);
     if (latest.state === "COMPLETE") write(latest, {
       result_json: JSON.stringify(success(latest)),
     }, "ATTACHMENT_RECEIPT_UPDATED");
   });
-  async function uploadFiles(ctx, id, token) {
+  async function uploadFiles(ctx, id, token, { reconcileOnly = false } = {}) {
     for (const original of files(id)) {
       if (!owned(id, token)) return;
       let row = read(id);
@@ -473,7 +491,7 @@ export function createClientIntakeWorkflow({
         } catch (error) { authorityError(error); }
         continue;
       }
-      if (file.state !== "PENDING") continue;
+      if (reconcileOnly || file.state !== "PENDING") continue;
       row = await authorizeStage(ctx, id, token, "upload");
       if (typeof providers.uploadAttachment !== "function") {
         transaction(db, () => updateFile(row, file, { state: "FAILED", error_code: "UPLOAD_UNAVAILABLE" }, "ATTACHMENT_ADAPTER_PENDING"));
@@ -483,12 +501,19 @@ export function createClientIntakeWorkflow({
         state: "UPLOADING", error_code: null, attempts: file.attempts + 1,
       }, "ATTACHMENT_UPLOAD_DISPATCHED"));
       try {
-        const proof = await providers.uploadAttachment(ctx, fileArgument(row, file));
+        const proof = await providers.uploadAttachment(ctx, { ...fileArgument(row, file),
+          recordFileId: fileId => observeFile(id, file.file_index, fileId, false) });
         observeFile(id, file.file_index, verifyFileProof(row, file, proof));
       } catch (error) {
-        if (owned(id, token)) transaction(db, () => updateFile(row, file, {
-          state: "UNCERTAIN", error_code: "UPLOAD_UNCERTAIN",
-        }, "ATTACHMENT_UPLOAD_UNCERTAIN"));
+        if (owned(id, token)) transaction(db, () => {
+          const current = files(id).find(item => item.file_index === file.file_index);
+          // A late failure cannot overwrite a receipt already verified by an
+          // exact read-only recovery, or erase an observed identity conflict.
+          if (current.state !== "VERIFIED" && current.error_code !== "FILE_ID_CONFLICT") {
+            updateFile(read(id), current, { state: "UNCERTAIN", error_code: "UPLOAD_UNCERTAIN" },
+              "ATTACHMENT_UPLOAD_UNCERTAIN");
+          }
+        });
         authorityError(error);
       }
     }
@@ -505,7 +530,8 @@ export function createClientIntakeWorkflow({
       attachmentCount: attachments.filter(file => file.state === "VERIFIED").length,
       attachmentErrors: attachments.filter(file => file.state !== "VERIFIED").map(file =>
         file.file_name + ": " + (file.error_code === "UPLOAD_UNAVAILABLE" ? TEXT.fileUnavailable : TEXT.fileUnknown)),
-      intake: { requestId: row.request_id, state: "COMPLETE", taskId: row.task_id },
+      intake: { requestId: row.request_id, state: "COMPLETE", taskId: row.task_id,
+        attachmentRecoveryAvailable: attachmentRecoveryAvailable(row) },
     };
   };
   const finalizeIfReady = (row, allowActive = false) => {
@@ -571,7 +597,7 @@ export function createClientIntakeWorkflow({
       if (token) release(id, token);
     }
     const row = transaction(db, () => finalizeIfReady(recoverExpired(read(id))));
-    if (row.state === "COMPLETE") return JSON.parse(row.result_json);
+    if (row.state === "COMPLETE") return completedResult(row);
     const error = problem(row.state === "CONFLICT" ? TEXT.conflict :
       row.state === "UNCERTAIN" ? TEXT.uncertain : TEXT.pending, 503);
     error.intake = receipt(row);
@@ -580,20 +606,35 @@ export function createClientIntakeWorkflow({
   async function status(ctx, requestId) {
     const creator = user(ctx);
     const id = uuid(requestId);
-    let scopeTrusted = false;
+    let scopeTrusted = false, token = null;
     try {
       const before = own(read(id), creator);
       if (!before) throw problem("Ticket request not found.", 404);
       await validate(ctx, null, before, "status");
       scopeTrusted = true;
-      return receipt(transaction(db, () => finalizeIfReady(recoverExpired(read(id)))));
+      token = transaction(db, () => {
+        const row = own(finalizeIfReady(recoverExpired(read(id))), creator);
+        if (active(row) || !["ACCEPTED", "COMPLETE"].includes(row.state) ||
+            typeof providers.resolveAttachment !== "function" ||
+            !files(id).some(file => file.state === "UNCERTAIN" && file.error_code !== "FILE_ID_CONFLICT")) return null;
+        const claim = randomUUID();
+        write(row, { lease_token: claim, lease_until: now() + leaseMs }, "ATTACHMENT_RECOVERY_CLAIMED");
+        return claim;
+      });
+      // GET recovers only existing native receipts. It can never dispatch a
+      // new Task or upload, including PENDING files in a partially saved intake.
+      if (token) await uploadFiles(ctx, id, token, { reconcileOnly: true });
+      await validate(ctx, null, own(read(id), creator), "status");
     } catch (error) {
       // No public absence flag on status: an unknown request is a 404, not
       // permission to issue a new request UUID or bypass initial validation.
       const safe = exposeError(error, id, creator, scopeTrusted);
       delete safe.intakeRecorded;
       throw safe;
+    } finally {
+      if (token) release(id, token);
     }
+    return receipt(transaction(db, () => finalizeIfReady(recoverExpired(read(id)))));
   }
   const listExceptions = ({ limit = 50, offset = 0 } = {}) => {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||

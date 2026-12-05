@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { CLIENT_INTAKE_STORAGE_PREFIX, fingerprintClientTicket, createClientIntakeController } from "../src/support-client-intake.js";
+import { CLIENT_INTAKE_STORAGE_PREFIX, CLIENT_ATTACHMENT_RECOVERY_PREFIX, fingerprintClientTicket, createClientIntakeController } from "../src/support-client-intake.js";
 
 const requestId = "11111111-1111-4111-8111-111111111111";
 const nextId = "22222222-2222-4222-8222-222222222222";
@@ -397,4 +397,57 @@ test("Reset aborts the old transport and its late completion cannot unlock a new
   controller.acknowledge(recovered);
   assert.equal(requests, 2);
   assert.equal(storage.length, 0);
+});
+
+const attachmentCompletion = (available = true) => {
+  const result=complete();result.intake.attachmentRecoveryAvailable=available;
+  if(available){result.attachmentCount=0;result.attachmentErrors=["Attachment outcome is unconfirmed."];}
+  return result;
+};
+test("partial attachment completion retains only scoped task/request metadata and later uses GET only",async()=>{
+  const methods=[], storage=memoryStorage();let available=true;
+  const {controller}=makeController({storage,request:async(path,options)=>{
+    methods.push([path,options.method]);const result=attachmentCompletion(available);
+    return options.method==="POST"?{status:201,data:result}:{status:200,data:{...result.intake,result}};
+  }});
+  const result=await controller.submit(payload());controller.acknowledge(result);
+  assert.equal(storage.length,1);const [key,raw]=[...storage.records][0];
+  assert.ok(key.startsWith(CLIENT_ATTACHMENT_RECOVERY_PREFIX));
+  assert.deepEqual(JSON.parse(raw),[{requestId,taskId:"TASK-CREATED"}]);
+  assert.doesNotMatch(key+raw,/private-session|CUSTOMER-A|client@example|contentBase64|evidence.txt|Support investigation|private\/files/);
+  controller.reset();const refs=await controller.attachmentRecoveries();assert.equal(refs.length,1);
+  await controller.checkAttachments(refs[0]);assert.equal((await controller.attachmentRecoveries()).length,1);
+  available=false;await controller.checkAttachments(refs[0]);assert.deepEqual(await controller.attachmentRecoveries(),[]);
+  assert.equal(storage.length,0);assert.deepEqual(methods.map(row=>row[1]),["POST","GET","GET"]);
+});
+test("attachment recovery cannot read a different Client user, company, site or unrecorded request",async()=>{
+  const storage=memoryStorage(),first=makeController({storage,request:async()=>({status:201,data:attachmentCompletion()})});
+  first.controller.acknowledge(await first.controller.submit(payload()));const [reference]=await first.controller.attachmentRecoveries();
+  for(const patch of[{erpUser:"other@example.test"},{customer:"CUSTOMER-B"},{erpSite:"https://other.example.test"}]){
+    const {controller}=makeController({storage,getContext:()=>({identity:{...identity,...patch},sessionKey:"different-session"}),
+      request:async()=>assert.fail("a foreign scope must not make even a status request")});
+    assert.deepEqual(await controller.attachmentRecoveries(),[]);
+    await assert.rejects(controller.checkAttachments(reference),{code:"CLIENT_ATTACHMENT_RECOVERY_SCOPE"});
+  }
+  await assert.rejects(first.controller.checkAttachments({...reference,requestId:nextId}),{code:"CLIENT_ATTACHMENT_RECOVERY_SCOPE"});
+});
+test("unverified attachment status flags or foreign task proof preserve the recovery reference",async()=>{
+  for(const patch of[{attachmentRecoveryAvailable:"true"},{attachmentRecoveryAvailable:undefined},{taskId:"OTHER-TASK"}]){
+    let checking=false;const f=makeController({request:async()=>{
+      const result=attachmentCompletion();return checking?{status:200,data:{...result.intake,...patch,result}}:{status:201,data:result};
+    }});
+    f.controller.acknowledge(await f.controller.submit(payload()));const [reference]=await f.controller.attachmentRecoveries();checking=true;
+    await assert.rejects(f.controller.checkAttachments(reference));assert.equal((await f.controller.attachmentRecoveries()).length,1);
+  }
+});
+test("an obsolete in-flight attachment check is aborted and cannot clear another session's reference",async()=>{
+  const gate=deferred(),started=deferred();let checking=false,signal;
+  const f=makeController({request:async(path,options)=>{
+    if(checking){signal=options.signal;started.resolve();return gate.promise;}
+    return{status:201,data:attachmentCompletion()};
+  }});
+  f.controller.acknowledge(await f.controller.submit(payload()));const [reference]=await f.controller.attachmentRecoveries();
+  checking=true;const running=f.controller.checkAttachments(reference);await started.promise;f.controller.reset();assert.equal(signal.aborted,true);
+  const result=attachmentCompletion(false);gate.resolve({status:200,data:{...result.intake,result}});
+  await assert.rejects(running,{code:"CLIENT_INTAKE_IDENTITY_CHANGED"});assert.equal((await f.controller.attachmentRecoveries()).length,1);
 });

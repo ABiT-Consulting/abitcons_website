@@ -626,3 +626,92 @@ test("staff exception listing is bounded and excludes payload, private bytes, fi
     assert.throws(() => f.workflow.listExceptions(options), { status: 422 });
   }
 });
+
+
+test("status GET reconciles UNCERTAIN receipts without dispatching a sibling PENDING upload", async t => {
+  const f = fixture(t);
+  const body = { ...INPUT, attachments: [file("lost.txt", "lost acknowledgement"), file("pending.txt", "not dispatched")] };
+  f.state.onUpload = async (_ctx, args, proof) => {
+    if (args.index === 0) throw new Error("Lost native acknowledgement");
+    return proof;
+  };
+  f.state.onValidate = async (_ctx, args) => {
+    if (args.stage === "upload" && f.state.calls.upload.length === 1) throw denied();
+  };
+  await assert.rejects(f.workflow.execute(CTX, body), { status: 403 });
+  assert.equal(f.row().state, "ACCEPTED");
+  assert.deepEqual(f.db.prepare("SELECT state FROM support_client_intake_files ORDER BY file_index").all().map(row => row.state),
+    ["UNCERTAIN", "PENDING"]);
+  f.state.onValidate = null;
+  f.fileResolver();
+  const readback = await f.workflow.status(CTX, ID);
+  assert.equal(readback.state, "PENDING_SYNC");
+  assert.equal(readback.attachmentRecoveryAvailable, false);
+  assert.deepEqual(f.db.prepare("SELECT state FROM support_client_intake_files ORDER BY file_index").all().map(row => row.state),
+    ["VERIFIED", "PENDING"]);
+  assert.equal(f.state.calls.upload.length, 1, "GET must not invoke the upload provider for PENDING data.");
+  assert.equal(f.state.calls.create.length, 1);
+  const completed = await f.workflow.execute(CTX, body);
+  assert.equal(completed.attachmentCount, 2);
+  assert.equal(f.state.calls.upload.length, 2);
+  assert.equal(f.count("fixture_outbox"), 1);
+});
+
+test("a late upload failure cannot downgrade a receipt verified by a different status recovery lease", async t => {
+  const f = fixture(t);
+  f.fileResolver();
+  const body = { ...INPUT, attachments: [file()] };
+  const entered = deferred(), response = deferred();
+  f.state.onUpload = async () => { entered.resolve(); return response.promise; };
+  const original = f.workflow.execute(CTX, body);
+  await entered.promise;
+  f.state.now += 101;
+  const other = f.make(f.open());
+  const recovered = await other.status(CTX, ID);
+  assert.equal(recovered.result.attachmentCount, 1);
+  assert.equal(recovered.attachmentRecoveryAvailable, false);
+  response.reject(new Error("Late synthetic upload response failed"));
+  const finished = await original;
+  assert.equal(finished.attachmentCount, 1);
+  assert.deepEqual(finished.attachmentErrors, []);
+  assert.equal(f.db.prepare("SELECT state FROM support_client_intake_files").get().state, "VERIFIED");
+  assert.equal(f.state.calls.upload.length, 1);
+  assert.equal(f.state.calls.create.length, 1);
+  assert.equal(f.count("fixture_outbox"), 1);
+});
+
+test("one native File cannot satisfy two separate identical attachment intents", async t => {
+  const f = fixture(t);
+  const body = { ...INPUT, attachments: [file(), file()] };
+  f.state.onUpload = async (_ctx, args, proof) => args.index === 0 ? proof : { ...proof, fileId: "FILE-CLIENT-1" };
+  const result = await f.workflow.execute(CTX, body);
+  assert.equal(result.attachmentCount, 1);
+  assert.equal(result.attachmentErrors.length, 1);
+  const rows = f.db.prepare("SELECT state,file_id,error_code FROM support_client_intake_files ORDER BY file_index").all();
+  assert.equal(rows[0].state, "VERIFIED");
+  assert.equal(rows[0].file_id, "FILE-CLIENT-1");
+  assert.equal(rows[1].state, "UNCERTAIN");
+  assert.equal(rows[1].file_id, null);
+  assert.equal(rows[1].error_code, "FILE_ID_CONFLICT");
+  assert.equal(result.intake.attachmentRecoveryAvailable, false);
+});
+
+test("a native upload acknowledgement is durable before its content verification returns", async t => {
+  const f = fixture(t);
+  const body = { ...INPUT, attachments: [file()] };
+  f.state.onUpload = async (_ctx, args, proof) => {
+    args.recordFileId(proof.fileId);
+    const row = f.db.prepare("SELECT state,file_id FROM support_client_intake_files").get();
+    assert.equal(row.state, "UPLOADING");
+    assert.equal(row.file_id, proof.fileId);
+    throw new Error("Readback did not complete");
+  };
+  assert.equal((await f.workflow.execute(CTX, body)).attachmentCount, 0);
+  assert.equal(f.db.prepare("SELECT file_id FROM support_client_intake_files").get().file_id, "FILE-CLIENT-1");
+  f.fileResolver();
+  const restarted = f.reopen();
+  const result = await restarted.status(CTX, ID);
+  assert.equal(result.result.attachmentCount, 1);
+  assert.equal(f.state.calls.resolveFile.at(-1).fileId, "FILE-CLIENT-1");
+  assert.equal(f.state.calls.upload.length, 1);
+});

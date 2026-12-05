@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createSupportDownloadCatalog, validateSupportDownloadManifest } from "../server/support-platform-downloads.js";
 import { createSupportPlatformService, createSupportPlatformRoutes } from "../server/support-platforms.js";
-import { renderSupportPlatformControls, downloadSupportPlatformPackage } from "../src/support-platforms-ui.js";
+import { renderSupportPlatformControls, downloadSupportPlatformPackage, saveSupportDownload } from "../src/support-platforms-ui.js";
 
 const ORIGIN = "https://support.abit.ai", APP = "ai.abit.supportportal", SITE = "https://downloads-erp.fixture.test";
 const staff = { erpSite: SITE, erpUser: "staff@downloads.test", accountKind: "Staff",
@@ -180,4 +180,32 @@ test("download helper cannot bypass changed Staff identity, unavailable entries,
   await assert.rejects(downloadSupportPlatformPackage({ identity: staff, state, id: item.id, crypto: webcrypto,
     fetchPackage: async () => responseFor(item), onDownload: () => { throw new Error("Session changed before saving."); } }),
     /Session changed/);
+});
+
+function saveBrowser() {
+  const value={clicks:[],blobs:[],revoked:[],removed:0,timers:new Map()}, anchor={hidden:false,
+    click(){value.clicks.push({href:this.href,download:this.download});},remove(){value.removed++;}};
+  const browser={Blob,crypto:webcrypto,document:{body:{append(node){assert.equal(node,anchor);}},createElement(name){assert.equal(name,"a");return anchor;}},
+    URL:{createObjectURL(blob){value.blobs.push(blob);return "blob:https://support.fixture/verified";},revokeObjectURL(url){value.revoked.push(url);}},
+    setTimeout(fn){value.timers.set(1,fn);return 1;},clearTimeout(id){value.timers.delete(id);}};
+  return{value,browser};
+}
+test("shared browser save verifies checksum and reports requested without inventing filesystem completion",async()=>{
+  const {value,browser}=saveBrowser();
+  const result=await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"../fixture:download.txt",sha256:sha(windows)},browser);
+  assert.equal(result.state,"requested");assert.equal(result.saved,false);assert.equal(value.clicks.length,1);
+  assert.equal(value.clicks[0].download,".._fixture_download.txt");
+  assert.deepEqual(Buffer.from(await value.blobs[0].arrayBuffer()),windows);
+  assert.equal(value.revoked.length,0);value.timers.get(1)();assert.equal(value.revoked.length,1);
+});
+test("shared save rejects bad hashes and cancellation before any download link is clicked",async()=>{
+  const {value,browser}=saveBrowser(), cancellation=new AbortController();
+  await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.txt",sha256:"0".repeat(64)},browser),/checksum/i);
+  cancellation.abort();await assert.rejects(saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.txt",signal:cancellation.signal},browser),{name:"AbortError"});
+  assert.equal(value.clicks.length,0);assert.equal(value.blobs.length,0);
+});
+test("shared save releases its object URL when the current account is cancelled",async()=>{
+  const {value,browser}=saveBrowser(), cancellation=new AbortController();
+  await saveSupportDownload({bytes:windows,mimeType:"application/octet-stream",fileName:"fixture.txt",signal:cancellation.signal},browser);
+  cancellation.abort();assert.equal(value.revoked.length,1);assert.equal(value.timers.size,0);
 });

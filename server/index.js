@@ -4,7 +4,7 @@ import { readSupportDevRuntime } from "./support-dev-runtime.js";
 import { readSupportProductionRuntime } from "./support-production-runtime.js";
 import { createExternalDevPulseFactory, EXTERNAL_DEVPULSE_MODE } from "./support-external-devpulse.js";
 import { supportDevPulseTransitionResponse } from "./support-devpulse-transition.js";
-import { parseSupportRequestUrl, serveSupportStatic, supportPublicBuildInfo,
+import { parseSupportRequestUrl, readSupportJsonBody, serveSupportStatic, supportPublicBuildInfo,
   supportPublicHttpsRedirect, supportSigninCredentials } from "./support-http-boundary.js";
 import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
 import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
@@ -474,34 +474,7 @@ const requireAuthenticatedUser = (request, response) => {
   return user;
 };
 
-const readJsonBody = (request) =>
-  new Promise((resolveJson, reject) => {
-    let raw = "";
-
-    request.on("data", (chunk) => {
-      raw += chunk;
-      if (raw.length > 1_000_000) {
-        reject(new Error("Request body is too large."));
-        request.destroy();
-      }
-    });
-
-    request.on("end", () => {
-      if (!raw) {
-        resolveJson({});
-        return;
-      }
-
-      try {
-        resolveJson(JSON.parse(raw));
-      } catch {
-        reject(Object.assign(new Error("Request body must be valid JSON."),
-          { status: 400, code: "SUPPORT_REQUEST_JSON_INVALID" }));
-      }
-    });
-
-    request.on("error", reject);
-  });
+const readJsonBody = readSupportJsonBody;
 
 const sendJson = (response, status, payload) => {
   response.writeHead(status, {

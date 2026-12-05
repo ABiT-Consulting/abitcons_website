@@ -108,7 +108,7 @@ async function withFixture(run, config = {}) {
   };
   const bytes = Buffer.from("private attachment fixture");
   const events = [];
-  const controls = { userList: null, userDocument: null };
+  const controls = { userList: null, userDocument: null, activityPage: null };
   let createdCount = 0;
   let service;
   let seedDb;
@@ -124,7 +124,9 @@ async function withFixture(run, config = {}) {
     const body = typeof options.body === "string" && options.headers?.["Content-Type"] === "application/json"
       ? JSON.parse(options.body) : null;
     events.push({ origin: url.origin, path: url.pathname, method, filters, body, headers: options.headers,
-      redirect: options.redirect, fieldnames: JSON.parse(url.searchParams.get("fieldname") || "[]") });
+      redirect: options.redirect, start: Number(url.searchParams.get("limit_start") || 0),
+      limit: Number(url.searchParams.get("limit_page_length") || 500),
+      fieldnames: JSON.parse(url.searchParams.get("fieldname") || "[]") });
     assert.equal(url.origin, SITE, "The fixture never permits a real or foreign network request.");
     if (url.pathname === "/api/method/login") {
       const form = new URLSearchParams(String(options.body));
@@ -137,7 +139,8 @@ async function withFixture(run, config = {}) {
     if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
       const cookie = String(options.headers?.Cookie || "");
       const match = cookie.match(/sid=fixture-([^;]+)/);
-      return jsonResponse(200, { message: match ? decodeURIComponent(match[1]) : "Guest" });
+      return jsonResponse(200, { message: match ? decodeURIComponent(match[1]) :
+        options.headers?.Authorization === "token fixture-key:fixture-secret" ? ADMIN : "Guest" });
     }
     if (url.pathname === "/api/method/frappe.client.get_value") {
       assert.ok(options.headers?.Cookie, "the Administrator fallback uses only its own password-authenticated session");
@@ -189,12 +192,15 @@ async function withFixture(run, config = {}) {
       const task = tasks.find(row => row.name === id);
       return task ? jsonResponse(200, { data: task }) : jsonResponse(404, {});
     }
-    if (url.pathname === "/api/resource/Comment" && method === "GET") {
-      return jsonResponse(200, { data: [{ name: "COMMENT-1", comment_type: "Comment",
+    if (["/api/resource/Comment", "/api/resource/Communication"].includes(url.pathname) && method === "GET") {
+      const type = url.pathname.split("/").at(-1);
+      const intercepted = await controls.activityPage?.({ type, url, filters });
+      if (intercepted) return intercepted;
+      return jsonResponse(200, { data: type === "Comment" ? [{ name: "COMMENT-1", comment_type: "Comment",
         content: "Existing authorized conversation", comment_by: "Fixture operator",
-        creation: "2026-01-01T00:00:00Z" }] });
+        creation: "2026-01-01T00:00:00Z", reference_doctype: "Task",
+        reference_name: filters.find(filter => filter[0] === "reference_name")?.[2] }] : [] });
     }
-    if (url.pathname === "/api/resource/Communication" && method === "GET") return jsonResponse(200, { data: [] });
     if (url.pathname === "/api/resource/Comment" && method === "POST") {
       return jsonResponse(200, { data: { name: "COMMENT-REPLY", ...body, creation: "2026-01-02T00:00:00Z" } });
     }
@@ -219,7 +225,7 @@ async function withFixture(run, config = {}) {
       assert.equal(options.body.get("is_private"), "1");
       assert.equal(registry.get(taskId)?.origin, "CLIENT_TICKET", "Origin must be recorded before upload.");
       const file = options.body.get("file");
-      files["FILE-NEW"] = { name: "FILE-NEW", file_name: file.name, is_private: 1,
+      files["FILE-NEW"] = { name: "FILE-NEW", file_name: file.name, file_size: file.size, owner: ADMIN, is_private: 1,
         attached_to_doctype: "Task", attached_to_name: taskId, file_url: "/private/files/intake-fixture.txt",
         syntheticBytes: Buffer.from(await file.arrayBuffer()) };
       return jsonResponse(200, { message: { name: "FILE-NEW", attached_to_name: taskId } });
@@ -676,4 +682,50 @@ test("legacy ERP Staff choices do not query the absent Assignee checkbox", async
       [ADMIN, STAFF].sort());
     assert.equal(events.some(event => event.fieldnames.includes("custom_support_assignee")), false);
   });
+});
+
+
+test("conversation reads every Comment and Communication page, including replies beyond the former 500-row limits", async () => {
+  await withFixture(async ({ service, login, controls, events }) => {
+    const { request } = await login(CLIENT);
+    const rows = Object.fromEntries(["Comment", "Communication"].map(type => [type,
+      Array.from({ length: 501 }, (_, index) => ({ name: type + "-" + String(index).padStart(4, "0"),
+        reference_doctype: "Task", reference_name: IDS.visible, content: type + " message " + index,
+        comment_type: "Comment", communication_medium: "Email", sender: "sender@fixture.test",
+        creation: new Date(Date.UTC(2026, 0, 1) + index * 2000 + (type === "Communication" ? 1000 : 0)).toISOString(),
+        communication_date: new Date(Date.UTC(2026, 0, 1) + index * 2000 + 1000).toISOString() }))]));
+    controls.activityPage = ({ type, url }) => {
+      assert.equal(url.searchParams.get("order_by"), "name asc");
+      const start = Number(url.searchParams.get("limit_start"));
+      return jsonResponse(200, { data: rows[type].slice(start, start + 500) });
+    };
+    const result = await service.getTaskActivity(request, IDS.visible);
+    assert.equal(result.activity.length, 1002);
+    assert.equal(new Set(result.activity.map(item => item.id)).size, 1002);
+    assert.equal(result.activity.at(-1).content, "Communication message 500");
+    for (const type of ["Comment", "Communication"]) {
+      assert.deepEqual(events.filter(event => event.path === "/api/resource/" + type).map(event => event.start), [0, 500]);
+    }
+    assert.ok(result.activity.every((item, index) => !index || Date.parse(item.date) >= Date.parse(result.activity[index - 1].date)));
+  });
+});
+
+test("conversation rejects incomplete, repeated or foreign pages instead of returning a partial thread", async () => {
+  for (const mode of ["malformed", "repeated", "foreign", "failed"]) {
+    await withFixture(async ({ service, login, controls }) => {
+      const { request } = await login(CLIENT);
+      const rows = Array.from({ length: 500 }, (_, index) => ({ name: "COMMENT-" + index,
+        reference_doctype: "Task", reference_name: IDS.visible, content: "Authorized history",
+        creation: "2026-01-01T00:00:00Z" }));
+      controls.activityPage = ({ type, url }) => {
+        if (type === "Communication") return jsonResponse(200, { data: [] });
+        const start = Number(url.searchParams.get("limit_start"));
+        if (!start) return jsonResponse(200, { data: rows });
+        if (mode === "failed") return jsonResponse(500, { message: "Synthetic later-page outage" });
+        return jsonResponse(200, { data: mode === "malformed" ? {} : mode === "repeated" ? rows :
+          [{ ...rows[0], name: "FOREIGN-COMMENT", reference_name: IDS.other }] });
+      };
+      await assert.rejects(service.getTaskActivity(request, IDS.visible), error => error.status >= 500);
+    });
+  }
 });
