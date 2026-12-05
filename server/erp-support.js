@@ -1,4 +1,5 @@
 import { supportActivityDateMetadata } from "./support-activity-time.js";
+import { createSupportTaskStatusWorkflow, supportTaskStatusError, supportTaskStatusRevisionKey, SUPPORT_TASK_STATUS_ERRORS } from "./support-task-status.js";
 import { mapSupportReads } from "./support-read-concurrency.js";
 import { createSupportDevMutationProvenance, assertSupportDevMutationProvenance } from "./support-dev-mutation-policy.js";
 import { createSupportSpeechService } from "./support-speech.js";
@@ -193,7 +194,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
   // Retry only read-only ERP requests on short-lived upstream outages.
   // Login/password and task creation requests are never retried.
-  const erpRequest = async (method, path, body = undefined, headers = {}, provenance = null) => {
+  const erpRequest = async (method, path, body = undefined, headers = {}, provenance = null, beforeDispatch = null) => {
     const options = {
       method,
       headers: {
@@ -208,6 +209,15 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         // Optional DEV-only final dispatch gate. Reads and exact native
         // readback may drain after shutdown; no new business mutation may start.
         if (!["GET", "HEAD", "OPTIONS"].includes(method)) admitNativeMutation(method, path, body, provenance);
+        if (beforeDispatch !== null) {
+          if (typeof beforeDispatch !== "function" || ["GET", "HEAD", "OPTIONS"].includes(method) || attempt !== 0)
+            throw supportTaskStatusError("TASK_STATUS_PREPARATION_FAILED");
+          const marker = beforeDispatch();
+          if (marker?.then) {
+            Promise.resolve(marker).catch(() => {});
+            throw supportTaskStatusError("TASK_STATUS_PREPARATION_FAILED");
+          }
+        }
         const response = await fetch(baseUrl + path, {
           ...options,
           signal: AbortSignal.timeout(30000),
@@ -353,6 +363,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     return documents.map(doc => proofs.get(doc?.name) || doc);
   };
   let assignmentWorkflow = null;
+  let taskStatusWorkflow = null;
   const assignmentCatalog = createSupportAssignmentCatalog({ erpSite, listPage: catalogPage,
     getWorkItem: id => workItems.get(id), getPrimary: id => applications.getPrimary(id),
     getApplication: id => applications.getApplication(id),
@@ -1506,6 +1517,206 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     throw applicationError("ERP option paging safety limit reached; no complete list was verified.", 503);
   };
+
+  const statusId = value => typeof value === "string" && value.length > 0 && value.length <= 180 &&
+    value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+  const authorizeTaskStatus = async request => {
+    const actor = await requireSession(request);
+    requireCapability(actor, "staff:task:status");
+    return actor;
+  };
+  const statusContext = async request => {
+    const actor = await authorizeTaskStatus(request);
+    return { erpSite, erpUser: actor.erpUser, request };
+  };
+  const statusActor = async ctx => {
+    if (ctx?.erpSite !== erpSite || !ctx.request || !statusId(ctx.erpUser))
+      throw Object.assign(new Error("A current status identity is required."), { status: 403 });
+    const actor = await authorizeTaskStatus(ctx.request);
+    if (actor.erpUser !== ctx.erpUser) throw Object.assign(new Error("Status identity changed."), { status: 403 });
+    return { ...actor, erpSite };
+  };
+  const statusBoolean = value => {
+    if ([undefined, null, "", false, 0, "0"].includes(value)) return false;
+    if ([true, 1, "1"].includes(value)) return true;
+    throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+  };
+  const statusTaskScope = async (ctx, taskId, { receipt = null, admin = false } = {}) => {
+    if (!statusId(taskId)) throw supportTaskStatusError("TASK_STATUS_INPUT_INVALID");
+    const actor = await statusActor(ctx);
+    if (receipt && (receipt.erpSite !== erpSite || receipt.taskId !== taskId ||
+        receipt.erpUser !== actor.erpUser && (!admin || !actor.isSupportAdmin)))
+      throw supportTaskStatusError("TASK_STATUS_REQUEST_NOT_FOUND");
+    let task, project;
+    try {
+      // Only an immutable admitted receipt permits exact native readback after
+      // its own completion closed the original actor's ToDo. This grants no
+      // general Task detail access and can never dispatch another mutation.
+      task = receipt && receipt.erpUser === actor.erpUser
+        ? await readNativeDocument("Task", taskId) : await getAccessibleTask(actor, taskId);
+      if (!task || task.name !== taskId || !statusId(task.project))
+        throw supportTaskStatusError(receipt ? "TASK_STATUS_SCOPE_CHANGED" : "TASK_STATUS_ACCESS_DENIED");
+      project = await readNativeDocument("Project", task.project);
+    } catch (error) {
+      if (error?.code?.startsWith("TASK_STATUS_")) throw error;
+      if (!receipt && error?.status === 404) throw supportTaskStatusError("TASK_STATUS_ACCESS_DENIED");
+      throw supportTaskStatusError("TASK_STATUS_RECEIPT_UNAVAILABLE");
+    }
+    if (!project || project.name !== task.project || !statusId(project.company))
+      throw supportTaskStatusError("TASK_STATUS_SCOPE_CHANGED");
+    if (receipt && (task.project !== receipt.projectId || project.company !== receipt.company))
+      throw supportTaskStatusError("TASK_STATUS_SCOPE_CHANGED");
+    if (!statusId(task.status) || !supportTaskStatusRevisionKey(task.modified))
+      throw supportTaskStatusError("TASK_STATUS_RECEIPT_UNAVAILABLE");
+    await statusActor(ctx);
+    return { erpSite, erpUser: actor.erpUser, taskId, projectId: project.name, company: project.company,
+      status: task.status, modified: task.modified, isTemplate: statusBoolean(task.is_template) };
+  };
+  const readInstalledTaskStatus = async () => {
+    let document, custom, setters;
+    try {
+      [document, custom, setters] = await Promise.all([
+        readNativeDocument("DocType", "Task"),
+        strictOptionRows("Custom Field", ["name", "dt", "fieldname", "fieldtype", "options", "read_only", "read_only_depends_on"],
+          [["dt", "=", "Task"], ["fieldname", "=", "status"]]),
+        strictOptionRows("Property Setter", ["name", "doc_type", "field_name", "property", "value"],
+          [["doc_type", "=", "Task"], ["field_name", "=", "status"],
+            ["property", "in", ["fieldtype", "options", "read_only", "read_only_depends_on"]]]),
+      ]);
+    } catch { throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE"); }
+    if (document?.name !== "Task" || !Array.isArray(document.fields) ||
+        custom.some(row => row.dt !== "Task" || row.fieldname !== "status"))
+      throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+    const fields = [...document.fields.filter(field => field.fieldname === "status"), ...custom];
+    if (fields.length !== 1) throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+    const effective = Object.fromEntries(["fieldtype", "options", "read_only", "read_only_depends_on"]
+      .map(key => [key, fields[0][key] ?? null]));
+    const seen = new Set();
+    for (const setter of setters) {
+      if (setter.doc_type !== "Task" || setter.field_name !== "status" ||
+          !Object.hasOwn(effective, setter.property) || seen.has(setter.property))
+        throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+      seen.add(setter.property); effective[setter.property] = setter.value;
+    }
+    if (effective.fieldtype !== "Select" || typeof effective.options !== "string" ||
+        effective.options.length > 18000 || effective.read_only_depends_on)
+      throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+    // Frappe compares a trimmed value against the literal newline-separated
+    // Select choices. Never invent normalized choices from malformed metadata.
+    const options = effective.options.split("\n").filter(value => value !== "");
+    if (!options.length || options.length > 100 || options.some(value => !statusId(value)) ||
+        new Set(options).size !== options.length)
+      throw supportTaskStatusError("TASK_STATUS_OPTIONS_UNAVAILABLE");
+    return { options, readOnly: statusBoolean(effective.read_only),
+      schemaRevision: "native-task-status-v1:" + createHash("sha256").update(JSON.stringify(effective)).digest("hex") };
+  };
+  const statusAssignments = async taskId => {
+    const rows = await strictOptionRows("ToDo", ["name", "reference_type", "reference_name", "allocated_to", "status"],
+      [["reference_type", "=", "Task"], ["reference_name", "=", taskId], ["status", "=", "Open"]]);
+    if (rows.some(row => !statusId(row.name) || row.reference_type !== "Task" || row.reference_name !== taskId ||
+        row.status !== "Open" || !statusId(row.allocated_to)))
+      throw supportTaskStatusError("TASK_STATUS_SCOPE_CHANGED");
+    return rows;
+  };
+  const statusClosesAssignments = status => status === "Completed" || status === "Cancelled";
+  const assertStatusTimeIdle = (ctx, scope) => {
+    if (internalTaskTimer?.available !== true || internalTaskTimer.supportsTaskStatusInterlock !== true ||
+        typeof internalTaskTimer.assertTaskStatusIdle !== "function")
+      throw supportTaskStatusError("TASK_STATUS_TIME_UNVERIFIABLE");
+    try {
+      const proof = internalTaskTimer.assertTaskStatusIdle({ erpSite, erpUser: ctx.erpUser },
+        { taskId: scope.taskId, projectId: scope.projectId, company: scope.company });
+      if (proof?.then) { Promise.resolve(proof).catch(() => {}); throw supportTaskStatusError("TASK_STATUS_TIME_UNVERIFIABLE"); }
+      if (proof?.verified !== true || proof.complete !== true || proof.erpSite !== erpSite ||
+          proof.taskId !== scope.taskId || proof.projectId !== scope.projectId || proof.company !== scope.company ||
+          proof.noUnresolvedTime !== true || !statusId(proof.ledgerId) || !statusId(proof.writerId))
+        throw supportTaskStatusError("TASK_STATUS_TIME_UNVERIFIABLE");
+      return proof;
+    } catch (error) {
+      throw supportTaskStatusError(error?.code === "TASK_STATUS_TIME_PENDING" || error?.code === "TASK_STATUS_TIME_ACTIVE"
+        ? "TASK_STATUS_TIME_ACTIVE" : "TASK_STATUS_TIME_UNVERIFIABLE");
+    }
+  };
+  const statusChoice = (scope, metadata, status) => {
+    if (!metadata.options.includes(status) || metadata.readOnly) throw supportTaskStatusError("TASK_STATUS_OPTION_UNAVAILABLE");
+    if (scope.isTemplate && status !== "Template" || !scope.isTemplate && status === "Template")
+      throw supportTaskStatusError("TASK_STATUS_TEMPLATE_POLICY");
+  };
+  const statusProvenance = (ctx, scope, intent, requestId, assignments, principal = null) => {
+    if (!mintDevMutation) throw supportTaskStatusError("TASK_STATUS_NOT_ENABLED");
+    const body = { status: intent.status, modified: intent.expectedModified };
+    const path = "/api/resource/Task/" + encodeURIComponent(scope.taskId);
+    const provenance = mintDevMutation({ operation: "TASK_STATUS_UPDATE", actorUserId: ctx.erpUser,
+      company: scope.company, projectIds: [scope.projectId], taskRefs: [{ taskId: scope.taskId, projectId: scope.projectId }],
+      targetUserIds: [ctx.erpUser], relatedUserIds: [...new Set(assignments.map(row => row.allocated_to))],
+      requestId, method: "PUT", path, statusIntent: { ...intent }, nativePrincipalUserId: principal?.erpUser || null, body });
+    return { body, path, provenance };
+  };
+  const statusAdmission = prepared => {
+    try { admitNativeMutation("PUT", prepared.path, prepared.body, prepared.provenance); }
+    catch { throw supportTaskStatusError("TASK_STATUS_NOT_ENABLED"); }
+  };
+  const prepareStatusChange = async (ctx, op) => {
+    const scope = await statusTaskScope(ctx, op.taskId);
+    if (scope.projectId !== op.projectId || scope.company !== op.company)
+      throw supportTaskStatusError("TASK_STATUS_SCOPE_CHANGED");
+    if (scope.status !== op.intent.expectedStatus || scope.modified !== op.intent.expectedModified)
+      throw supportTaskStatusError("TASK_STATUS_VERSION_CONFLICT");
+    const metadata = await readInstalledTaskStatus();
+    statusChoice(scope, metadata, op.intent.status);
+    if (statusClosesAssignments(op.intent.status)) assertStatusTimeIdle(ctx, scope);
+    const assignments = await statusAssignments(op.taskId);
+    const actor = await statusActor(ctx);
+    if (!actor.isSupportAdmin && !assignments.some(row => row.allocated_to === actor.erpUser))
+      throw supportTaskStatusError("TASK_STATUS_ACCESS_DENIED");
+    const prepared = statusProvenance(ctx, scope, op.intent, op.requestId, assignments);
+    statusAdmission(prepared);
+    return { scope, metadata, assignments };
+  };
+  const getTaskStatusOptions = async (request, taskId) => {
+    const ctx = await statusContext(request);
+    // General Task authorization precedes any Admin orphan reconciliation.
+    await statusTaskScope(ctx, taskId);
+    const blocker = await taskStatusWorkflow.reconcileTaskBlocker(ctx, taskId);
+    const scope = await statusTaskScope(ctx, taskId), metadata = await readInstalledTaskStatus();
+    const unavailableOptions = [];
+    for (const status of metadata.options) {
+      try {
+        statusChoice(scope, metadata, status);
+        if (statusClosesAssignments(status)) assertStatusTimeIdle(ctx, scope);
+      } catch (error) {
+        const code = Object.hasOwn(SUPPORT_TASK_STATUS_ERRORS, error?.code) ? error.code : "TASK_STATUS_OPTIONS_UNAVAILABLE";
+        unavailableOptions.push({ status, code, reason: SUPPORT_TASK_STATUS_ERRORS[code].message });
+      }
+    }
+    let code = blocker?.code || null;
+    if (!code) {
+      const target = metadata.options.find(status => status !== scope.status &&
+        !unavailableOptions.some(item => item.status === status));
+      if (!target) code = unavailableOptions[0]?.code || "TASK_STATUS_OPTION_UNAVAILABLE";
+      else {
+        try {
+          const assignments = await statusAssignments(taskId);
+          const prepared = statusProvenance(ctx, scope, { status: target, expectedStatus: scope.status,
+            expectedModified: scope.modified }, "00000000-0000-4000-8000-000000000001", assignments);
+          statusAdmission(prepared);
+        } catch { code = "TASK_STATUS_NOT_ENABLED"; }
+      }
+    }
+    const actor = await statusActor(ctx);
+    const fresh = await statusTaskScope(ctx, taskId);
+    if (fresh.projectId !== scope.projectId || fresh.company !== scope.company ||
+        fresh.status !== scope.status || fresh.modified !== scope.modified)
+      throw supportTaskStatusError("TASK_STATUS_VERSION_CONFLICT");
+    return { erpSite, erpUser: actor.erpUser, task: { taskId, projectId: scope.projectId, company: scope.company,
+      status: scope.status, modified: scope.modified }, options: metadata.options, schemaRevision: metadata.schemaRevision,
+      canChange: code === null, unavailableOptions, ...(code ? { code, reason: SUPPORT_TASK_STATUS_ERRORS[code].message } : {}),
+      ...(blocker?.blockingRequestId ? { blockingRequestId: blocker.blockingRequestId } : {}) };
+  };
+  const changeTaskStatus = async (request, taskId, body) => taskStatusWorkflow.change(await statusContext(request), taskId, body);
+  const getTaskStatusRequest = async (request, requestId) => taskStatusWorkflow.get(await statusContext(request), requestId);
+  const listTaskStatusRequests = async (request, options) => taskStatusWorkflow.list(await statusContext(request), options);
+
   const readInstalledNativeTimeSchema = async () => {
     // Independent metadata reads share no mutable state; preserve the complete
     // beginning/end schema verification while avoiding six network round trips.
@@ -1760,6 +1971,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     if (!["start", "resume", "save", "manual", "reconcile"].includes(options.stage) ||
         (options.stage === "reconcile" && !options.taskId)) return base;
     const taskId = options.taskId || options.binding?.task_id;
+    const taskStatusGuard = ["start", "resume", "manual"].includes(options.stage)
+      ? taskStatusWorkflow.captureTimeGuard(taskId) : null;
     const task = (await erpRequest("GET", "/api/resource/Task/" + encodeURIComponent(exactIdentifier(taskId, "ERP Task ID")))).data;
     if (!task || task.name !== taskId) throw applicationError("The timed Task could not be verified.", 503);
     const project = (await erpRequest("GET", "/api/resource/Project/" + encodeURIComponent(task.project))).data;
@@ -1810,7 +2023,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         });
         assignmentCatalog.invalidate();
       }
-      return { ...ownerProof, taskId, projectId: task.project,
+      return { ...ownerProof, taskId, projectId: task.project, ...(taskStatusGuard ? { taskStatusGuard } : {}),
         application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision },
         ...(history ? { historicalAssignment: history } : {}) };
     }
@@ -1847,7 +2060,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       assignmentCatalog.invalidate();
     }
     return { ...ownerProof, taskId, projectId: task.project, approved: true,
-      taskStatus: task.status, assignment: own[0],
+      taskStatus: task.status, assignment: own[0], taskStatusGuard,
       application: { applicationId: app.id, name: app.name, code: app.code, category: app.category, revision: app.revision } };
   };
   const nativeOwnershipCoverage = async (scope, supplied, { includeOriginalUtc = false } = {}) => {
@@ -2005,6 +2218,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const nativeTimeProviders = {
       validate: validateTime,
+      captureTaskStatusGuard: taskId => taskStatusWorkflow.captureTimeGuard(taskId),
+      assertTaskStatusGuard: (taskId, guard) => taskStatusWorkflow.assertTimeGuard(taskId, guard),
       authorizeAssignmentFreeze: async (ctx, boundary) => {
         const actor = await assignmentActor(ctx);
         if (boundary.erpSite !== erpSite || boundary.actor !== actor.erpUser ||
@@ -2224,6 +2439,53 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   if (typeof timerFactory === "function" && !internalTaskTimer) {
     internalTaskTimer = timerFactory({ erpSite, providers: nativeTimeProviders });
   }
+
+  taskStatusWorkflow = createSupportTaskStatusWorkflow({ db, erpSite, clock: assignmentClock, providers: {
+    authorizeActor: statusActor,
+    authorizeTask: (ctx, taskId) => statusTaskScope(ctx, taskId),
+    prepareChange: prepareStatusChange,
+    dispatchChange: async (ctx, op, { beforeDispatch }) => {
+      await prepareStatusChange(ctx, op);
+      const principal = await readAssignmentApiPrincipal();
+      // Refresh Task/version/actor after metadata and principal I/O, then read
+      // the exact current ToDo set last. Native Task.modified guards ordinary
+      // native saves; this does not claim a transaction across external writers.
+      const scope = await statusTaskScope(ctx, op.taskId);
+      if (scope.projectId !== op.projectId || scope.company !== op.company)
+        throw supportTaskStatusError("TASK_STATUS_SCOPE_CHANGED");
+      if (scope.status !== op.intent.expectedStatus || scope.modified !== op.intent.expectedModified)
+        throw supportTaskStatusError("TASK_STATUS_VERSION_CONFLICT");
+      const actor = await statusActor(ctx);
+      const sessionHash = sessionHashFromRequest(ctx.request), sessionBefore = getSession.get(sessionHash);
+      if (!sessionBefore || sessionBefore.erp_site !== erpSite || sessionBefore.erp_user !== actor.erpUser)
+        throw expiredSessionError();
+      const assignments = await statusAssignments(op.taskId);
+      if (!actor.isSupportAdmin && !assignments.some(row => row.allocated_to === actor.erpUser))
+        throw supportTaskStatusError("TASK_STATUS_ACCESS_DENIED");
+      if (statusClosesAssignments(op.intent.status)) assertStatusTimeIdle(ctx, scope);
+      const prepared = statusProvenance(ctx, scope, op.intent, op.requestId, assignments, principal);
+      const guardedDispatch = () => {
+        const active = getSession.get(sessionHash);
+        if (!active || active.erp_site !== erpSite || active.erp_user !== actor.erpUser ||
+            active.customer !== sessionBefore.customer) throw expiredSessionError();
+        beforeDispatch();
+      };
+      const native = (await erpRequest("PUT", prepared.path, prepared.body, {}, prepared.provenance, guardedDispatch)).data;
+      return native?.name === op.taskId ? { erpSite, taskId: native.name, projectId: native.project,
+        company: scope.company, status: native.status, modified: native.modified } : null;
+    },
+    readReceiptTask: (ctx, op, { admin }) => statusTaskScope(ctx, op.taskId, { receipt: op, admin }),
+    getTaskAccess: async (ctx, op) => {
+      try {
+        const scope = await statusTaskScope(ctx, op.taskId);
+        return scope.projectId === op.projectId && scope.company === op.company ? "ALLOWED" : "DENIED";
+      } catch (error) {
+        return ["TASK_STATUS_ACCESS_DENIED", "TASK_STATUS_SCOPE_CHANGED"].includes(error?.code) ? "DENIED" : "UNKNOWN";
+      }
+    },
+    onSettled: () => assignmentCatalog.invalidate(),
+  } });
+
   const timeContext = async request => {
     const current = await authorizeTime(request);
     return { erpSite, erpUser: current.erpUser, request };
@@ -3319,6 +3581,8 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   const service = {
     enabled: true, erpSite, platforms, speech, messagingSettings,
     login, logout,
+    authorizeTaskStatus, getTaskStatusOptions, changeTaskStatus, getTaskStatusRequest, listTaskStatusRequests,
+    taskStatusReadiness: () => taskStatusWorkflow.readiness(),
     overview,
     createTask, authorizeClientIntake, getClientIntake, getClientIntakeExceptions, processTicketNotifications, recordTicketNotificationReceipt,
     getTaskActivity,

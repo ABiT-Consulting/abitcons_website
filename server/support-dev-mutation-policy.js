@@ -28,8 +28,10 @@ const OPERATIONS = Object.freeze({
   DRAFT_TIME_CREATE: "/api/resource/Timesheet",
   STAFF_REPLY_CREATE: "/api/resource/Comment",
   TASK_NOTIFY_CREATE: "/api/resource/Notification%20Log",
+  TASK_STATUS_UPDATE: "/api/resource/Task/",
 });
 const freezeProof = value => {
+  if (value.statusIntent) Object.freeze(value.statusIntent);
   for (const item of value.taskRefs) { if (item.creationReceipt) Object.freeze(item.creationReceipt); Object.freeze(item); }
   for (const name of ["projectIds", "taskRefs", "targetUserIds", "relatedUserIds"]) Object.freeze(value[name]);
   return Object.freeze(value);
@@ -86,7 +88,9 @@ export function createSupportDevMutationProvenance({ db, erpSite, runtimeIdentit
       requestId: input.requestId == null ? null : input.requestId,
       method: input.method || "POST", path: input.path || OPERATIONS[input.operation],
       nativePrincipalUserId: input.nativePrincipalUserId || null,
-      assignmentId: input.assignmentId || null, bodySha256: hash(input.body) });
+      assignmentId: input.assignmentId || null,
+      ...(input.operation === "TASK_STATUS_UPDATE" ? { statusIntent: record(input.statusIntent)
+        ? { ...input.statusIntent } : null } : {}), bodySha256: hash(input.body) });
     minted.set(proof, () => {
       if (!db.isOpen) invalid("The private DEV provenance database is closed.");
       for (const task of proof.taskRefs) {
@@ -106,8 +110,24 @@ function exactBodyTarget({ method, path, body, provenance: proof }) {
   const directAdd = proof.operation === "ASSIGN_ADD" && method === "POST" && path === "/api/resource/ToDo";
   const directCancel = proof.operation === "ASSIGN_REMOVE" && method === "PUT" &&
     id(proof.assignmentId) && path === "/api/resource/ToDo/" + encodeURIComponent(proof.assignmentId);
-  if (!directAdd && !directCancel && (method !== "POST" || path !== OPERATIONS[proof.operation])) {
+  const statusUpdate = proof.operation === "TASK_STATUS_UPDATE" && method === "PUT" &&
+    proof.taskRefs.length === 1 && path === "/api/resource/Task/" + encodeURIComponent(proof.taskRefs[0].taskId);
+  if (!directAdd && !directCancel && !statusUpdate && (method !== "POST" || path !== OPERATIONS[proof.operation])) {
     denied("This native operation does not admit the requested ERP route.");
+  }
+  if (statusUpdate) {
+    const intent = proof.statusIntent;
+    if (!exactKeys(body, ["status", "modified"]) || Object.keys(body).length !== 2 ||
+        !exactKeys(intent, ["status", "expectedStatus", "expectedModified"]) || Object.keys(intent).length !== 3 ||
+        !id(intent.status) || !id(intent.expectedStatus) ||
+        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/.test(intent.expectedModified || "") ||
+        body.status !== intent.status || body.modified !== intent.expectedModified ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(proof.requestId || "") ||
+        proof.projectIds.length !== 1 || proof.taskRefs[0].projectId !== proof.projectIds[0] ||
+        !sameSet(proof.targetUserIds, [proof.actorUserId])) {
+      denied("A Task status update must retain its exact actor, native revision, status intent and single Task scope.");
+    }
+    return;
   }
   if (directAdd) {
     if (!exactKeys(body, ["reference_type", "reference_name", "allocated_to", "assigned_by", "status", "description"]) ||

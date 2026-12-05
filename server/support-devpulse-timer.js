@@ -37,6 +37,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   if (!available) return Object.freeze({
     available: false, supportsIdempotency: false, supportsIndependent: false, start: unavailable, pause: unavailable, resume: unavailable,
     stop: unavailable, reconcile: unavailable, requestStatus: unavailable, listActivities: unavailable, freezeAssignment: unavailable,
+    supportsTaskStatusInterlock: false, assertTaskStatusIdle: unavailable,
     status: async () => ({ available: false, complete: false, active: [], history: [],
       unavailableReason: "AUTHORITATIVE_TIMER_NOT_CONFIGURED" }),
   });
@@ -112,6 +113,146 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     return value;
   };
   const saved = id => db.prepare("SELECT * FROM support_timer_saves WHERE session_id=?").get(id) || null;
+
+  const statusGuardConfigured = typeof providers.captureTaskStatusGuard === "function" ||
+    typeof providers.assertTaskStatusGuard === "function";
+  const statusGuardAvailable = typeof providers.captureTaskStatusGuard === "function" &&
+    typeof providers.assertTaskStatusGuard === "function";
+  const supportsTaskStatusInterlock = statusGuardAvailable && typeof providers.assertLocalWriter === "function";
+  const statusTimeFailure = (code, message, status = 409) => {
+    throw Object.assign(new Error(message), { status, code });
+  };
+  const checkedStatusGuard = (taskId, guard) => {
+    if (guard?.then) Promise.resolve(guard).catch(() => {});
+    if (!guard || guard.then || guard.taskId !== taskId ||
+        !Number.isSafeInteger(guard.generation) || guard.generation < 0) {
+      statusTimeFailure("TASK_STATUS_TIME_GUARD_REQUIRED",
+        "The Task changed while time was being prepared. Refresh its status and try again.");
+    }
+    return guard;
+  };
+  // These callbacks are private server seams. Browser input is never a guard.
+  const captureTaskStatusGuard = (raw, taskId) => {
+    scopeOf(raw); exact(taskId, "Task");
+    if (!statusGuardConfigured) return null;
+    if (!statusGuardAvailable) statusTimeFailure("TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE",
+      "Task status and time coordination are unavailable.", 503);
+    return checkedStatusGuard(taskId, providers.captureTaskStatusGuard(taskId));
+  };
+  const assertTaskStatusGuard = (raw, taskId, guard) => {
+    scopeOf(raw); exact(taskId, "Task");
+    if (!statusGuardConfigured) return;
+    if (!statusGuardAvailable) statusTimeFailure("TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE",
+      "Task status and time coordination are unavailable.", 503);
+    const result = providers.assertTaskStatusGuard(taskId, checkedStatusGuard(taskId, guard));
+    if (result?.then) {
+      Promise.resolve(result).catch(() => {});
+      statusTimeFailure("TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE",
+        "Task status verification is unavailable. Refresh before recording time.", 503);
+    }
+  };
+  const assertTaskStatusIdle = (raw, supplied) => {
+    const scope = scopeOf(raw), taskId = exact(supplied?.taskId, "Task");
+    const projectId = exact(supplied?.projectId, "Project"), company = exact(supplied?.company, "Company");
+    if (!supportsTaskStatusInterlock) statusTimeFailure("TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE",
+      "The authoritative time writer cannot verify this Task is ready to close.", 503);
+    assertLocalMutation(scope);
+    const unknown = () => statusTimeFailure("TASK_STATUS_TIME_UNVERIFIED",
+      "Recorded time requires review before this Task can close.", 503);
+    const busy = () => statusTimeFailure("TASK_STATUS_TIME_PENDING",
+      "Finish or reconcile recorded time for this Task before closing it.");
+    const has = name => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+    const boundedJson = column => "CASE WHEN length(" + column + ")<=65536 THEN " + column + " ELSE NULL END";
+    let inspected = 0;
+    const selection = (encoded, field) => {
+      if (++inspected > 10000 || typeof encoded !== "string") unknown();
+      let value;
+      try { value = JSON.parse(encoded); } catch { unknown(); }
+      const tasks = field === "taskId" && !Array.isArray(value) ? value?.tasks : value;
+      if (!Array.isArray(tasks) || !tasks.length || tasks.length > 8 ||
+          tasks.some(task => !task || typeof task[field] !== "string" || !task[field] ||
+            task[field] !== task[field].trim() || task[field].length > 180 ||
+            /[\u0000-\u001f\u007f]/u.test(task[field])) ||
+          new Set(tasks.map(task => task[field])).size !== tasks.length) unknown();
+      return tasks.some(task => task[field] === taskId);
+    };
+    // Scan every owner; a personal UI snapshot is not an inactivity proof.
+    // Keep selected JSON bounded and streaming, and never return another user's rows.
+    try {
+      for (const row of db.prepare("SELECT s.user,s.task,s.project,s.status,b.erp_site,b.erp_user,b.task_id," +
+          "b.project_id,b.company,b.mode FROM sessions s LEFT JOIN support_timer_bindings b ON b.session_id=s.id " +
+          "WHERE s.status IS NULL OR s.status NOT IN ('completed','discarded')").iterate()) {
+        if (++inspected > 10000 || row.erp_site !== erpSite || row.erp_user !== row.user ||
+            !["running", "paused", "syncing", "needs_review"].includes(row.status) ||
+            !["SINGLE", "INDEPENDENT"].includes(row.mode) || row.task_id !== row.task || row.project_id !== row.project ||
+            [row.erp_user, row.task_id, row.project_id, row.company].some(value =>
+              typeof value !== "string" || !value || value !== value.trim() || value.length > 180 ||
+              /[\u0000-\u001f\u007f]/u.test(value))) unknown();
+        if (row.task_id === taskId) busy();
+      }
+      const matchedMulti = (row, mode) => {
+        if (row.erp_site !== erpSite || row.erp_user !== row.user || row.mode !== mode ||
+            typeof row.company !== "string" || !row.company || row.company !== row.company.trim() ||
+            row.company.length > 180 || /[\u0000-\u001f\u007f]/u.test(row.company)) unknown();
+        const rawMatch = selection(row.tasks_json, "task"), boundMatch = selection(row.bound_tasks_json, "taskId");
+        const rawTasks = JSON.parse(row.tasks_json), boundTasks = JSON.parse(row.bound_tasks_json);
+        if (rawTasks.length !== boundTasks.length || rawTasks.some(raw => boundTasks.filter(bound =>
+            bound.taskId === raw.task && bound.projectId === raw.project &&
+            typeof bound.projectId === "string" && bound.projectId &&
+            bound.projectId === bound.projectId.trim() && bound.projectId.length <= 180).length !== 1)) unknown();
+        return rawMatch || boundMatch;
+      };
+      if (has("shared_sessions")) {
+        for (const row of db.prepare("SELECT s.user,s.status,b.erp_site,b.erp_user,b.mode,b.company," +
+            boundedJson("s.tasks_json") + " AS tasks_json," + boundedJson("b.tasks_json") +
+            " AS bound_tasks_json FROM shared_sessions s LEFT JOIN support_multi_time_bindings b ON b.session_id=s.id " +
+            "WHERE s.status IS NULL OR s.status NOT IN ('completed','discarded')").iterate()) {
+          if (!["running", "paused", "syncing", "needs_review"].includes(row.status)) unknown();
+          if (matchedMulti(row, "SHARED")) busy();
+        }
+      }
+      if (has("shared_manual_requests")) {
+        for (const row of db.prepare("SELECT s.user,s.status,b.erp_site,b.erp_user,b.mode,b.company," +
+            boundedJson("s.tasks_json") + " AS tasks_json," + boundedJson("b.tasks_json") +
+            " AS bound_tasks_json FROM shared_manual_requests s LEFT JOIN support_multi_time_bindings b " +
+            "ON b.erp_site=? AND b.erp_user=s.user AND b.request_id=s.request_key AND b.mode='MANUAL' " +
+            "WHERE s.status IS NULL OR s.status NOT IN ('completed','discarded')").iterate(erpSite)) {
+          if (!["pending", "syncing", "needs_review"].includes(row.status)) unknown();
+          if (matchedMulti(row, "MANUAL")) busy();
+        }
+      }
+      const multiExists = has("support_multi_time_bindings");
+      for (const intent of db.prepare("SELECT session_id,erp_site,erp_user FROM support_timer_saves " +
+          "WHERE state IS NULL OR state NOT IN ('VERIFIED','ZERO_DURATION')").iterate()) {
+        if (++inspected > 10000 || intent.erp_site !== erpSite) unknown();
+        const single = db.prepare("SELECT task_id,project_id,company,mode,erp_site,erp_user FROM support_timer_bindings WHERE session_id=?")
+          .get(intent.session_id);
+        const multi = multiExists ? db.prepare("SELECT erp_site,erp_user," + boundedJson("tasks_json") +
+          " AS tasks_json FROM support_multi_time_bindings WHERE session_id=?").get(intent.session_id) : null;
+        if (Boolean(single) === Boolean(multi)) unknown();
+        const binding = single || multi;
+        if (binding.erp_site !== erpSite || binding.erp_user !== intent.erp_user) unknown();
+        if (single && (!["SINGLE", "INDEPENDENT"].includes(single.mode) ||
+            [single.task_id, single.project_id, single.company].some(value => typeof value !== "string" ||
+              !value || value !== value.trim() || value.length > 180 || /[\u0000-\u001f\u007f]/u.test(value)))) unknown();
+        if (single ? single.task_id === taskId : selection(multi.tasks_json, "taskId")) busy();
+      }
+      if (has("support_manual_intakes")) {
+        for (const row of db.prepare("SELECT erp_site," + boundedJson("payload_json") +
+            " AS payload_json FROM support_manual_intakes WHERE state IS NULL OR state!='RECORDED'").iterate()) {
+          if (row.erp_site !== erpSite) unknown();
+          if (selection(row.payload_json, "taskId")) busy();
+        }
+      }
+    } catch (error) {
+      if (["TASK_STATUS_TIME_PENDING", "TASK_STATUS_TIME_UNVERIFIED"].includes(error?.code)) throw error;
+      unknown();
+    }
+    // No awaits occur between ownership validation, this complete scan and return.
+    return Object.freeze({ verified: true, complete: true, erpSite, taskId, projectId, company,
+      ledgerId, writerId, noUnresolvedTime: true });
+  };
+
   const assertWriter = async scope => {
     const result = await providers.assertWriter(scope);
     if (!verifiedSupportWriterOwnership(result) ||
@@ -150,9 +291,10 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     "SELECT * FROM support_timer_assignment_fences WHERE erp_site=? AND previous_assignee=?" +
       (taskId ? " AND task_id=?" : "") + " ORDER BY created_ms,request_id")
     .all(erpSite, owner, ...(taskId ? [taskId] : []));
-  const assertAssignmentEligibility = (raw, taskId, assignment) => {
+  const assertAssignmentEligibility = (raw, taskId, assignment, taskStatusGuard) => {
     const scope = scopeOf(raw);
     exact(taskId, "Task");
+    assertTaskStatusGuard(scope, taskId, taskStatusGuard);
     if (!assignment?.name) fail(403, "A current native ToDo is required.");
     for (const fence of assignmentFences(scope.erpUser, taskId)) {
       if (parseJson(fence.payload_json).toDoIds.includes(assignment.name)) {
@@ -417,7 +559,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
         if (!requestMatches(existing)) fail(409, "This timer request was already used with different details.");
         return { conflict: false, session: store.present(store.get(existing.session_id, scope.erpUser)) };
       }
-      assertAssignmentEligibility(scope, input.taskId, proof.assignment);
+      assertAssignmentEligibility(scope, input.taskId, proof.assignment, proof.taskStatusGuard);
       const active = store.actives(scope.erpUser);
       if (input.mode === "SINGLE" && active.length) throw supportTimerStartConflict(scope, input, input.mode,
         "Finish the existing timer before starting a single timer.");
@@ -478,7 +620,7 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
     target.transaction = callback => store.transaction(() => {
       assertLocalMutation(scope);
       assertAssignmentResumeAllowed(scope, id);
-      assertAssignmentEligibility(scope, b.task_id, proof.assignment);
+      assertAssignmentEligibility(scope, b.task_id, proof.assignment, proof.taskStatusGuard);
       if (store.segments(id).filter(segment => segment.to_ms > segment.from_ms).length >= MAX_SUPPORT_NATIVE_TIME_ROWS) {
         throw Object.assign(new Error("This timer has reached the recorded-interval limit. Stop and save it before continuing work."),
           { status: 409, code: "NATIVE_INTERVAL_LIMIT_REACHED" });
@@ -620,5 +762,6 @@ export function createSupportDevPulseTimer({ erpSite, store = null, providers = 
   return Object.freeze({ available: true, supportsIdempotency: true, supportsIndependent: true, nativeWriter,
     start, pause, resume, stop, reconcile, requestStatus, status, listActivities,
     freezeAssignment, assertAssignmentEligibility, assertAssignmentSaveAllowed,
+    supportsTaskStatusInterlock, captureTaskStatusGuard, assertTaskStatusGuard, assertTaskStatusIdle,
     assignmentBoundaryFor, assignmentCutoffFor, assertAssignmentResumeAllowed, assignmentBoundaryNow: now });
 }

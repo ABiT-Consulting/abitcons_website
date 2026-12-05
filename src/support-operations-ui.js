@@ -989,3 +989,299 @@ export function patchSupportTimeReadView(view, state, { clearDrafts = [], select
   view.querySelectorAll("[data-time-refresh]").forEach(button => { button.disabled = state.busy; });
   return true;
 }
+
+
+const taskStatusPendingStates = new Set(["PREPARING", "DISPATCHING", "PENDING"]);
+const taskStatusTerminalStates = new Set(["VERIFIED", "NOT_EXECUTED", "CONFLICT", "REJECTED", "SUPERSEDED"]);
+const taskStatusUuid = value => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+const taskStatusText = (value, limit = 200) => typeof value === "string" && value.length > 0 && value.length <= limit && !/[\u0000-\u001f\u007f]/.test(value);
+const taskStatusDate = value => typeof value === "string" && Number.isFinite(Date.parse(value));
+const sameTaskStatusIntent = (a, b) => ["status", "expectedStatus", "expectedModified"].every(key => a?.[key] === b?.[key]);
+const taskStatusResult = result => result && taskStatusText(result.status) && taskStatusText(result.modified, 100) && taskStatusDate(result.observedAt);
+const statusOutcomeMessage = receipt => {
+  if (!receipt) return "The result is unconfirmed. Check the original request before another change to this task.";
+  if (receipt.state === "VERIFIED") return receipt.attribution === "THIS_REQUEST"
+    ? "Your request was verified: status updated to " + receipt.result.status + "."
+    : "Task was observed as " + receipt.result.status + ". Your original update could not be independently confirmed. No repeat update was sent.";
+  if (receipt.state === "SUPERSEDED") return "Task changed again. The original request's outcome could not be independently confirmed. Review the current status before saving another change.";
+  if (receipt.state === "REJECTED") return "ERP rejected the requested status change. Review the current status and requirements before trying another change.";
+  if (receipt.state === "CONFLICT") return "The task changed in ERP. Review its current status before saving another change.";
+  if (receipt.state === "NOT_EXECUTED") return "The status update was not sent. Review the current status and availability before trying again.";
+  return "The status update is awaiting verification. Check the original request; it will not be sent again.";
+};
+
+/** Isolated Task-status state: receipt recovery never depends on continuing Task read access. */
+export function createSupportTaskStatusController({ request, onChange = () => {}, onAccessLost = () => {},
+  onTaskAccessLost = () => {}, onTaskScopeUnknown = () => {}, onSettled = () => {}, randomId = () => globalThis.crypto.randomUUID(),
+  scheduleTimeout = (fn, ms) => setTimeout(fn, ms), cancelTimeout = id => clearTimeout(id), timeoutMs = 20_000 } = {}) {
+  let identity = null, token = "", generation = 0, listRevision = 0;
+  const transports = new Set(), commands = new Map(), notified = new Set();
+  const initial = () => ({ authorized: false, busy: "", error: "", taskId: "", snapshot: null, selectedStatus: "",
+    scopeReady: true, taskDenied: false, command: null, notice: "", requests: [], recoveryLoaded: false,
+    recoveryBusy: false, recoveryError: "", pendingCount: null, nextCursor: null });
+  let state = initial();
+  const current = stamp => state.authorized && identity && stamp === generation;
+  const rows = () => {
+    const result = new Map(state.requests.map(row => [row.requestId, row]));
+    for (const command of commands.values()) {
+      const local = command.receipt || { version: 1, erpSite: identity?.erpSite, erpUser: identity?.erpUser,
+        requestId: command.requestId, taskId: command.taskId, intent: command.intent, state: "PENDING",
+        createdAt: command.createdAt, updatedAt: command.createdAt, local: true };
+      const prior = result.get(command.requestId);
+      if (!prior || !command.receipt || Date.parse(local.updatedAt) >= Date.parse(prior.updatedAt)) result.set(command.requestId, local);
+    }
+    return [...result.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.requestId.localeCompare(a.requestId));
+  };
+  const canSave = () => Boolean(state.authorized && !state.busy && !state.command && state.scopeReady && !state.taskDenied &&
+    state.snapshot?.canChange === true && state.snapshot.options.includes(state.selectedStatus) &&
+    state.selectedStatus !== state.snapshot.task.status && !state.snapshot.unavailableOptions.some(row => row.status === state.selectedStatus));
+  const snapshot = () => copy({ ...state, requests: rows(), canSave: canSave() });
+  const emit = meta => onChange(snapshot(), meta || {});
+  const clear = () => {
+    generation++; listRevision++; for (const work of transports) work.abort(); transports.clear();
+    identity = null; token = ""; commands.clear(); notified.clear(); state = initial(); emit();
+  };
+  const setIdentity = (value, sessionToken) => {
+    const access = supportWorkspaceAccess(value);
+    if (!access.canChangeTaskStatus || !value?.erpSite || !value.erpUser || !sessionToken) { if (state.authorized) clear(); return false; }
+    if (identity?.erpSite !== value.erpSite || identity?.erpUser !== value.erpUser || identity?.kind !== access.kind || token !== sessionToken) {
+      clear(); identity = { erpSite: value.erpSite, erpUser: value.erpUser, kind: access.kind }; token = sessionToken;
+      state.authorized = true; emit();
+    }
+    return true;
+  };
+  const transport = (path, args = {}) => {
+    const cancellation = new AbortController(), capturedToken = token; transports.add(cancellation);
+    let timer;
+    const work = new Promise((resolve, reject) => {
+      timer = scheduleTimeout(() => { reject(new Error("The status request timed out. Check its result before trying again.")); cancellation.abort(); }, timeoutMs);
+      cancellation.signal.addEventListener("abort", () => reject(Object.assign(new Error("The status request was interrupted."), { name: "AbortError" })), { once: true });
+      Promise.resolve().then(() => { if (cancellation.signal.aborted) throw Object.assign(new Error("Status access changed."), { name: "AbortError" });
+        return request(path, { ...args, sessionToken: capturedToken, signal: cancellation.signal }); }).then(resolve, reject);
+    });
+    return work.finally(() => { cancelTimeout(timer); transports.delete(cancellation); });
+  };
+  const validReceipt = (value, { summary = false, expected = null } = {}) => {
+    if (!value || value.version !== 1 || value.erpSite !== identity.erpSite || value.erpUser !== identity.erpUser ||
+        !taskStatusUuid(value.requestId) || !taskStatusText(value.taskId) || typeof value.projectId !== "string" || typeof value.company !== "string" ||
+        !taskStatusText(value.intent?.status) || !taskStatusText(value.intent?.expectedStatus) || !taskStatusText(value.intent?.expectedModified, 100) ||
+        !/^[a-f0-9]{64}$/.test(value.intentHash || "") || ![...taskStatusPendingStates, ...taskStatusTerminalStates].includes(value.state) ||
+        !["ALLOWED", "DENIED", "UNKNOWN"].includes(value.taskAccess) || !taskStatusDate(value.createdAt) || !taskStatusDate(value.updatedAt))
+      fail("The status request receipt could not be verified.");
+    if (expected && (value.requestId !== expected.requestId || value.taskId !== expected.taskId ||
+        !sameTaskStatusIntent(value.intent, expected.intent) || expected.projectId !== undefined && value.projectId !== expected.projectId ||
+        expected.company !== undefined && value.company !== expected.company ||
+        (expected.receipt?.intentHash || expected.intentHash) && value.intentHash !== (expected.receipt?.intentHash || expected.intentHash))) fail("The status receipt does not match the original request.");
+    if (!summary) {
+      if (value.state === "VERIFIED" && (!taskStatusDate(value.dispatchedAt) || !taskStatusResult(value.result) || value.result.status !== value.intent.status ||
+          !(value.evidence === "NATIVE_RESPONSE" && value.attribution === "THIS_REQUEST" ||
+            value.evidence === "NATIVE_READBACK" && value.attribution === "DESIRED_STATE_OBSERVED")))
+        fail("The native status result could not be verified.");
+      if (value.state === "SUPERSEDED" && (!taskStatusDate(value.dispatchedAt) || !taskStatusResult(value.result) || value.result.modified === value.intent.expectedModified ||
+          value.result.status === value.intent.status || value.evidence !== "NATIVE_READBACK" || value.attribution !== "UNKNOWN"))
+        fail("The later native revision could not be verified.");
+      if (value.state === "REJECTED" && (value.code !== "TASK_STATUS_NATIVE_REJECTED" ||
+          value.evidence !== "NATIVE_REJECTION" || value.attribution !== "NONE" || !taskStatusDate(value.dispatchedAt)))
+        fail("The native rejection receipt could not be verified.");
+      if (value.state === "NOT_EXECUTED" && (value.dispatchedAt !== null || value.evidence !== "LOCAL_PREFLIGHT" || value.attribution !== "NONE"))
+        fail("The no-dispatch outcome could not be verified.");
+      if (value.state === "CONFLICT" && (value.code !== "TASK_STATUS_VERSION_CONFLICT" || value.attribution !== "NONE" ||
+          !(value.evidence === "LOCAL_PREFLIGHT" && value.dispatchedAt === null || value.evidence === "NATIVE_REJECTION" && taskStatusDate(value.dispatchedAt))))
+        fail("The native version conflict could not be verified.");
+      if (value.result != null && !taskStatusResult(value.result)) fail("The observed Task status could not be verified.");
+    }
+    return copy(value);
+  };
+  const accept = raw => {
+    const retained = commands.get(raw?.requestId);
+    const expected = retained || state.requests.find(row => row.requestId === raw?.requestId), receipt = validReceipt(raw, { expected });
+    const command = retained || { requestId: receipt.requestId, taskId: receipt.taskId, projectId: receipt.projectId,
+      company: receipt.company, intent: copy(receipt.intent), createdAt: receipt.createdAt };
+    // A stale read cannot reverse a terminal proof already accepted for this request.
+    if (command.receipt && taskStatusTerminalStates.has(command.receipt.state) &&
+        (taskStatusPendingStates.has(receipt.state) || Date.parse(receipt.updatedAt) < Date.parse(command.receipt.updatedAt)))
+      fail("A stale status receipt was ignored. Check the current result.");
+    command.receipt = receipt; commands.set(command.requestId, command);
+    state.command = command; state.taskId = command.taskId; state.snapshot = null;
+    state.taskDenied = receipt.taskAccess === "DENIED"; state.scopeReady = receipt.taskAccess === "ALLOWED";
+    state.notice = statusOutcomeMessage(receipt); state.error = "";
+    if (receipt.taskAccess === "DENIED") {
+      state.taskDenied = true; state.scopeReady = false; state.selectedStatus = ""; onTaskAccessLost(receipt.taskId);
+    } else if (receipt.taskAccess === "UNKNOWN") onTaskScopeUnknown(receipt.taskId);
+    if (taskStatusTerminalStates.has(receipt.state) && !notified.has(receipt.requestId)) {
+      notified.add(receipt.requestId); onSettled(copy(receipt));
+    }
+    emit(); return receipt;
+  };
+  const accessError = (error, taskId = state.taskId) => {
+    if ([401, 403].includes(error?.status) || error?.code === "SUPPORT_ROLE_CHANGED") { onAccessLost(error); return true; }
+    if (error?.status === 404 && error.code === "TASK_STATUS_ACCESS_DENIED") {
+      state.taskDenied = true; state.scopeReady = false; state.snapshot = null; state.selectedStatus = "";
+      onTaskAccessLost(taskId); return true;
+    }
+    return false;
+  };
+  const operation = async (kind, fn) => {
+    if (!state.authorized || state.busy) return null;
+    const stamp = generation; state.busy = kind; state.error = ""; emit();
+    try { const result = await fn(stamp); return current(stamp) ? result : null; }
+    catch (error) { if (current(stamp)) { state.error = error.message || "Task status could not be verified."; accessError(error); } return null; }
+    finally { if (current(stamp)) { state.busy = ""; emit(); } }
+  };
+  const readReceipt = async (requestId, stamp, expectedTaskId = "") => {
+    if (!taskStatusUuid(requestId)) fail("The original request reference is invalid.");
+    const result = await transport("/api/support/task-status/requests/" + encodeURIComponent(requestId));
+    if (!current(stamp)) return null;
+    if (result?.receipt?.requestId !== requestId || expectedTaskId && result.receipt.taskId !== expectedTaskId)
+      fail("The response belongs to another Task or status request.");
+    return accept(result.receipt);
+  };
+  const checkResult = requestId => operation("checking", stamp => readReceipt(requestId || state.command?.requestId, stamp));
+  const openTask = taskId => operation("loading", async stamp => {
+    if (!taskStatusText(taskId)) fail("Choose a current task from the workspace.");
+    const pending = [...commands.values()].find(row => row.taskId === taskId && (!row.receipt || taskStatusPendingStates.has(row.receipt.state)));
+    state.taskId = taskId; state.taskDenied = false; state.scopeReady = true; state.notice = "";
+    if (pending) { state.command = pending; state.snapshot = null; state.notice = statusOutcomeMessage(pending.receipt); emit(); return null; }
+    const priorSelection = state.snapshot?.task.taskId === taskId ? state.selectedStatus : "";
+    state.command = null; state.snapshot = null; state.selectedStatus = priorSelection; emit();
+    const value = await transport("/api/support/tasks/" + encodeURIComponent(taskId) + "/status");
+    if (!current(stamp)) return null;
+    if (value?.erpSite !== identity.erpSite || value.erpUser !== identity.erpUser || value.task?.taskId !== taskId ||
+        typeof value.task.projectId !== "string" || typeof value.task.company !== "string" ||
+        !taskStatusText(value.task.status) || !taskStatusText(value.task.modified, 100) ||
+        !Array.isArray(value.options) || !value.options.length || value.options.some(option => !taskStatusText(option)) ||
+        new Set(value.options).size !== value.options.length || typeof value.canChange !== "boolean" ||
+        !taskStatusText(value.schemaRevision) || !Array.isArray(value.unavailableOptions) ||
+        value.unavailableOptions.some(row => !value.options.includes(row.status) || !taskStatusText(row.code) || !taskStatusText(row.reason, 1000)))
+      fail("The current native status choices or version could not be verified.");
+    state.snapshot = copy(value); state.selectedStatus = value.options.includes(priorSelection) ? priorSelection : value.task.status;
+    if (value.blockingRequestId !== undefined && value.blockingRequestId !== null) {
+      if (!taskStatusUuid(value.blockingRequestId)) fail("The retained status request reference could not be verified.");
+      return readReceipt(value.blockingRequestId, stamp, taskId);
+    }
+    emit(); return value;
+  });
+  const selectStatus = value => {
+    if (!state.authorized || state.busy || state.command || !state.snapshot?.options.includes(value)) return false;
+    state.selectedStatus = value; state.error = ""; emit({ selectionOnly: true }); return true;
+  };
+  const save = () => operation("saving", async stamp => {
+    // operation sets busy before entering; evaluate the remaining admission predicates explicitly.
+    const source = state.snapshot;
+    if (!state.scopeReady || state.taskDenied || state.command || source?.canChange !== true ||
+        !source.options.includes(state.selectedStatus) || state.selectedStatus === source.task.status ||
+        source.unavailableOptions.some(row => row.status === state.selectedStatus)) fail("Load a current permitted status choice before saving.");
+    const requestId = randomId(); if (!taskStatusUuid(requestId)) fail("A secure status request reference is unavailable.");
+    const intent = { status: state.selectedStatus, expectedStatus: source.task.status, expectedModified: source.task.modified };
+    const command = { requestId, taskId: state.taskId, projectId: source.task.projectId, company: source.task.company,
+      intent: copy(intent), receipt: null, createdAt: new Date().toISOString() };
+    commands.set(requestId, command); state.command = command; state.pendingCount = null;
+    state.notice = "Saving the selected status. Keep this request reference until its result is verified."; emit();
+    try {
+      const result = await transport("/api/support/tasks/" + encodeURIComponent(command.taskId) + "/status",
+        { method: "POST", payload: { requestId, ...intent } });
+      if (!current(stamp)) return null;
+      if (result?.receipt?.requestId !== requestId) fail("The status response did not identify the original request.");
+      return accept(result.receipt);
+    } catch (error) {
+      if (!current(stamp)) return null;
+      if (error.receipt) {
+        try { if (error.receipt.requestId !== requestId) fail("Mismatched status reference."); return accept(error.receipt); }
+        catch { /* An unbound error response cannot settle the immutable request. */ }
+      }
+      // Only these route-specific pre-record responses prove that this new local attempt never dispatched.
+      const unsent = { TASK_STATUS_INPUT_INVALID: 422, TASK_STATUS_ACCESS_DENIED: 404, TASK_STATUS_TASK_BUSY: 409 };
+      if (Object.hasOwn(unsent, error.code) && unsent[error.code] === error.status && !error.receipt) {
+        commands.delete(requestId); state.command = null; state.snapshot = null; state.selectedStatus = "";
+        state.notice = "This attempt was not sent. Load the current task status and availability before another change.";
+        state.error = error.message || "The requested status change was not admitted.";
+        accessError(error, command.taskId); emit(); return null;
+      }
+      state.notice = "The result is unconfirmed. Checking the original request without sending it again…"; emit();
+      if ([401, 403].includes(error.status) || error.code === "SUPPORT_ROLE_CHANGED") throw error;
+      try { const receipt = await readReceipt(requestId, stamp); if (receipt) return receipt; }
+      catch (lookupError) { if (current(stamp) && ([401, 403].includes(lookupError.status) || lookupError.code === "SUPPORT_ROLE_CHANGED")) throw lookupError; }
+      if (!current(stamp)) return null;
+      state.notice = statusOutcomeMessage(null);
+      state.error = "The status update is unconfirmed. Keep request " + requestId + " and choose Check result.";
+      accessError(error, command.taskId); emit(); return null;
+    }
+  });
+  const setTaskScope = (taskId, ready, denied = false) => {
+    if (!state.authorized || state.taskId !== taskId) return;
+    const nextDenied = denied ? true : ready === true ? false : state.taskDenied;
+    const changed = state.scopeReady !== (ready === true) || state.taskDenied !== nextDenied;
+    state.scopeReady = ready === true; state.taskDenied = nextDenied;
+    if (denied) { state.snapshot = null; state.selectedStatus = ""; }
+    if (changed) emit({ scopeOnly: true });
+  };
+  const loadRecovery = async ({ more = false } = {}) => {
+    if (!state.authorized || state.recoveryBusy || more && !state.nextCursor) return null;
+    const stamp = generation, revision = ++listRevision, cursor = more ? state.nextCursor : null;
+    state.recoveryBusy = true; state.recoveryError = ""; emit({ recoveryOnly: true });
+    try {
+      const value = await transport("/api/support/task-status/requests?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      if (!current(stamp) || revision !== listRevision) return null;
+      if (value?.erpSite !== identity.erpSite || value.erpUser !== identity.erpUser || !Array.isArray(value.requests) || value.requests.length > 50 ||
+          !Number.isSafeInteger(value.pendingCount) || value.pendingCount < 0 ||
+          !(value.nextCursor === null || taskStatusText(value.nextCursor, 4096)) || value.nextCursor && value.nextCursor === cursor)
+        fail("Your status update history could not be verified.");
+      const page = value.requests.map(row => validReceipt(row, { summary: true, expected: commands.get(row?.requestId) }));
+      const combined = new Map((more ? state.requests : []).map(row => [row.requestId, row]));
+      for (const row of page) combined.set(row.requestId, row);
+      state.requests = [...combined.values()]; state.pendingCount = value.pendingCount;
+      state.nextCursor = value.nextCursor; state.recoveryLoaded = true; emit({ recoveryOnly: true }); return value;
+    } catch (error) {
+      if (current(stamp) && revision === listRevision) {
+        state.recoveryError = error.message || "Your status update history could not be loaded.";
+        if ([401, 403].includes(error.status) || error.code === "SUPPORT_ROLE_CHANGED") onAccessLost(error);
+      }
+      return null;
+    } finally { if (current(stamp) && revision === listRevision) { state.recoveryBusy = false; emit({ recoveryOnly: true }); } }
+  };
+  return Object.freeze({ setIdentity, clear, openTask, selectStatus, save, checkResult, setTaskScope, loadRecovery, getState: snapshot });
+}
+
+export function renderSupportTaskStatusDialog(state) {
+  if (!state?.authorized) return "";
+  const receipt = state.command?.receipt, pending = state.command && (!receipt || taskStatusPendingStates.has(receipt.state));
+  const busy = state.busy ? " disabled" : "", value = state.snapshot;
+  const feedback = (state.error ? '<p role="alert" class="support-thread-error">' + esc(state.error) + '</p>' : "") +
+    (state.notice ? '<p role="status">' + esc(state.notice) + '</p>' : "");
+  const proof = receipt?.result ? '<p>Recorded status: <strong>' + esc(receipt.result.status) + '</strong><br>Observed at ' +
+    esc(receipt.result.observedAt) + '. This receipt records that observation; refresh current status before another change.</p>' : "";
+  const reference = state.command ? '<p>Request: <code>' + esc(state.command.requestId) + '</code></p>' : "";
+  const recover = state.command ? '<button type="button" class="sp-plain-btn" data-task-status-check="' + esc(state.command.requestId) + '"' + busy +
+    '>' + (pending ? 'Check result' : 'Refresh receipt') + '</button> ' : "";
+  const reload = !pending && !state.taskDenied ? '<button type="button" class="sp-plain-btn" data-task-status-reload' + busy + '>Load current status</button>' : "";
+  const unavailable = value ? (value.canChange ? "" : '<p role="status">' + esc(value.reason || "Status changes are currently unavailable for this task.") + '</p>') +
+    value.unavailableOptions.map(row => '<p class="support-field-hint">' + esc(row.status) + ': ' + esc(row.reason) + '</p>').join("") : "";
+  const form = value && !state.command ? '<p>Current status: <strong>' + esc(value.task.status) + '</strong></p>' +
+    '<form data-task-status-command><label>New status<select name="status" required' + (state.busy || !state.scopeReady || !value.canChange ? ' disabled' : '') + '>' +
+    value.options.map(option => '<option value="' + esc(option) + '"' + (option === state.selectedStatus ? ' selected' : '') +
+      (value.unavailableOptions.some(row => row.status === option) ? ' disabled' : '') + '>' + esc(option) + '</option>').join("") +
+    '</select></label><button type="submit" class="btn primary"' + (state.canSave ? '' : ' disabled') + '>Save status</button></form>' : "";
+  return '<section class="support-assignment-editor" data-task-status-context><h3>' + esc(state.taskId || "Task status") + '</h3>' + feedback +
+    (state.busy ? '<p role="status">' + esc({ loading: "Loading current native status…", saving: "Saving status…", checking: "Checking the original request…" }[state.busy] || "Checking status…") + '</p>' : '') +
+    (state.taskDenied ? '<p role="status">This task is no longer available to your account. Your own update receipt remains available.</p>' : '') +
+    (!state.scopeReady && !state.taskDenied ? '<p role="status">Current task access is being checked. Saving is disabled.</p>' : '') +
+    proof + reference + unavailable + form + '<div class="support-staff-actions">' + recover + reload + '</div></section>';
+}
+
+export function renderSupportTaskStatusRecovery(state) {
+  if (!state?.authorized) return "";
+  const label = row => row.state === "VERIFIED" ? "Recorded result" : row.state === "SUPERSEDED" ? "Later change observed" :
+    row.state === "REJECTED" ? "ERP rejected" : row.state === "NOT_EXECUTED" ? "Not sent" : row.state === "CONFLICT" ? "Version conflict" : "Awaiting verification";
+  const busy = state.recoveryBusy ? " disabled" : "";
+  return '<details class="support-staff-details" data-task-status-history><summary>Task status updates' +
+    (state.pendingCount !== null ? ' · ' + esc(state.pendingCount) + ' unresolved on the server' : '') + '</summary>' +
+    '<p>These are your recorded requests. Task access and current status are checked separately.</p>' +
+    (state.recoveryError ? '<p role="alert">' + esc(state.recoveryError) + '</p>' : '') +
+    (state.recoveryBusy ? '<p role="status">Loading update receipts…</p>' : '') +
+    '<button type="button" class="sp-plain-btn" data-task-status-history-refresh' + busy + '>Refresh updates</button>' +
+    (state.requests.length ? '<ul>' + state.requests.map(row => '<li><strong>' + esc(row.taskId) + '</strong> → ' + esc(row.intent.status) +
+      ' · ' + esc(label(row)) + '<br><code>' + esc(row.requestId) + '</code> <button type="button" class="sp-plain-btn" data-task-status-receipt="' +
+      esc(row.requestId) + '"' + (state.busy ? ' disabled' : '') + '>' + (taskStatusPendingStates.has(row.state) ? 'Check result' : 'View result') + '</button></li>').join("") + '</ul>' :
+      '<p>No update receipts are displayed on this page.</p>') +
+    (state.nextCursor ? '<p>Earlier requests are available. This page is not the complete history.</p><button type="button" class="sp-plain-btn" data-task-status-history-more' + busy + '>Load earlier updates</button>' : '') + '</details>';
+}

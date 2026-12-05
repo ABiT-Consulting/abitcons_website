@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createSupportDevMutationProvenance } from "../server/support-dev-mutation-policy.js";
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, hostname } from "node:os";
@@ -149,7 +151,8 @@ test("external mode drains Support HTTP work without stopping any external clock
   let httpClose, storesClosed = 0, closedReceipt = null;
   const lifecycle = createSupportDevRuntimeLifecycle({
     runtime: { publicIdentity: { mode: "PRODUCTION" }, expiresAtMs: Date.parse(EXPIRES) },
-    service: { quiesceRuntime: (reason, deadlineMs) => timer.quiesce({ reason, deadlineMs }) },
+    service: { quiesceRuntime: (reason, deadlineMs) => timer.quiesce({ reason, deadlineMs }),
+      taskStatusReadiness: () => ({ verified: true, complete: true, zeroWork: true, pendingRequests: 0, activeFences: 0 }) },
     server: { close(callback) { httpClose = callback; }, closeIdleConnections() {} },
     closeStores() { storesClosed++; timer.close(); }, onClosed(value) { closedReceipt = value; },
     timers: { setTimeout() { return { unref() {} }; }, clearTimeout() {}, setInterval() { throw Error("No blocked hold"); }, clearInterval() {} },
@@ -237,4 +240,59 @@ test("B06 production guard admits public cross-site document navigation and reta
   }
   assert.equal(runtime.checkRequest({ ...base, headers: { ...base.headers, "sec-fetch-site": "same-origin",
     origin: "https://support.abit.ai" } }, "/api/support/overview"), null);
+});
+
+test("Production Task status admits only the reviewed operation, exact native payload and current project/runtime", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE support_internal_create_requests(erp_site TEXT,creator TEXT,request_id TEXT,payload_hash TEXT," +
+    "payload_json TEXT,company TEXT,task_id TEXT,creation_status TEXT)");
+  const prepare = includeStatus => {
+    const root = mkdtempSync(join(tmpdir(), "support-production-status-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const release = join(root, "release"), state = join(root, "state"), path = join(root, "runtime.json");
+    mkdirSync(release, { mode: 0o700 }); mkdirSync(state, { mode: 0o700 });
+    const value = { ...config(), stateRoot: state, initializeEmptyState: true,
+      applicationDbPath: join(state, "app.sqlite"), sessionDbPath: join(state, "sessions.sqlite") };
+    if (includeStatus) value.nativeScope.allowedOperations.push("TASK_STATUS_UPDATE");
+    writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+    const runtime = readSupportProductionRuntime({ rootDir: release, path, devPath: "", now: () => NOW,
+      verifyCandidate: () => ({ verified: true, sourceCommit: SOURCE, contentDigest: DIGEST, buildId: "1234" }) });
+    runtime.initializeState();
+    return { runtime, value, path };
+  };
+  const event = ({ runtimeIdentity = identity, site = SITE, project = "SYNTHETIC-PROJECT",
+    company = "SYNTHETIC-COMPANY", bodyPatch = {} } = {}) => {
+    const mint = createSupportDevMutationProvenance({ db, erpSite: site, runtimeIdentity });
+    const statusIntent = { status: "Working", expectedStatus: "Open", expectedModified: "2026-12-05 12:14:32.123456" };
+    const body = { status: statusIntent.status, modified: statusIntent.expectedModified, ...bodyPatch };
+    const method = "PUT", path = "/api/resource/Task/SYNTHETIC-TASK";
+    const provenance = mint({ operation: "TASK_STATUS_UPDATE", actorUserId: staff.erpUser, company,
+      projectIds: [project], taskRefs: [{ taskId: "SYNTHETIC-TASK", projectId: project }],
+      targetUserIds: [staff.erpUser], relatedUserIds: [], requestId: "21ed52a4-6a38-4c2b-8e34-7a9eed6793ba",
+      statusIntent, body, method, path });
+    return { method, path, body, provenance };
+  };
+  const existing = prepare(false);
+  assert.throws(() => existing.runtime.assertNativeMutationAdmission(event()),
+    { code: "SUPPORT_PRODUCTION_MUTATION_DENIED" }, "Adding code cannot silently expand a private runtime review");
+  const approved = prepare(true);
+  assert.equal(approved.runtime.assertNativeMutationAdmission(event()).operation, "TASK_STATUS_UPDATE");
+  for (const patch of [{ project: "FOREIGN-PROJECT" }, { company: "FOREIGN-COMPANY" },
+    { site: "https://foreign.fixture.test" }, { runtimeIdentity: { ...identity, sourceRevision: "f".repeat(40) } },
+    { runtimeIdentity: { ...identity, runtimeId: "foreign-runtime" } }]) {
+    assert.throws(() => approved.runtime.assertNativeMutationAdmission(event(patch)),
+      { code: "SUPPORT_PRODUCTION_MUTATION_DENIED" });
+  }
+  for (const bodyPatch of [{ modified: "2026-12-05 12:14:33.123456" }, { status: "Completed" },
+    { project: "FOREIGN-PROJECT" }, { assigned_to: "foreign@example.test" }]) {
+    assert.throws(() => approved.runtime.assertNativeMutationAdmission(event({ bodyPatch })),
+      { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+  }
+  assert.throws(() => approved.runtime.assertNativeMutationAdmission({ ...event(), stopping: true }),
+    { code: "SUPPORT_PRODUCTION_ADMISSION_CLOSED" });
+  approved.value.nativeScope.allowedOperations = ["INTERNAL_TASK_CREATE"];
+  writeFileSync(approved.path, JSON.stringify(approved.value), { mode: 0o600 });
+  assert.throws(() => approved.runtime.assertNativeMutationAdmission(event()),
+    { code: "SUPPORT_PRODUCTION_ADMISSION_CLOSED" });
 });

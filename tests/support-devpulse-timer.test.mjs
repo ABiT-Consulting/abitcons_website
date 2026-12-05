@@ -817,3 +817,113 @@ test("database intent failures still roll back the stop instead of falsely claim
   assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_audit WHERE session_id=? AND event='NATIVE_INTENT_NOT_PREPARED'")
     .get(session.id).n, 0);
 });
+
+function statusInterlock(f) {
+  const generations=new Map(), fences=new Set(), control={afterValidation:null};
+  const fail=()=>{throw Object.assign(Error("Synthetic Task status generation changed"),{status:409,code:"TASK_STATUS_REVIEW_REQUIRED"});};
+  const capture=taskId=>{if(fences.has(taskId))fail();return Object.freeze({taskId,generation:generations.get(taskId)||0});};
+  f.providers.captureTaskStatusGuard=capture;
+  f.providers.assertTaskStatusGuard=(taskId,guard)=>{const current=capture(taskId);if(!guard||guard.taskId!==taskId||guard.generation!==current.generation)fail();};
+  f.providers.assertLocalWriter=()=>({verified:f.state.writer,exclusive:f.state.writer,previousWriterFenced:f.state.writer,
+    erpSite:SITE,ledgerId:"fixture-ledger-1",writerId:"support-v2"});
+  const original=f.providers.validate;
+  f.providers.validate=async(scope,meta)=>{
+    const guard=["start","resume","manual"].includes(meta.stage)?capture(meta.taskId):null;
+    const proof=await original(scope,meta);
+    if(control.afterValidation)await control.afterValidation(meta);
+    return guard?{...proof,taskStatusGuard:guard}:proof;
+  };
+  control.acquire=taskId=>{generations.set(taskId,(generations.get(taskId)||0)+1);fences.add(taskId);};
+  control.release=taskId=>{generations.set(taskId,(generations.get(taskId)||0)+1);fences.delete(taskId);};
+  return control;
+}
+
+test("status closure idle proof covers another owner's Single/Independent time and never exposes their rows",async t=>{
+  for(const mode of ["SINGLE","INDEPENDENT"])await t.test(mode,async child=>{
+    const f=fixture(child);statusInterlock(f);const timer=f.make(),other={...INPUT,erpUser:"other-owner@fixture.test",mode};
+    assert.equal(timer.supportsTaskStatusInterlock,true);
+    const target={taskId:INPUT.taskId,projectId:INPUT.projectId,company:"Fixture Company"};
+    assert.equal(timer.assertTaskStatusIdle(CTX,target).noUnresolvedTime,true);
+    const row=await timer.start(other);
+    const before=clone(f.store.get(row.id,other.erpUser));
+    assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_PENDING"});
+    assert.deepEqual(clone(f.store.get(row.id,other.erpUser)),before);
+    f.advance(60000);await timer.pause(other,row.id);
+    assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_PENDING"});
+    const saved=await timer.stop(other,row.id);assert.equal(saved.status,"completed");
+    const proof=timer.assertTaskStatusIdle(CTX,target);
+    assert.equal(proof.noUnresolvedTime,true);
+    assert.deepEqual(Object.keys(proof).sort(),["company","complete","erpSite","ledgerId","noUnresolvedTime","projectId","taskId","verified","writerId"].sort());
+    assert.equal(JSON.stringify(proof).includes(other.erpUser),false);assert.equal(f.state.posted.length,1);
+  });
+});
+test("status idle scan skips only an exact unrelated binding and fails closed on unbound or mismatched Single state",async t=>{
+  for(const mutation of ["none","unbound","task","project","owner","site","unknown-state"])await t.test(mutation,async child=>{
+    const f=fixture(child);statusInterlock(f);const timer=f.make();
+    const input={...INPUT,erpUser:"other-owner@fixture.test",taskId:"TASK-OTHER",projectId:"PROJECT-OTHER"};
+    const row=await timer.start(input),db=f.store.db;
+    if(mutation==="unbound")db.prepare("DELETE FROM support_timer_bindings WHERE session_id=?").run(row.id);
+    if(mutation==="task")db.prepare("UPDATE sessions SET task='' WHERE id=?").run(row.id);
+    if(mutation==="project")db.prepare("UPDATE sessions SET project='FOREIGN-PROJECT' WHERE id=?").run(row.id);
+    if(mutation==="owner")db.prepare("UPDATE sessions SET user='changed-owner' WHERE id=?").run(row.id);
+    if(mutation==="site"){db.exec("DROP TRIGGER support_timer_binding_immutable");db.prepare("UPDATE support_timer_bindings SET erp_site='https://foreign.fixture.test' WHERE session_id=?").run(row.id);}
+    if(mutation==="unknown-state")db.prepare("UPDATE sessions SET status='legacy-unknown' WHERE id=?").run(row.id);
+    const target={taskId:INPUT.taskId,projectId:INPUT.projectId,company:"Fixture Company"};
+    if(mutation==="none")assert.equal(timer.assertTaskStatusIdle(CTX,target).noUnresolvedTime,true);
+    else assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_UNVERIFIED"});
+    assert.equal(f.state.posted.length,0);
+  });
+});
+test("unresolved native SaveIntent cannot disappear behind a terminal clock row or an orphaned binding",async t=>{
+  const f=fixture(t);statusInterlock(f);const timer=f.make(),row=await timer.start(INPUT);
+  f.advance(60000);f.state.onPost=async()=>{throw Error("Synthetic unknown native result");};
+  const result=await timer.stop(CTX,row.id);assert.equal(result.status,"needs_review");
+  f.store.db.prepare("UPDATE sessions SET status='completed' WHERE id=?").run(row.id);
+  const target={taskId:INPUT.taskId,projectId:INPUT.projectId,company:"Fixture Company"};
+  assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_PENDING"});
+  f.store.db.prepare("DELETE FROM support_timer_bindings WHERE session_id=?").run(row.id);
+  assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_UNVERIFIED"});
+  assert.equal(f.state.posted.length,1);
+});
+test("Start and Resume cannot commit a native proof captured before an acquired and released status generation",async t=>{
+  for(const action of ["start","resume"])for(const mode of ["SINGLE","INDEPENDENT"])await t.test(action+" "+mode,async child=>{
+    const f=fixture(child),guard=statusInterlock(f),timer=f.make(),input={...INPUT,mode};let row;
+    if(action==="resume"){row=await timer.start(input);f.advance(60000);await timer.pause(CTX,row.id);}
+    const entered=deferred(),release=deferred();
+    guard.afterValidation=async meta=>{if(meta.stage===action){entered.resolve();await release.promise;}};
+    const work=action==="start"?timer.start(input):timer.resume(CTX,row.id);await entered.promise;
+    guard.acquire(INPUT.taskId);guard.release(INPUT.taskId);
+    const rejected=assert.rejects(()=>work,{code:"TASK_STATUS_REVIEW_REQUIRED"});release.resolve();await rejected;
+    if(action==="start")assert.equal(f.store.actives(USER).length,0);
+    else assert.equal(f.store.get(row.id,USER).status,"paused");
+    assert.equal(f.state.posted.length,0);
+  });
+});
+test("status interlock cannot claim authoritative readiness when callbacks, writer ownership or guard proof are missing",async t=>{
+  const f=fixture(t),target={taskId:INPUT.taskId,projectId:INPUT.projectId,company:"Fixture Company"};
+  assert.equal(f.timer.supportsTaskStatusInterlock,false);
+  assert.throws(()=>f.timer.assertTaskStatusIdle(CTX,target),{code:"TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE"});
+  statusInterlock(f);const timer=f.make();f.state.writer=false;
+  assert.throws(()=>timer.assertTaskStatusIdle(CTX,target),{code:"ISOLATED_DEV_LOCAL_WRITER_UNVERIFIED"});
+  f.state.writer=true;f.providers.validate=async(scope,meta)=>({verified:true,erpSite:SITE,erpUser:scope.erpUser,
+    taskId:meta.taskId,projectId:meta.projectId,company:"Fixture Company",approved:true,taskStatus:"Working",
+    assignment:{name:"TODO-1",reference_type:"Task",reference_name:meta.taskId,allocated_to:scope.erpUser,status:"Open"},
+    application:{applicationId:meta.applicationId,name:"Fixture",category:"WEB"},employee:{name:"EMP-1",user_id:scope.erpUser,company:"Fixture Company"}});
+  await assert.rejects(()=>timer.start(INPUT),{code:"TASK_STATUS_TIME_GUARD_REQUIRED"});
+  assert.equal(f.store.actives(USER).length,0);
+});
+
+test("rejecting asynchronous guard seams fail closed without leaving an unhandled rejection or a timer",async t=>{
+  for(const seam of ["capture","assert"])await t.test(seam,async child=>{
+    const f=fixture(child);statusInterlock(f);
+    if(seam==="capture")f.providers.captureTaskStatusGuard=()=>Promise.reject(Error("Synthetic rejected async capture"));
+    else f.providers.assertTaskStatusGuard=()=>Promise.reject(Error("Synthetic rejected async assertion"));
+    const timer=f.make();
+    if(seam==="capture")assert.throws(()=>timer.captureTaskStatusGuard(CTX,INPUT.taskId),{code:"TASK_STATUS_TIME_GUARD_REQUIRED"});
+    else await assert.rejects(()=>timer.start(INPUT),{code:"TASK_STATUS_TIME_INTERLOCK_UNAVAILABLE",status:503});
+    // node:test treats any leaked rejection as a test failure; allow that turn
+    // to run before proving the rejected seam created no authoritative work.
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.store.actives(USER).length,0);assert.equal(f.state.posted.length,0);
+  });
+});

@@ -1,4 +1,4 @@
-import { icon, statusPill, renderSupportTaskAssignmentAction } from "./support-dashboard-ui.js";
+import { icon, statusPill, renderSupportTaskAssignmentAction, renderSupportTaskStatusAction } from "./support-dashboard-ui.js";
 
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -20,6 +20,7 @@ export function supportWorkspaceAccess(response) {
   const kind = isClient ? "Client" : isStaff && !inconsistentAdmin ? (isAdmin ? "Admin" : "Assignee") : "Denied";
   const canCreateInternalTask = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:task:create");
   const canRecordTime = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:time:record");
+  const canChangeTaskStatus = ["Admin", "Assignee"].includes(kind) && capabilities.has("staff:task:status");
   const createTabs = canCreateInternalTask ? [...staffTabs, "internal-task"] : staffTabs;
   const currentStaffTabs = canRecordTime ? [...createTabs, "time", "reports", "assistant"] : createTabs;
   const tabs = kind === "Client" ? clientTabs : kind === "Admin" ? ["dashboard", "messaging", ...currentStaffTabs] :
@@ -28,7 +29,7 @@ export function supportWorkspaceAccess(response) {
     kind, isClient: kind === "Client", isStaff: kind === "Admin" || kind === "Assignee",
     isAdmin: kind === "Admin",
     canCreateClientTask: kind === "Client" && capabilities.has("client:task:create"),
-    canCreateInternalTask, canRecordTime,
+    canCreateInternalTask, canRecordTime, canChangeTaskStatus,
     defaultTab: "dashboard",
     tabs: Object.freeze([...tabs]),
   });
@@ -243,6 +244,7 @@ const filterOptions = (rows, getValue, getLabel, selected, emptyLabel) => {
   const entries = new Map();
   rows.forEach(row => { const value = getValue(row); if (value) entries.set(value, getLabel(row) || value); });
   return '<option value="">' + escapeHtml(emptyLabel) + "</option>" +
+    (selected && !entries.has(selected) ? '<option value="' + escapeHtml(selected) + '" selected>' + escapeHtml(selected) + ' (no current matches)</option>' : "") +
     [...entries].sort((a, b) => String(a[1]).localeCompare(String(b[1]))).map(([value, label]) =>
       '<option value="' + escapeHtml(value) + '"' + (selected === value ? " selected" : "") + ">" + escapeHtml(label) + "</option>").join("");
 };
@@ -299,7 +301,10 @@ export function renderSupportMyTasks(overview, user, error = "", filters = {}, l
       isAdmin: supportWorkspaceAccess(overview).isAdmin && supportWorkspaceAccess(user).isAdmin,
       actionable: enabled, knownAssigned: true,
     });
-    const actions = track || assign ? '<div class="support-staff-actions">' + track + assign + '</div>' : "";
+    const changeStatus = renderSupportTaskStatusAction(task, { identity: user,
+      actionable: enabled && supportWorkspaceAccess(overview).canChangeTaskStatus &&
+        catalog.erpSite === user?.erpSite && catalog.erpUser === user?.erpUser });
+    const actions = track || assign || changeStatus ? '<div class="support-staff-actions">' + track + assign + changeStatus + '</div>' : "";
     return '<tr><td><button class="sp-task-link" type="button" data-staff-open-task="' + escapeHtml(task.erpTaskId || task.id) +
       '"' + (enabled ? "" : ' disabled title="' + escapeHtml(reason) + '"') + '><strong>' +
       escapeHtml(task.title || task.erpTaskId || task.id) + '</strong><small>' + escapeHtml(task.erpTaskId || task.id) +

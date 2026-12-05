@@ -1,3 +1,4 @@
+import { SUPPORT_TASK_STATUS_SCHEMA_SQL } from "../server/support-task-status.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -1232,4 +1233,130 @@ test("actual WhatsApp upgrade gate reads only the session workflow store and pre
   assert.deepEqual(results[10], { ok: true, value: null, stores: [], readOnlyChecks: 0, unchanged: true });
   assert.ok(results.every(result => result.unchanged));
   assert.ok(results.every(result => result.stores.every(name => name === "sessions.sqlite")));
+});
+
+
+// Execute the exact embedded read-only status gate against isolated SQLite/files;
+// no runtime/service command and no production database is opened.
+function pythonTaskStatusProof(cases) {
+  const source=readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs",import.meta.url),"utf8");
+  const marker="const LEDGER_PROOF=String.raw"+String.fromCharCode(96),start=source.indexOf(marker),end=source.indexOf("\ntry:main()",start);
+  assert.ok(start>=0&&end>start);
+  const python=source.slice(start+marker.length,end);
+  const harness=String.raw`
+import tempfile
+payload=json.loads(sys.stdin.read());outputs=[]
+original_connect=sqlite3.connect
+production_regular=regular
+def fixture_regular(path,uid,private=True,max_bytes=1073741824):
+ require(uid in[0,999],'TEST_UNEXPECTED_OWNER')
+ return production_regular(path,os.getuid(),private,max_bytes)
+regular=fixture_regular
+schema=payload['schemaSql']
+for case in payload['cases']:
+ with tempfile.TemporaryDirectory(prefix='support-task-status-proof-')as directory:
+  ROOT=pathlib.Path(directory);STATE=ROOT/'state';STATE.mkdir(mode=0o700)
+  store=STATE/'sessions.sqlite';decoy=STATE/'portal.sqlite'
+  def config_release(source,build,feature):
+   root=ROOT/('release-'+str(build));(root/'server').mkdir(parents=True,mode=0o700)
+   code='import "./support-task-status.js";'if feature else'// Synthetic verified pre-feature source.'
+   erp=root/'server/erp-support.js';erp.write_text(code);erp.chmod(0o600)
+   files=[{'path':'server/erp-support.js','bytes':len(code.encode()),'sha256':sha(code.encode()),'origin':'git:'+source}]
+   if feature:
+    module=root/'server/support-task-status.js';module.write_text('// Synthetic status module.');module.chmod(0o600)
+    files.append({'path':'server/support-task-status.js','bytes':module.stat().st_size,'sha256':sha(module.read_bytes()),'origin':'git:'+source})
+   digest=sha(json.dumps(files,separators=(',',':'),ensure_ascii=False).encode())
+   manifest={'sourceCommit':source,'buildId':str(build),'contentDigest':digest,'files':files}
+   target=root/'support-candidate-manifest.json';target.write_text(json.dumps(manifest,separators=(',',':'),ensure_ascii=False));target.chmod(0o600)
+   config={'sourceRevision':source,'approval':{'artifactDigest':digest}}
+   if case.get('wrongArtifact'):config['approval']['artifactDigest']='0'*64
+   config_path=root/'runtime.json';config_path.write_bytes(canonical(config));config_path.chmod(0o600)
+   return {'sourceRevision':source,'buildId':build,'releaseRoot':str(root),'configPath':str(config_path),'configSha256':sha(config_path.read_bytes())}
+  def add_receipt(db,state='VERIFIED',site=SITE,number=1):
+   request='00000000-0000-4000-8000-'+str(number).zfill(12)
+   db.execute("INSERT INTO support_task_status_requests(erp_site,erp_user,request_id,task_id,project_id,company,payload_json,payload_hash,state,created_ms,updated_ms,lease_until,preparation_token,dispatched_ms)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    (site,'fixture@site.test',request,'TASK-'+str(number),'PROJECT-1','Fixture Company','{"status":"Completed","expectedStatus":"Working","expectedModified":"2026-12-05 09:00:00.1"}','a'*64,state,1000,1001,2000,'fixture-preparation',None if state in['PREPARING','NOT_EXECUTED','CONFLICT'] else 1001))
+  db=original_connect(store)
+  try:
+   db.execute('CREATE TABLE unrelated_fixture(id INTEGER)')
+   if case.get('schema','full')=='full':db.executescript(schema)
+   if case.get('schema')=='partial':db.execute('CREATE TABLE support_task_status_requests(unknown TEXT)')
+   if case.get('dropTrigger'):db.execute('DROP TRIGGER support_task_status_terminal_immutable')
+   if case.get('replaceTrigger'):
+    db.execute('DROP TRIGGER support_task_status_terminal_immutable')
+    db.execute("CREATE TRIGGER support_task_status_terminal_immutable BEFORE UPDATE ON support_task_status_requests BEGIN SELECT RAISE(ABORT,'Different unreviewed guard'); END")
+   if case.get('state'):add_receipt(db,case['state'],case.get('site',SITE))
+   if case.get('fence'):db.execute('INSERT INTO support_task_status_tasks VALUES(?,?,?,?,?)',(SITE,'TASK-1',1,'fixture@site.test','00000000-0000-4000-8000-000000000001'))
+   if case.get('generation')is not None:db.execute('INSERT INTO support_task_status_tasks VALUES(?,?,?,?,?)',(SITE,'TASK-GENERATION',case['generation'],None,None))
+   db.commit()
+  finally:db.close()
+  store.chmod(0o600);db=original_connect(decoy);db.execute('CREATE TABLE decoy(id INTEGER)');db.commit();db.close();decoy.chmod(0o600)
+  prior=config_release('b'*40,12001,case.get('priorFeature',True))
+  planned={**config_release('a'*40,12002,True),'prior':prior,'expectedState':{'files':{'sessions.sqlite':identity(store)}}}
+  if case.get('wrongIdentity'):planned['expectedState']['files']['sessions.sqlite']['inode']='0'
+  before={p.name:sha(p.read_bytes())for p in[store,decoy]};opens=[];checks=[]
+  def only_readonly(path,*args,**kwargs):
+   require(kwargs.get('uri')is True and str(path)=='file:'+str(store)+'?mode=ro','TEST_UNEXPECTED_STORE_ACCESS')
+   opens.append(store.name);connection=original_connect(path,*args,**kwargs)
+   try:connection.execute('CREATE TABLE forbidden_status_write(id INTEGER)')
+   except sqlite3.OperationalError as error:
+    require('readonly'in str(error).lower(),'TEST_UNEXPECTED_WRITE_FAILURE');checks.append(True)
+   else:raise RuntimeError('TEST_STORE_WAS_WRITABLE')
+   return connection
+  sqlite3.connect=only_readonly
+  try:
+   value=read_task_status(planned,case.get('phase','before'))
+   after={p.name:sha(p.read_bytes())for p in[store,decoy]}
+   require(before==after,'TEST_GATE_CHANGED_BYTES')
+   if case.get('transition'):
+    sqlite3.connect=original_connect;db=original_connect(store)
+    if case['transition'].startswith('initialize'):
+     db.executescript(schema)
+     if case['transition']=='initialize-nonempty':add_receipt(db)
+    elif case['transition']=='evidence-changed':
+     db.execute('INSERT INTO support_task_status_audit(erp_site,erp_user,request_id,task_id,event,reconciliation_actor,created_ms)VALUES(?,?,?,?,?,?,?)',
+      (SITE,'fixture@site.test','00000000-0000-4000-8000-000000000001','TASK-1','SYNTHETIC','fixture@site.test',2000))
+    db.commit();db.close();sqlite3.connect=only_readonly
+    baseline=sha(store.read_bytes());current=read_task_status(planned,'after')
+    require(sha(store.read_bytes())==baseline,'TEST_GATE_CHANGED_INITIALIZED_BYTES')
+    same_task_status(value,current);value=current
+   outputs.append({'ok':True,'value':value,'opens':opens,'readOnlyChecks':len(checks),'unchanged':True})
+  except Exception as error:
+   outputs.append({'ok':False,'code':str(error),'opens':opens,'readOnlyChecks':len(checks),
+    'unchanged':bool(case.get('transition'))or before=={p.name:sha(p.read_bytes())for p in[store,decoy]}})
+  finally:sqlite3.connect=original_connect
+print(json.dumps(outputs))
+`;
+  return JSON.parse(execFileSync("python3",["-c",python+"\n"+harness],{
+    input:JSON.stringify({schemaSql:SUPPORT_TASK_STATUS_SCHEMA_SQL,cases}),encoding:"utf8",maxBuffer:8*1024*1024,
+  }));
+}
+test("release status gate proves exact schema, zero pending/fences and read-only access to the workflow store",()=>{
+  const cases=[{},...["VERIFIED","NOT_EXECUTED","CONFLICT","REJECTED","SUPERSEDED"].map(state=>({state})),
+    {schema:"absent",priorFeature:false},{schema:"absent",priorFeature:true},{schema:"absent",priorFeature:false,phase:"after"},
+    {schema:"partial"},{dropTrigger:true},{replaceTrigger:true},...["PREPARING","DISPATCHING","PENDING"].map(state=>({state})),
+    {fence:true},{state:"VERIFIED",site:"https://foreign.fixture.test"},{generation:9007199254740992},{wrongIdentity:true},{wrongArtifact:true}];
+  const result=pythonTaskStatusProof(cases);
+  for(let i=0;i<7;i++)assert.equal(result[i].ok,true,JSON.stringify(result[i]));
+  assert.deepEqual(result.slice(7).map(row=>row.code),[
+    "STATUS_SCHEMA_REQUIRED","STATUS_SCHEMA_REQUIRED","STATUS_SCHEMA_INVALID","STATUS_SCHEMA_INVALID","STATUS_SCHEMA_INVALID",
+    "STATUS_PENDING_OR_FENCED","STATUS_PENDING_OR_FENCED","STATUS_PENDING_OR_FENCED","STATUS_PENDING_OR_FENCED",
+    "STATUS_FOREIGN_SITE","STATUS_GENERATION_INVALID","STATUS_STORE_IDENTITY_CHANGED","STATUS_SOURCE_MANIFEST_UNVERIFIED"]);
+  assert.ok(result.every(row=>row.unchanged));
+  assert.ok(result.every(row=>row.opens.every(name=>name==="sessions.sqlite")&&row.readOnlyChecks===row.opens.length));
+  assert.equal(result[6].value.preFeatureSourceVerified,true);
+  assert.equal(result[0].value.schemaPresent,true);assert.equal(result[0].value.zeroWork,true);
+});
+test("release status preservation permits only verified pre-feature absence to exact empty schema initialization",()=>{
+  const result=pythonTaskStatusProof([
+    {schema:"absent",priorFeature:false,transition:"initialize-empty"},
+    {schema:"absent",priorFeature:false,transition:"initialize-nonempty"},
+    {state:"VERIFIED",generation:2,transition:"unchanged"},
+    {state:"VERIFIED",generation:2,transition:"evidence-changed"},
+  ]);
+  assert.equal(result[0].ok,true);assert.equal(result[0].value.schemaPresent,true);
+  assert.equal(result[1].code,"STATUS_INITIALIZATION_NOT_EMPTY");
+  assert.equal(result[2].ok,true);
+  assert.equal(result[3].code,"STATUS_EVIDENCE_CHANGED_DURING_UPGRADE");
+  assert.ok(result.every(row=>row.unchanged));
 });

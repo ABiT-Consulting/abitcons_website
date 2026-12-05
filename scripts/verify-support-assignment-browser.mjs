@@ -37,6 +37,21 @@ const assignments = new Map([
 ]);
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const sessions = new Map(), calls = [], posts = [], pending = new Map();
+const statusPosts = [], statusReceipts = new Map(), statusPendingReads = new Map();
+let statusGate = null, statusCatalogGate = null, statusMode = "verified", statusBlockTerminal = true, statusRevision = 0, statusOlderHistory = false;
+const statusModified = "2026-12-05 10:15:32.123456";
+for (const task of tasks) task.modified = statusModified;
+const statusOptions = ["Open", "Working", "Pending Review", "Completed", "Cancelled"];
+const statusAccess = (user, task) => Boolean(task && (user.roles.includes("Admin") ||
+  user.roles.includes("Assignee") && task.id === TASK_B && !["Completed", "Cancelled"].includes(task.status)));
+const ownStatusReceipt = (user, receipt) => receipt?.erpUser === user.erpUser && receipt.erpSite === SITE;
+const savedStatusReceipt = (user, task, payload) => ({ version: 1, erpSite: SITE, erpUser: user.erpUser,
+  requestId: payload.requestId, taskId: task.id, projectId: task.projectId, company: task.company,
+  intent: { status: payload.status, expectedStatus: payload.expectedStatus, expectedModified: payload.expectedModified },
+  intentHash: digest(JSON.stringify({ user: user.erpUser, taskId: task.id, ...payload })),
+  state: "VERIFIED", code: "TASK_STATUS_VERIFIED", taskAccess: statusAccess(user, task) ? "ALLOWED" : "DENIED",
+  evidence: "NATIVE_RESPONSE", attribution: "THIS_REQUEST", result: { status: task.status, modified: task.modified, observedAt: new Date().toISOString() },
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), dispatchedAt: new Date().toISOString() });
 let postGate = null, tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const admin = role === "Admin", staff = role !== "Client";
@@ -44,7 +59,7 @@ const identity = role => {
   return { erpSite: SITE, erpUser: role.toLowerCase() + "@assignment-fixture.example.test",
     login: "fixture-" + role.toLowerCase(), name: "Fixture " + role, accountKind: staff ? "Staff" : "Client",
     roles: admin ? ["Admin", "Assignee"] : [role],
-    capabilities: staff ? ["staff:tasks:read", "staff:task:create", "staff:time:record",
+    capabilities: staff ? ["staff:tasks:read", "staff:task:create", "staff:time:record", "staff:task:status",
       ...(admin ? ["admin:manage"] : [])] : ["client:portal", "client:task:create"],
     company: { name: "Synthetic Company", code: clientCode },
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
@@ -53,7 +68,8 @@ const identity = role => {
 const catalog = user => ({ schemaVersion: "support-personal-catalog-v1", erpSite: SITE, erpUser: user.erpUser,
   status: "complete", complete: true, freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(),
   revision: "synthetic-row-catalog", errors: [], notices: [], counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 },
-  tasks: [{ ...tasks[1], assignedUsers: [user.erpUser], assignedTo: user.erpUser }] });
+  tasks: [tasks[1]].filter(task => !["Completed", "Cancelled"].includes(task.status))
+    .map(task => ({ ...task, assignedUsers: [user.erpUser], assignedTo: user.erpUser })) });
 const overview = user => ({ ...user, companies: [], projects: [], tickets: [],
   tasks: user.accountKind === "Client" ? [tasks[0]] : tasks,
   summary: { lastUpdated: new Date().toISOString(), openTickets: 1, activeProjects: 1, openTasks: 2, blockedItems: 0 },
@@ -83,8 +99,63 @@ const server = createServer(async (req, res) => {
         return send(res, 200, { user: { ...user, sessionToken } });
       }
       const user = sessions.get(token); if (!user) return send(res, 401, { error: "Synthetic session required." });
-      if (path === "/api/support/overview") return send(res, 200, overview(user));
-      if (path === "/api/support/my-tasks") return send(res, 200, { ...overview(user), catalog: catalog(user), tasks: catalog(user).tasks });
+      if (path === "/api/support/overview") { const value = overview(user); if (statusCatalogGate && user.roles.length === 1) delete value.catalog; return send(res, 200, value); }
+      if (path === "/api/support/my-tasks") { if (statusCatalogGate) await statusCatalogGate.promise;
+        return send(res, 200, { ...overview(user), catalog: catalog(user), tasks: catalog(user).tasks }); }
+      const statusRoute = path.match(/^\/api\/support\/tasks\/([^/]+)\/status$/);
+      if (statusRoute || path.startsWith("/api/support/task-status/requests")) {
+        if (!user.capabilities.includes("staff:task:status")) return send(res, 403, { error: "Synthetic Staff status permission required." });
+        if (path === "/api/support/task-status/requests") {
+          const receipts = [...statusReceipts.values()].filter(row => ownStatusReceipt(user, row)).reverse();
+          const oldId = "f1100000-0000-4000-8000-000000000099";
+          const old = statusOlderHistory && user.roles.length === 1 ? { ...receipts[0], requestId: oldId, taskId: "FIXTURE-OLDER-STATUS",
+            intentHash: "f".repeat(64), state: "PENDING", result: null, evidence: null, attribution: null,
+            createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" } : null;
+          const cursor = new URL(req.url, "http://127.0.0.1").searchParams.get("cursor");
+          return send(res, 200, { erpSite: SITE, erpUser: user.erpUser,
+            requests: (cursor ? old ? [old] : [] : receipts).map(row => ({ ...row, taskAccess: "UNKNOWN" })),
+            nextCursor: !cursor && old ? "fixture-older-status-page" : null,
+            pendingCount: (old ? 1 : 0) + receipts.filter(row => ["PREPARING", "DISPATCHING", "PENDING"].includes(row.state)).length });
+        }
+        if (!statusRoute) {
+          const requestId = decodeURIComponent(path.split("/").at(-1)), receipt = statusReceipts.get(requestId);
+          if (!ownStatusReceipt(user, receipt)) return send(res, 404, { error: "No such own request.", code: "TASK_STATUS_REQUEST_NOT_FOUND" });
+          const left = statusPendingReads.get(requestId) || 0;
+          if (left > 0) { statusPendingReads.set(requestId, left - 1); return send(res, 200, { receipt: { ...receipt,
+            state: "PENDING", code: "TASK_STATUS_PENDING", evidence: null, attribution: null, result: null } }); }
+          return send(res, 200, { receipt });
+        }
+        const id = decodeURIComponent(statusRoute[1]), task = tasks.find(item => item.id === id);
+        if (!statusAccess(user, task)) return send(res, 404, { error: "Task no longer belongs to your scope.", code: "TASK_STATUS_ACCESS_DENIED" });
+        if (req.method === "GET") return send(res, 200, { erpSite: SITE, erpUser: user.erpUser,
+          task: { taskId: id, projectId: task.projectId, company: task.company, status: task.status, modified: task.modified },
+          options: statusOptions, schemaRevision: "fixture-native-status-schema", canChange: true,
+          unavailableOptions: statusBlockTerminal ? [{ status: "Completed", code: "TASK_STATUS_TIME_ACTIVE", reason: "Finish the active timer before closing this task." }] : [] });
+        assert.equal(req.method, "POST"); const body = await bodyOf(req);
+        assert.match(body.requestId, /^[0-9a-f-]{36}$/); assert.deepEqual(Object.keys(body).sort(), ["expectedModified", "expectedStatus", "requestId", "status"]);
+        assert.equal(body.expectedStatus, task.status); assert.equal(body.expectedModified, task.modified);
+        assert.ok(statusOptions.includes(body.status)); assert.notEqual(body.status, task.status);
+        assert.ok(!(statusBlockTerminal && body.status === "Completed"));
+        statusPosts.push({ id, body, actor: user.erpUser }); if (statusGate) await statusGate.promise;
+        task.status = body.status; task.stage = body.status; task.modified = "2026-12-05 10:15:" + String(40 + (++statusRevision)).padStart(2, "0") + ".654321";
+        const receipt = savedStatusReceipt(user, task, body);
+        if (statusMode === "lost-ack") {
+          receipt.evidence = "NATIVE_READBACK"; receipt.attribution = "DESIRED_STATE_OBSERVED";
+          statusReceipts.set(body.requestId, receipt); statusPendingReads.set(body.requestId, 1);
+          return send(res, 503, { error: "The fixture lost its acknowledgement after ERP saved." });
+        }
+        statusReceipts.set(body.requestId, receipt);
+        if (statusMode === "unknown-scope") return send(res, 202, { receipt: { ...receipt, state: "PENDING", code: "TASK_STATUS_PENDING",
+          taskAccess: "UNKNOWN", evidence: null, attribution: null, result: null } });
+        return send(res, 200, { receipt });
+      }
+      const conversationRoute = path.match(/^\/api\/support\/tasks\/([^/]+)\/(activity|attachments)$/);
+      if (conversationRoute) {
+        const task = tasks.find(item => item.id === decodeURIComponent(conversationRoute[1]));
+        if (!statusAccess(user, task) && user.accountKind !== "Client") return send(res, 404, { error: "Task access denied." });
+        return send(res, 200, conversationRoute[2] === "attachments" ? { attachments: [] } : {
+          task: { id: task.id, status: task.status, expectedDueDate: "2026-12-05" }, activity: [] });
+      }
       if (!user.roles.includes("Admin")) return send(res, 403, { error: "Synthetic Admin permission required." });
       if (path === "/api/support/admin/assignment-options") return send(res, 200, {
         erpSite: SITE, erpUser: user.erpUser, complete: true, writesAvailable: true, reassignmentAvailable: true,
@@ -207,11 +278,102 @@ try {
     assert.equal((await inspect()).rows.length, 0); assert.equal((await inspect()).nav, false);
     assert.equal(posts.length, 2); check("Ordinary Assignee and Client task lists expose no assignment control");
     record.assignmentPosts = posts.map(row => ({ taskId: row.id, action: row.body.action, assignee: row.body.assignee, expectedVersion: row.body.expectedVersion }));
+
+    // Requirement 37 uses this same actual bundle, distinct synthetic native receipts and no real ERP writes.
+    const inspectStatus = () => evaluate('(()=>{const visible=e=>!!e&&!e.hidden&&e.getBoundingClientRect().height>0&&getComputedStyle(e).display!=="none";const d=document.querySelector("[data-support-task-status-dialog]"),r=d?.getBoundingClientRect(),h=document.querySelector("[data-support-task-status-recovery]");return{dialog:!!d?.open,text:d?.textContent||"",task:d?.dataset.taskId,form:!!d?.querySelector("[data-task-status-command] select:not(:disabled)"),save:!!d?.querySelector("[data-task-status-command] button:not(:disabled)"),check:!!d?.querySelector("[data-task-status-check]:not(:disabled)"),choices:[...d?.querySelectorAll("select[name=status] option")||[]].map(e=>({value:e.value,disabled:e.disabled})),history:visible(h),historyText:h?.textContent||"",rows:[...document.querySelectorAll("[data-support-status-task]")].filter(visible).map(e=>e.dataset.supportStatusTask),fit:!!r&&r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1}})()');
+    const waitStatus = async (predicate, label) => { const deadline=Date.now()+15000;let value;while(Date.now()<deadline){value=await inspectStatus();if(predicate(value))return value;await delay(50);}throw Error(label+": "+JSON.stringify(value)); };
+    const clickStatus = id => evaluate('(()=>{const e=[...document.querySelectorAll("[data-support-status-task]")].find(e=>e.dataset.supportStatusTask===' + JSON.stringify(id) + '&&e.getBoundingClientRect().height>0&&!e.disabled);if(!e)throw Error("Visible status action missing");e.click();return true})()');
+    const chooseStatus = value => evaluate('(()=>{const e=document.querySelector("[data-support-task-status-dialog] [name=status]");e.value=' + JSON.stringify(value) + ';e.dispatchEvent(new Event("change",{bubbles:true}));return true})()');
+    const closeStatus = () => evaluate('document.querySelector("[data-support-task-status-close]").click();true');
+    const saveStatus = () => evaluate('(()=>{const f=document.querySelector("[data-task-status-command]");f.requestSubmit();f.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));return true})()');
+    assert.deepEqual((await inspectStatus()).rows, []); assert.equal((await inspectStatus()).history, false);
+    const deniedStatusReads=calls.filter(row=>row.path.endsWith("/status")).length;
+    await evaluate('(()=>{const b=document.createElement("button");b.dataset.supportStatusTask=' + JSON.stringify(TASK_A) + ';document.querySelector("[data-support-portal]").append(b);b.click();b.remove();return true})()');
+    assert.equal(calls.filter(row=>row.path.endsWith("/status")).length,deniedStatusReads);
+    check("Client has no Task status controls or receipt panel; a forged UI action cannot call the API");
+
+    await call("Emulation.setDeviceMetricsOverride", { width:1440,height:1000,deviceScaleFactor:1,mobile:false });
+    await signIn("admin"); await waitStatus(value=>value.rows.includes(TASK_A),"Admin status action on another user's Task");
+    await evaluate('document.querySelector(\'[data-admin-open-task="'+TASK_A+'"]\').click();true');
+    await wait(value=>value.active.includes("tasks"),"Admin Task conversation");
+    for(let n=0;n<200;n++){if(await evaluate('!!document.querySelector(\'[data-task-card="'+TASK_A+'"] [data-task-reply-form] textarea\')'))break;await delay(25);}
+    await evaluate('(()=>{const a=document.querySelector(\'[data-task-card="'+TASK_A+'"] [data-task-reply-form] textarea\');if(!a)throw Error("Reply missing");a.value="Unsent reply survives status save";a.dispatchEvent(new Event("input",{bubbles:true}));a.setSelectionRange(6,11);window.__statusReplyNode=a;const q=document.querySelector("[data-premium-search]");q.value="Investigate";q.dispatchEvent(new Event("input",{bubbles:true}));return true})()');
+    const statusHash=await evaluate('location.hash');
+    await clickStatus(TASK_A); let state=await waitStatus(value=>value.form&&value.task===TASK_A,"Fresh native Task status choices");
+    assert.ok(state.choices.some(option=>option.value==="Pending Review"));assert.ok(state.choices.some(option=>option.value==="Completed"&&option.disabled));
+    assert.match(state.text,/Finish the active timer/);assert.equal(state.save,false);assert.equal(state.fit,true);
+    await chooseStatus("Working");await waitStatus(value=>value.save,"Explicit native status selected");
+    statusGate=barrier();await saveStatus();
+    for(let n=0;n<200&&statusPosts.length<1;n++)await delay(25);assert.equal(statusPosts.length,1);
+    assert.equal(statusPosts[0].body.expectedModified,statusModified);assert.equal(statusPosts[0].id,TASK_A);
+    statusGate.release();statusGate=null;await waitStatus(value=>value.text.includes("Your request was verified"),"Native status receipt verified");
+    for(let n=0;n<200;n++){if(await evaluate('document.querySelector(\'[data-task-card="'+TASK_A+'"] .support-task-status\')?.textContent==="Working"'))break;await delay(25);}
+    const preserved=await evaluate('(()=>{const a=document.querySelector(\'[data-task-card="'+TASK_A+'"] [data-task-reply-form] textarea\');return{same:a===window.__statusReplyNode,text:a?.value,start:a?.selectionStart,end:a?.selectionEnd,query:document.querySelector("[data-premium-search]").value,hash:location.hash,stage:document.querySelector(\'[data-task-card="'+TASK_A+'"] .support-task-status\')?.textContent,thread:document.querySelector(\'[data-task-card="'+TASK_A+'"] .support-thread-status\')?.textContent}})()');
+    assert.deepEqual(preserved,{same:true,text:"Unsent reply survives status save",start:6,end:11,query:"Investigate",hash:statusHash,stage:"Working",thread:"Working"});
+    assert.equal(statusPosts.length,1);await closeStatus();
+    check("Admin updates any authorized Task using exact raw native revision; duplicate submit cannot replay and Task draft node, cursor, filter and tab survive refresh");
+
+    statusBlockTerminal=false;statusMode="unknown-scope";
+    await call("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await signIn("assignee");
+    await evaluate('(()=>{const e=document.querySelector(\'[data-support-tab="my-tasks"]\');const d=e.closest("details");if(d&&!d.open)d.querySelector("summary").click();e.click();return true})()');
+    await waitStatus(value=>value.rows.includes(TASK_B),"Assignee own My Tasks status action");
+    await evaluate('document.querySelector(\'[data-support-view="my-tasks"] [data-staff-open-task="'+TASK_B+'"]\').click();true');
+    await wait(value=>value.active.includes("tasks"),"Assignee conversation before overlapping scope reads");
+    for(let n=0;n<200;n++){if(await evaluate('!!document.querySelector(\'[data-task-card="'+TASK_B+'"] [data-task-reply-form] textarea\')'))break;await delay(25);}
+    await evaluate('(()=>{const a=document.querySelector(\'[data-task-card="'+TASK_B+'"] [data-task-reply-form] textarea\');a.value="Retained through overlapping scope locks";a.dispatchEvent(new Event("input",{bubbles:true}));a.setSelectionRange(5,13);window.__statusScopeDraft=a;return true})()');
+    await clickStatus(TASK_B);await waitStatus(value=>value.form&&value.task===TASK_B,"Assignee nonterminal status version");
+    await chooseStatus("Working");statusGate=barrier();await saveStatus();
+    for(let n=0;n<200&&statusPosts.length<2;n++)await delay(25);assert.equal(statusPosts.length,2);
+    await closeStatus();await evaluate('document.querySelector(\'[data-support-tab="my-tasks"]\').click();true');
+    statusCatalogGate=barrier();
+    await evaluate('document.querySelector(\'[data-support-view="my-tasks"] [data-staff-refresh]\').click();true');
+    for(let n=0;n<200;n++){if(await evaluate('window.__statusScopeDraft.disabled'))break;await delay(25);}
+    assert.equal(await evaluate('window.__statusScopeDraft.disabled'),true);
+    statusGate.release();statusGate=null;
+    await waitStatus(value=>value.text.includes("awaiting verification")&&value.text.includes("access is being checked"),"UNKNOWN receipt arrives during progressive catalog refresh");
+    statusCatalogGate.release();statusCatalogGate=null;
+    for(let n=0;n<200;n++){if(await evaluate('window.__statusScopeDraft.isConnected&&!window.__statusScopeDraft.disabled&&!!document.querySelector(\'[data-task-card="'+TASK_B+'"] [data-task-reply-form] button:not(:disabled)\')'))break;await delay(25);}
+    assert.deepEqual(await evaluate('(()=>{const a=document.querySelector(\'[data-task-card="'+TASK_B+'"] [data-task-reply-form] textarea\');return{same:a===window.__statusScopeDraft,disabled:a?.disabled,text:a?.value,start:a?.selectionStart,end:a?.selectionEnd,send:!!document.querySelector(\'[data-task-card="'+TASK_B+'"] [data-task-reply-form] button:not(:disabled)\')}})()'),
+      {same:true,disabled:false,text:"Retained through overlapping scope locks",start:5,end:13,send:true});
+    const workingRequest=statusPosts[1].body.requestId;
+    await evaluate('(()=>{document.querySelector("[data-task-status-history]").open=true;[...document.querySelectorAll("[data-task-status-receipt]")].find(e=>e.dataset.taskStatusReceipt==='+JSON.stringify(workingRequest)+').click();return true})()');
+    await waitStatus(value=>value.text.includes("Your request was verified"),"Pending nonterminal request checked without replay");await closeStatus();
+    assert.equal(statusPosts.length,2);
+    check("UNKNOWN receipt during a delayed canonical refresh composes scope locks; reply node, text and cursor survive and controls re-enable after fresh scope");
+    statusMode="lost-ack";
+    await waitStatus(value=>value.rows.includes(TASK_B),"Assignee Task remains available after nonterminal update");
+    await evaluate('(()=>{const f=document.querySelector("[data-staff-task-filters]");f.elements.status.value="Working";f.elements.status.dispatchEvent(new Event("change",{bubbles:true}));return true})()');
+    await clickStatus(TASK_B);state=await waitStatus(value=>value.form&&value.task===TASK_B,"Assignee own status options");assert.equal(state.fit,true);
+    await chooseStatus("Completed");await saveStatus();
+    state=await waitStatus(value=>value.check&&value.text.includes("awaiting verification"),"Lost acknowledgement retained after ToDo closure");
+    assert.equal(statusPosts.length,3);assert.equal(statusPosts[2].actor,identity("Assignee").erpUser);
+    assert.match(state.text,/no longer available/);assert.doesNotMatch(state.text,/Your request was verified/);
+    await evaluate('document.querySelector("[data-task-status-check]").click();true');
+    state=await waitStatus(value=>value.text.includes("Task was observed as Completed"),"Read-only original receipt recovery after assignment loss");
+    assert.equal(statusPosts.length,3);assert.equal(state.fit,true);await capture("mobile-task-status-receipt");
+    await closeStatus();
+    for(let n=0;n<200;n++){if(await evaluate('!document.querySelector(\'[data-support-view="my-tasks"] [data-staff-open-task="'+TASK_B+'"]\')'))break;await delay(25);}
+    assert.equal(await evaluate('document.querySelector("[data-staff-task-filters] [name=status]").value'),"Working");
+    assert.equal(await evaluate('!!document.querySelector(\'[data-task-card="'+TASK_B+'"]\')'),false);
+    check("Assignee can complete an own Task; closed-assignment receipt recovery uses GET only and preserves the empty selected status filter");
+
+    statusOlderHistory=true;
+    await call("Page.reload",{});await wait(value=>value.auth==="authenticated"&&value.active.includes("my-tasks"),"Same actor reload after completion");
+    const completedRequest=statusPosts[2].body.requestId;
+    await waitStatus(value=>value.history&&value.historyText.includes(completedRequest)&&value.historyText.includes("1 unresolved"),"Durable actor receipt list after reload");
+    await evaluate('(()=>{document.querySelector("[data-task-status-history]").open=true;document.querySelector("[data-task-status-history-more]").click();return true})()');
+    await waitStatus(value=>value.historyText.includes("FIXTURE-OLDER-STATUS"),"Paginated earlier unresolved receipt");
+    await evaluate('[...document.querySelectorAll("[data-task-status-receipt]")].find(e=>e.dataset.taskStatusReceipt==='+JSON.stringify(completedRequest)+').click();true');
+    await waitStatus(value=>value.dialog&&value.text.includes("Task was observed as Completed"),"Completed receipt remains independently reviewable");
+    assert.equal(statusPosts.length,3);
+    check("Same-actor reload recovers terminal receipts without Task access; earlier history is paginated and exact pending count remains visible");
+    record.taskStatusPosts=statusPosts.map(row=>({taskId:row.id,actor:row.actor,requestId:row.body.requestId,status:row.body.status,expectedStatus:row.body.expectedStatus,expectedModified:row.body.expectedModified}));
     record.passed = true;
   });
 } catch (error) { record.error = error.stack || error.message; throw error; }
 finally {
-  postGate?.release(); server.closeAllConnections(); await new Promise(done => server.close(done));
+  postGate?.release(); statusGate?.release(); statusCatalogGate?.release(); server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-assignment-browser.json"), JSON.stringify(record, null, 2) + "\n");
   console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, synthetic: true }));

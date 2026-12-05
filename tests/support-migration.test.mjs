@@ -93,6 +93,11 @@ test('W14 online backup includes WAL and rehearses W07 approval upgrade, idempot
       assert.equal(result.after.tables.find(table => table.name === 'support_message_deliveries').count, 0);
       assert.equal(result.after.tables.find(table => table.name === 'support_assignee_policy_reviews').count, 0);
       assert.equal(result.after.tables.find(table => table.name === 'support_principal_enrollments').count, 0);
+      for (const name of ['support_task_status_requests', 'support_task_status_tasks', 'support_task_status_audit']) {
+        assert.equal(result.before.tables.some(table => table.name === name), false);
+        assert.equal(result.after.tables.find(table => table.name === name).count, 0);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sqlite_schema WHERE name=?').get(name).n, 0);
+      }
       assert.deepEqual(snapshot(db), original);
       assert.match(db.prepare("SELECT sql FROM sqlite_schema WHERE name='support_client_tickets'").get().sql, /approval_state='PENDING_REVIEW'/);
       const migrated = new DatabaseSync(result.paths.candidate);

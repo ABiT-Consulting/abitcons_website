@@ -11,8 +11,8 @@ import { createSupportOfflineSpeechCapture } from "./support-speech-ui.js";
 import { createSupportPlatformInstallController, renderSupportPlatformControls, downloadSupportPlatformPackage, saveSupportDownload } from "./support-platforms-ui.js";
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
-import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime, patchSupportTimeReadView, supportTimeNeedsRefresh } from "./support-operations-ui.js";
-import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction, renderSupportAdminTaskResults } from "./support-dashboard-ui.js";
+import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime, patchSupportTimeReadView, supportTimeNeedsRefresh, createSupportTaskStatusController, renderSupportTaskStatusDialog, renderSupportTaskStatusRecovery } from "./support-operations-ui.js";
+import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction, renderSupportAdminTaskResults, supportTaskStatusAction, renderSupportTaskStatusAction } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, createSupportPersonalTotalsCoordinator, mergeSupportPersonalTotals, ownTaskTime, supportPersonalTimeMessage, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
@@ -139,6 +139,10 @@ const apiJsonRequest = async (path, { method = "GET", payload = null, auth = fal
           (response.status === 503 && data.code === "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE")) error.code = data.code;
       if (/^\/api\/support\/internal-tasks(?:\/|$)/.test(path) && data.result && typeof data.result === "object") {
         error.result = data.result;
+      }
+      if (/^\/api\/support\/(?:tasks\/[^/]+\/status(?:[?]|$)|task-status\/requests(?:[/?]|$))/.test(path)) {
+        if (typeof data.code === "string") error.code = data.code;
+        if (data.receipt && typeof data.receipt === "object" && !Array.isArray(data.receipt)) error.receipt = data.receipt;
       }
       if (data.assignment && typeof data.assignment === "object") error.assignment = data.assignment;
       if (data.timer && typeof data.timer === "object") error.timer = data.timer;
@@ -763,6 +767,7 @@ if (supportPortal) {
   const supportDownloadControllers = new Set();
   const taskThreadRequests = new Map();
   const taskReplyDrafts = new Map();
+  const statusScopeUncertain = new Set();
   let taskScopeReady = false;
   let taskScopeFocus = null;
   let authFeedbackGeneration = 0;
@@ -817,7 +822,8 @@ if (supportPortal) {
       });
       const results = adminPanel.querySelector("[data-admin-task-results]");
       if (results) results.innerHTML = renderSupportAdminTaskResults(adminAssignmentTasks, adminTaskFilters,
-        freshOperations() && verifiedSupportAccess.isAdmin);
+        freshOperations() && verifiedSupportAccess.isAdmin, freshOperations() ? verifiedSupportUser : null);
+      syncTaskStatusScopeControls();
       return;
     }
     const query = (input?.value || "").trim().toLowerCase();
@@ -1203,6 +1209,7 @@ if (supportPortal) {
     freshOperations() && verifiedSupportAccess.isAdmin ? verifiedSessionToken : "");
   const syncOperationsIdentity = () => {
     syncAssignmentIdentity();
+    syncTaskStatusIdentity();
     return operationsController.setIdentity(
       freshOperations() ? verifiedSupportUser : null, freshOperations() ? verifiedSessionToken : "");
   };
@@ -1254,6 +1261,177 @@ if (supportPortal) {
       ? "Finish verifying the current task assignment before opening another task." : "";
     if (!assignmentDialog.open) assignmentDialog.showModal();
     if (!blocked) assignmentController.openAssignmentTask(taskId);
+  });
+  // Status changes have their own versioned request lifecycle and survive Task access loss.
+  const taskStatusDialog = document.createElement("dialog");
+  taskStatusDialog.className = "support-assignment-dialog";
+  taskStatusDialog.dataset.supportTaskStatusDialog = "";
+  taskStatusDialog.setAttribute("aria-labelledby", "support-task-status-title");
+  taskStatusDialog.innerHTML = '<header class="support-assignment-dialog__header"><h2 id="support-task-status-title">Change task status</h2>' +
+    '<button type="button" class="sp-plain-btn" data-support-task-status-close>Close</button></header><div data-support-task-status-body></div>';
+  supportPortal.append(taskStatusDialog);
+  const taskStatusBody = taskStatusDialog.querySelector("[data-support-task-status-body]");
+  const taskStatusRecovery = document.createElement("section");
+  taskStatusRecovery.className = "support-task-status-recovery";
+  taskStatusRecovery.dataset.supportTaskStatusRecovery = "";
+  taskStatusRecovery.hidden = true; storageNotice.after(taskStatusRecovery);
+  let taskStatusTrigger = null, taskStatusFocusPending = false;
+  const statusTaskId = task => String(task?.erpTaskId || task?.id || "");
+  const freshTaskStatus = () => freshOperations() && verifiedSupportAccess.canChangeTaskStatus;
+  const syncTaskStatusScopeControls = ({ includeTaskCards = true } = {}) => {
+    // Conversation controls use the single combined scope lock below. These baselines
+    // apply only to other row surfaces, which never receive the conversation lock.
+    if (includeTaskCards) setTaskScopeReady(taskScopeReady, { syncStatusRows: false });
+    for (const control of supportPortal.querySelectorAll("[data-status-scope-disabled]")) {
+      if (!statusScopeUncertain.has(control.dataset.statusScopeTask)) {
+        control.disabled = control.dataset.statusScopeDisabled === "true";
+        delete control.dataset.statusScopeDisabled; delete control.dataset.statusScopeTask;
+      }
+    }
+    for (const id of statusScopeUncertain) {
+      const containers = [...supportPortal.querySelectorAll("[data-assignee-task-row]")]
+        .filter(node => node.dataset.assigneeTaskRow === id);
+      for (const button of supportPortal.querySelectorAll("[data-support-status-task], [data-admin-open-task], [data-staff-open-task]")) {
+        if (!button.closest("[data-task-card]") && (button.dataset.supportStatusTask || button.dataset.adminOpenTask || button.dataset.staffOpenTask) === id)
+          containers.push(button.closest("tr, .support-admin-personal-row, .sp-activity-item") || button);
+      }
+      for (const container of containers) for (const control of container.matches("button") ? [container] : container.querySelectorAll("button,input,select,textarea")) {
+        if (!Object.hasOwn(control.dataset, "statusScopeDisabled")) control.dataset.statusScopeDisabled = String(control.disabled);
+        control.dataset.statusScopeTask = id; control.disabled = true;
+      }
+    }
+  };
+  const refreshStatusWorkspace = () => {
+    if (!freshTaskStatus()) return;
+    void loadSupportOverview({ silent: true, force: true });
+  };
+  const removeStatusTaskAccess = taskId => {
+    statusScopeUncertain.delete(taskId);
+    taskReplyDrafts.delete(taskId); taskThreadRequests.get(taskId)?.cancellation.abort(); taskThreadRequests.delete(taskId);
+    supportTasks = supportTasks.filter(task => statusTaskId(task) !== taskId);
+    adminAssignmentTasks = adminAssignmentTasks.filter(task => statusTaskId(task) !== taskId);
+    personalTasks = personalTasks.filter(task => statusTaskId(task) !== taskId);
+    if (personalTaskOverview) personalTaskOverview = { ...personalTaskOverview, tasks: personalTasks,
+      ...(personalTaskOverview.catalog ? { catalog: { ...personalTaskOverview.catalog,
+        tasks: (personalTaskOverview.catalog.tasks || []).filter(task => statusTaskId(task) !== taskId) } } : {}) };
+    for (const card of tasksList?.querySelectorAll("[data-task-card]") || []) if (card.dataset.taskCard === taskId) card.remove();
+    for (const button of adminPanel.querySelectorAll("[data-admin-open-task]")) if (button.dataset.adminOpenTask === taskId)
+      (button.closest("tr, .support-admin-personal-row, .sp-activity-item") || button).remove();
+    renderPersonalTasks(); renderAssigneeInsights(); updateTaskFilterCounts(); applyTaskVisibility();
+    refreshStatusWorkspace();
+  };
+  const taskStatusController = createSupportTaskStatusController({
+    request: (path, options = {}) => {
+      if (!freshTaskStatus() || options.sessionToken !== verifiedSessionToken)
+        throw Object.assign(new Error("Your current staff status permission must be verified."), { status: 403 });
+      return apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false });
+    },
+    onChange: (state, meta = {}) => {
+      const allowed = freshTaskStatus() && state.authorized;
+      taskStatusRecovery.hidden = !allowed;
+      if (!allowed) {
+        taskStatusBody.replaceChildren(); taskStatusRecovery.replaceChildren(); taskStatusDialog.dataset.taskId = "";
+        taskStatusFocusPending = false; if (taskStatusDialog.open) taskStatusDialog.close(); return;
+      }
+      const expanded = taskStatusRecovery.querySelector("details")?.open;
+      const recoveryFocus = taskStatusRecovery.contains(document.activeElement) ? document.activeElement : null;
+      const receiptFocus = recoveryFocus?.dataset.taskStatusReceipt;
+      const recoveryAction = recoveryFocus?.hasAttribute("data-task-status-history-more") ? "data-task-status-history-more" :
+        recoveryFocus?.hasAttribute("data-task-status-history-refresh") ? "data-task-status-history-refresh" : "";
+      taskStatusRecovery.innerHTML = renderSupportTaskStatusRecovery(state);
+      if (expanded) taskStatusRecovery.querySelector("details").open = true;
+      if (recoveryFocus) {
+        const next = receiptFocus ? [...taskStatusRecovery.querySelectorAll("[data-task-status-receipt]")].find(node => node.dataset.taskStatusReceipt === receiptFocus) :
+          recoveryAction ? taskStatusRecovery.querySelector("[" + recoveryAction + "]") : taskStatusRecovery.querySelector("summary");
+        next?.focus({ preventScroll: true });
+      }
+      if (meta.recoveryOnly) return;
+      taskStatusDialog.dataset.taskId = state.taskId;
+      if (state.snapshot && !state.command && state.scopeReady && !state.taskDenied) {
+        statusScopeUncertain.delete(state.taskId); syncTaskStatusScopeControls();
+      }
+      if (meta.selectionOnly && taskStatusBody.querySelector("[data-task-status-command]")) {
+        taskStatusBody.querySelector("[data-task-status-command] button[type=submit]").disabled = !state.canSave;
+        return;
+      }
+      const focused = taskStatusBody.contains(document.activeElement) ? document.activeElement : null;
+      const focusName = focused?.name;
+      taskStatusBody.innerHTML = renderSupportTaskStatusDialog(state);
+      if (taskStatusDialog.open && !state.busy) {
+        if (taskStatusFocusPending || focusName) {
+          const next = taskStatusBody.querySelector('[name="status"]:not(:disabled)') ||
+            taskStatusBody.querySelector("[data-task-status-check]:not(:disabled)") || taskStatusBody.querySelector("[data-task-status-reload]:not(:disabled)");
+          next?.focus({ preventScroll: true }); taskStatusFocusPending = false;
+        }
+      }
+    },
+    onAccessLost: error => { if (freshOperations()) handleSupportAccessLost(error, "Your status-change permissions changed. Verifying your workspace."); },
+    onTaskAccessLost: removeStatusTaskAccess,
+    onTaskScopeUnknown: taskId => { statusScopeUncertain.add(taskId); syncTaskStatusScopeControls(); refreshStatusWorkspace(); },
+    onSettled: () => {
+      if (!freshTaskStatus()) return;
+      refreshStatusWorkspace();
+      if (operationsController.getState().time) void operationsController.refreshTime();
+    },
+  });
+  const syncTaskStatusIdentity = () => {
+    const allowed = freshTaskStatus(), previously = taskStatusController.getState();
+    const ready = taskStatusController.setIdentity(allowed ? verifiedSupportUser : null, allowed ? verifiedSessionToken : "");
+    if (ready && !previously.authorized && !taskStatusController.getState().recoveryBusy) void taskStatusController.loadRecovery();
+    return ready;
+  };
+  taskStatusDialog.querySelector("[data-support-task-status-close]").addEventListener("click", () => taskStatusDialog.close());
+  taskStatusDialog.addEventListener("close", () => {
+    taskStatusFocusPending = false; if (!freshTaskStatus()) return;
+    const id = taskStatusDialog.dataset.taskId;
+    const fallback = [...supportPortal.querySelectorAll("[data-support-status-task]")].find(button =>
+      button.dataset.supportStatusTask === id && !button.disabled && button.getClientRects().length);
+    const target = taskStatusTrigger?.isConnected && !taskStatusTrigger.disabled && taskStatusTrigger.getClientRects().length ? taskStatusTrigger :
+      fallback || taskStatusRecovery.querySelector("summary");
+    target?.focus({ preventScroll: true });
+  });
+  taskStatusDialog.addEventListener("change", event => {
+    if (event.target.name === "status" && syncTaskStatusIdentity()) taskStatusController.selectStatus(event.target.value);
+  });
+  taskStatusDialog.addEventListener("submit", event => {
+    if (!event.target.matches("[data-task-status-command]")) return;
+    event.preventDefault(); if (syncTaskStatusIdentity()) void taskStatusController.save();
+  });
+  taskStatusDialog.addEventListener("click", event => {
+    if (!syncTaskStatusIdentity()) return;
+    const check = event.target.closest("[data-task-status-check]");
+    if (check && !check.disabled) void taskStatusController.checkResult(check.dataset.taskStatusCheck);
+    if (event.target.closest("[data-task-status-reload]:not(:disabled)")) {
+      taskStatusFocusPending = true; void taskStatusController.openTask(taskStatusController.getState().taskId);
+    }
+  });
+  taskStatusRecovery.addEventListener("click", event => {
+    if (!syncTaskStatusIdentity()) return;
+    if (event.target.closest("[data-task-status-history-refresh]:not(:disabled)")) void taskStatusController.loadRecovery();
+    if (event.target.closest("[data-task-status-history-more]:not(:disabled)")) void taskStatusController.loadRecovery({ more: true });
+    const button = event.target.closest("[data-task-status-receipt]:not(:disabled)");
+    if (button) {
+      taskStatusTrigger = button; taskStatusFocusPending = true;
+      if (!taskStatusDialog.open) taskStatusDialog.showModal();
+      void taskStatusController.checkResult(button.dataset.taskStatusReceipt);
+    }
+  });
+  supportPortal.addEventListener("click", event => {
+    const button = event.target.closest("[data-support-status-task]");
+    if (!button || button.disabled || !freshTaskStatus()) return;
+    const taskId = button.dataset.supportStatusTask;
+    const catalog = supportMyTaskCatalog(personalTaskOverview), inCard = Boolean(button.closest("[data-task-card]"));
+    const personalSurface = Boolean(button.closest('[data-support-view="my-tasks"], .support-admin-personal-row'));
+    const row = personalSurface ? personalTasks.find(task => statusTaskId(task) === taskId) :
+      inCard ? supportTasks.find(task => statusTaskId(task) === taskId) : adminAssignmentTasks.find(task => statusTaskId(task) === taskId);
+    const actionable = !statusScopeUncertain.has(taskId) && (personalSurface ? !personalTaskLoading && !personalTaskError &&
+      supportTaskCatalogActionable(catalog) && catalog.erpSite === verifiedSupportUser.erpSite && catalog.erpUser === verifiedSupportUser.erpUser :
+      inCard ? taskScopeReady : verifiedSupportAccess.isAdmin);
+    if (!supportTaskStatusAction(row, { identity: verifiedSupportUser, actionable })) return;
+    event.preventDefault(); if (!syncTaskStatusIdentity()) return;
+    taskStatusTrigger = button; taskStatusFocusPending = true;
+    if (!taskStatusDialog.open) taskStatusDialog.showModal();
+    if (!taskStatusController.getState().busy) void taskStatusController.openTask(taskId);
   });
   const timeFormKinds = { "data-time-start": "SINGLE", "data-time-shared-start": "SHARED",
     "data-time-independent-start": "INDEPENDENT", "data-time-manual-save": "MANUAL" };
@@ -2039,23 +2217,24 @@ if (supportPortal) {
     taskReplyDrafts.set(taskId, { text, generation: clientDraftGeneration,
       version: (previous?.version || 0) + (previous?.text === text ? 0 : 1) });
   };
-  const setTaskScopeReady = ready => {
-    if (!ready && taskScopeReady) {
-      const focused = document.activeElement;
-      if (tasksList?.contains(focused) && focused.matches("[data-task-reply-form] textarea"))
-        taskScopeFocus = { element: focused, generation: clientDraftGeneration,
-          selection: [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] };
-    }
+  const setTaskScopeReady = (ready, { syncStatusRows = true } = {}) => {
+    const focused = document.activeElement;
+    if (tasksList?.contains(focused) && focused.matches("[data-task-reply-form] textarea") && !focused.disabled &&
+        (!ready || statusScopeUncertain.has(focused.closest("[data-task-card]")?.dataset.taskCard)))
+      taskScopeFocus = { element: focused, generation: clientDraftGeneration,
+        selection: [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] };
     taskScopeReady = Boolean(ready);
     for (const control of tasksList?.querySelectorAll("button,input,select,textarea") || []) {
-      if (control.hasAttribute("data-task-thread-toggle")) continue;
-      if (!taskScopeReady) {
+      const unknown = statusScopeUncertain.has(control.closest("[data-task-card]")?.dataset.taskCard);
+      const toggle = control.hasAttribute("data-task-thread-toggle");
+      const blocked = unknown || !taskScopeReady && !toggle;
+      if (blocked) {
         if (!Object.hasOwn(control.dataset, "taskScopeDisabled")) control.dataset.taskScopeDisabled = String(control.disabled);
         control.disabled = true;
       } else if (Object.hasOwn(control.dataset, "taskScopeDisabled")) {
         control.disabled = control.dataset.taskScopeDisabled === "true"; delete control.dataset.taskScopeDisabled;
       }
-      if (taskScopeReady) {
+      if (!blocked) {
         const state = taskThreadRequests.get(control.closest("[data-task-thread]")?.dataset.taskThread);
         if (state && (control.matches("[data-task-reply-form] button[type=submit]") || control.hasAttribute("data-task-conversation-retry"))) control.disabled = state.replyBusy;
         if (state && control.hasAttribute("data-task-attachments-refresh")) control.disabled = state.attachmentsLoading;
@@ -2063,7 +2242,8 @@ if (supportPortal) {
       }
     }
     if (tasksList) tasksList.setAttribute("aria-busy", String(!taskScopeReady));
-    if (taskScopeReady && taskScopeFocus) {
+    if (syncStatusRows) syncTaskStatusScopeControls({ includeTaskCards: false });
+    if (taskScopeReady && taskScopeFocus && !statusScopeUncertain.has(taskScopeFocus.element.closest("[data-task-card]")?.dataset.taskCard)) {
       const saved = taskScopeFocus; taskScopeFocus = null;
       if (saved.generation === clientDraftGeneration && saved.element.isConnected && !saved.element.disabled &&
           activeSupportTabName === "tasks" && !saved.element.closest("[data-task-card]")?.hidden &&
@@ -2227,6 +2407,8 @@ if (supportPortal) {
         '<div class="support-task-card__actions">' +
           '<button class="support-thread-toggle" type="button" data-task-thread-toggle="' + escapeText(taskId) + '" aria-expanded="false">Conversation &amp; activity</button>' +
           renderSupportTaskAssignmentAction(task, { isAdmin: freshOperations() && verifiedSupportAccess.isAdmin }) +
+          renderSupportTaskStatusAction(task, { identity: freshTaskStatus() ? verifiedSupportUser : null,
+            actionable: !statusScopeUncertain.has(String(taskId)) }) +
         '</div>' +
         '<section class="support-task-thread" data-task-thread="' + escapeText(taskId) + '" hidden></section>' +
       '</article>';
@@ -2254,7 +2436,7 @@ if (supportPortal) {
     empty.hidden = count > 0;
     empty.textContent = supportTasks.length ? "No tasks match the current search and status filter." : "No tasks found for this account.";
   };
-  const renderTasks = (tasks = supportTasks, { authoritative = false, loading = false } = {}) => {
+  const renderTasks = (tasks = supportTasks, { authoritative = false, loading = false, scopeVerified = false } = {}) => {
     // A partial read may still explicitly revoke a particular Task; that evidence wins immediately.
     const revoked = new Set((Array.isArray(tasks) ? tasks : []).filter(task => task.available === false)
       .map(task => String(task.erpTaskId || task.id)));
@@ -2262,14 +2444,20 @@ if (supportPortal) {
     for (const id of revoked) {
       taskReplyDrafts.delete(id); taskThreadRequests.get(id)?.cancellation.abort(); taskThreadRequests.delete(id);
       rendered.get(id)?.remove();
+      taskStatusController.setTaskScope(id, false, true);
     }
     if (loading) {
       supportTasks = supportTasks.filter(task => !revoked.has(String(task.erpTaskId || task.id)));
+      taskStatusController.setTaskScope(taskStatusController.getState().taskId, false);
       setTaskScopeReady(false); updateTaskFilterCounts(); applyTaskVisibility(); return;
     }
     supportTasks = Array.isArray(tasks) ? tasks : [];
     const readable = supportTasks.filter(task => task.available !== false);
     const ids = new Set(readable.map(task => String(task.erpTaskId || task.id)));
+    // Navigating an already-rendered list is not fresh evidence that UNKNOWN access recovered.
+    if (scopeVerified) for (const id of ids) statusScopeUncertain.delete(id);
+    const statusTask = taskStatusController.getState().taskId;
+    if (scopeVerified && statusTask) taskStatusController.setTaskScope(statusTask, ids.has(statusTask), authoritative && !ids.has(statusTask));
     if (authoritative) for (const id of taskReplyDrafts.keys()) if (!ids.has(id)) taskReplyDrafts.delete(id);
     for (const [id, state] of taskThreadRequests) if (!ids.has(id)) {
       if (!authoritative && !revoked.has(id)) rememberTaskReply(id, state.container.querySelector("[data-task-reply-form] [name=message]"));
@@ -2287,6 +2475,8 @@ if (supportPortal) {
       const fresh = template.content.firstElementChild, card = existing.get(id);
       if (!card) { tasksList.append(fresh); existing.set(id, fresh); continue; }
       const thread = card.querySelector("[data-task-thread]");
+      const threadStatus = thread?.querySelector(".support-thread-status");
+      if (threadStatus) threadStatus.textContent = task.stage || task.status || "";
       for (const child of [...card.children]) if (child !== thread) child.remove();
       card.prepend(...[...fresh.children].filter(child => !child.hasAttribute("data-task-thread")));
       const toggle = card.querySelector("[data-task-thread-toggle]");
@@ -2309,7 +2499,7 @@ if (supportPortal) {
     const thread = event.target.closest("[data-task-thread]");
     if (!thread) return;
     const state = taskThreadRequests.get(thread.dataset.taskThread);
-    if (!taskScopeReady || !taskRequestCurrent(state)) return;
+    if (!taskScopeReady || statusScopeUncertain.has(state?.taskId) || !taskRequestCurrent(state)) return;
     if (event.target.closest("[data-task-attachments-refresh]")) { await loadTaskAttachments(state); return; }
     if (event.target.closest("[data-task-conversation-retry]")) { if (state.replyBusy) return; await loadTaskThread(state.taskId, thread, { force: true }); return; }
     if (event.target.closest("[data-task-attachments-more]")) { state.visibleAttachmentCount += 50; renderTaskAttachments(state); return; }
@@ -2368,7 +2558,7 @@ if (supportPortal) {
     if (!form) return;
     event.preventDefault();
     const taskId = form.dataset.taskId, state = taskThreadRequests.get(taskId);
-    if (!taskScopeReady || !taskRequestCurrent(state) || state.replyBusy) return;
+    if (!taskScopeReady || statusScopeUncertain.has(taskId) || !taskRequestCurrent(state) || state.replyBusy) return;
     const textarea = form.elements.message;
     const feedback = form.querySelector("[data-task-reply-feedback]");
     const submitButton = form.querySelector('button[type="submit"]');
@@ -2507,6 +2697,7 @@ if (supportPortal) {
     } else if (allowed && submitted) {
       assigneeReportsView.querySelector('[data-assignee-task-filters] button[type="submit"]')?.focus({ preventScroll: true });
     }
+    syncTaskStatusScopeControls();
   };
   const applyAssigneeReportFilters = event => {
     if (!hasFreshAssigneeAccess()) return;
@@ -2573,6 +2764,7 @@ if (supportPortal) {
     const current = adminPanel.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
     const next = template.content.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
     if (current && next) current.replaceWith(next);
+    syncTaskStatusScopeControls();
   };
   const renderAdminOverview = (overview, personal) => {
     if (!verifiedSupportAccess.isAdmin) {
@@ -2590,6 +2782,7 @@ if (supportPortal) {
     dashboardView?.classList.add("is-admin-dashboard");
     adminPanel.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal, adminTaskFilters);
     markPersonalLoading(adminPanel, personal.loading);
+    syncTaskStatusScopeControls();
     if (incoming.length) {
       const message = incoming.length + " new support task(s): " +
         incoming.slice(0,3).map(t => (t.company||"") + " - " + t.title).join("; ");
@@ -2654,6 +2847,7 @@ if (supportPortal) {
   const renderPersonalTasks = () => {
     staffView.innerHTML = verifiedSupportAccess.isStaff
       ? renderSupportMyTasks(personalTaskOverview, verifiedSupportUser, personalTaskError, personalTaskFilters, personalTaskLoading, personalTimeState) : "";
+    syncTaskStatusScopeControls();
   };
   const applyStaffFilters = event => {
     if (!verifiedSupportAccess.isStaff || verifiedSessionToken !== getStoredAuthToken()) return;
@@ -2786,7 +2980,7 @@ if (supportPortal) {
     clientDraftGeneration++;
     for (const cancellation of supportDownloadControllers) cancellation.abort();
     supportDownloadControllers.clear();
-    closeTaskThreadRequests(); taskReplyDrafts.clear(); taskScopeReady = false; taskScopeFocus = null;
+    closeTaskThreadRequests(); taskReplyDrafts.clear(); statusScopeUncertain.clear(); taskScopeReady = false; taskScopeFocus = null;
     attachmentRecoveryRender++; attachmentRecoveryReferences = []; attachmentRecoveryBusy.clear();
     attachmentRecoveryPanel.hidden = true; attachmentRecoveryPanel.replaceChildren();
     clientTicketSubmitting = false;
@@ -2822,6 +3016,7 @@ if (supportPortal) {
     internalController.setIdentity(null, "");
     operationsController.setIdentity(null, "");
     assignmentController.setIdentity(null, "");
+    taskStatusController.clear();
     adminAssignmentTasks = [];
     reportsController.clear();
     commandController.clear(); commandSpeech.abort();
@@ -2970,6 +3165,8 @@ if (supportPortal) {
     renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks, {
       loading: access.kind === "Assignee" && (personalTaskLoading || Boolean(myTasksError) || !supportTaskCatalogActionable(taskCatalog)),
       authoritative: access.kind !== "Assignee" || taskCatalog?.complete === true,
+      scopeVerified: access.kind !== "Assignee" || !personalTaskLoading && !myTasksError && supportTaskCatalogActionable(taskCatalog) &&
+        taskCatalog.erpSite === currentUser.erpSite && taskCatalog.erpUser === currentUser.erpUser,
     });
     void refreshAttachmentRecoveries();
     if (needsLanding) devPulseNav.open = false;
@@ -3029,7 +3226,9 @@ if (supportPortal) {
     if (hasFreshAssigneeAccess()) {
       const taskCatalog = supportMyTaskCatalog(result.myTasks);
       renderTasks(personalTasks, { loading: Boolean(personalTaskError) || !supportTaskCatalogActionable(taskCatalog),
-        authoritative: taskCatalog?.complete === true });
+        authoritative: taskCatalog?.complete === true,
+        scopeVerified: !personalTaskError && supportTaskCatalogActionable(taskCatalog) &&
+          taskCatalog.erpSite === verifiedSupportUser.erpSite && taskCatalog.erpUser === verifiedSupportUser.erpUser });
     }
     // Reconcile only the Assignee conversation list. Admin all-task scope still comes from overview;
     // background personal completion must not activate a tab or rerender Time/forms.

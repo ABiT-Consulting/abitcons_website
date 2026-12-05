@@ -19,7 +19,7 @@ const unique = values => Array.isArray(values) && values.length > 0 && values.ev
 const inside = (path, root) => path === root || path.startsWith(root + sep);
 const loopback = address => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address);
 const allowedOperations = new Set(["INTERNAL_TASK_CREATE", "ASSIGN_ADD", "ASSIGN_REMOVE",
-  "DRAFT_TIME_CREATE", "STAFF_REPLY_CREATE", "TASK_NOTIFY_CREATE",
+  "DRAFT_TIME_CREATE", "STAFF_REPLY_CREATE", "TASK_NOTIFY_CREATE", "TASK_STATUS_UPDATE",
   "CLIENT_TASK_CREATE", "CLIENT_REPLY_CREATE", "CLIENT_ATTACHMENT_UPLOAD"]);
 
 function privatePath(path, directory = false) {

@@ -1,7 +1,7 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState,supportTaskAssignmentAction,renderSupportTaskAssignmentAction,supportAdminTaskSelection,renderSupportAdminTaskResults} from "../src/support-dashboard-ui.js";
+import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState,supportTaskAssignmentAction,renderSupportTaskAssignmentAction,supportAdminTaskSelection,renderSupportAdminTaskResults,supportTaskStatusAction,renderSupportTaskStatusAction} from "../src/support-dashboard-ui.js";
 
 const task={id:"TASK-SAMPLE",erpTaskId:"TASK-SAMPLE",title:"A task assigned to a developer",project:"PROJ-SAMPLE",company:"Sample Client",stage:"Working",assignedTo:"Developer One",assignedUsers:["dev@example.test"],priority:"High",deadline:"2026-11-05"};
 const overview={
@@ -206,4 +206,21 @@ test("Admin filter values survive dashboard refresh even when the current select
  const html=renderSupportAdminDashboard({...overview,...assignmentAdmin},assignmentAdmin,null,{company:"Old Company",status:"Completed",query:"missing"});
  assert.match(html,/<option value="Old Company" selected>/);assert.match(html,/<option value="Completed" selected>/);
  assert.match(html,/No tasks match these filters/);assert.doesNotMatch(html.split('<div data-admin-task-results>')[1].split('</table>')[0],/data-admin-open-task="TASK-SAMPLE"/);
+});
+
+
+test("Task status actions require canonical current Staff capability and exact assignment for ordinary Assignees",()=>{
+ const worker={accountKind:"Staff",roles:["Assignee"],capabilities:["staff:tasks:read","staff:task:status"],erpSite:"https://fixture.example.test",erpUser:"dev@example.test"};
+ const manager={...worker,erpUser:"admin@example.test",roles:["Assignee","Admin"],capabilities:[...worker.capabilities,"admin:manage"]};
+ assert.equal(supportTaskStatusAction(task,{identity:worker}).taskId,task.id);
+ assert.equal(supportTaskStatusAction({...task,assignedUsers:[],assignedTo:"someone@example.test"},{identity:worker}),null);
+ assert.equal(supportTaskStatusAction({...task,stage:"Completed",assignedUsers:[],assignedTo:""},{identity:manager}).taskId,task.id);
+ for(const identity of [null,{...worker,capabilities:["staff:tasks:read"]},{...worker,accountKind:"Client",roles:["Client"]},
+   {...manager,roles:["Assignee"]},{...worker,roles:["Assignee","Client"]}]) assert.equal(supportTaskStatusAction(task,{identity}),null);
+ assert.equal(supportTaskStatusAction(task,{identity:worker,actionable:false}),null);
+ assert.equal(supportTaskStatusAction({...task,available:false},{identity:manager}),null);
+ const escaped=renderSupportTaskStatusAction({...task,id:'TASK-"quoted',erpTaskId:'TASK-"quoted'},{identity:manager});
+ assert.match(escaped,/data-support-status-task="TASK-&quot;quoted"/);assert.doesNotMatch(escaped,/taskId.*select/);
+ const filtered=renderSupportAdminTaskResults([task],{query:"developer"},true,manager);
+ assert.match(filtered,/data-support-status-task="TASK-SAMPLE"/);
 });

@@ -290,7 +290,7 @@ html.support-host .support-admin-personal-row > .sp-row-action { flex: 0 0 auto;
 .support-assignment-dialog::backdrop { background: #12223d70; }
 .support-assignment-dialog__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--sp-line, #d7e1ef); }
 .support-assignment-dialog__header h2 { margin: 0; font-size: 1.35rem; color: inherit; }
-.support-assignment-dialog [data-support-assignment-body] { padding: 24px; }
+.support-assignment-dialog :is([data-support-assignment-body], [data-support-task-status-body]) { padding: 24px; }
 .support-assignment-dialog__notice { margin: 16px 24px 0; padding: 12px 14px; border-radius: 10px; background: #fff8e8; color: #674c18; line-height: 1.5; }
 .support-assignment-dialog .sp-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .support-assignment-dialog h3 { margin: 0 0 6px; font-size: 1.1rem; color: inherit; overflow-wrap: anywhere; }
@@ -307,7 +307,7 @@ html.support-host .support-admin-personal-row > .sp-row-action { flex: 0 0 auto;
 .support-assignment-dialog .support-staff-notice details { margin-top: 8px; }
 @media (max-width:600px) {
   .support-assignment-dialog { width: calc(100% - 24px); max-width: calc(100% - 24px); max-height: calc(100dvh - 24px); border-radius: 14px; }
-  .support-assignment-dialog__header, .support-assignment-dialog [data-support-assignment-body] { padding: 18px; }
+  .support-assignment-dialog__header, .support-assignment-dialog :is([data-support-assignment-body], [data-support-task-status-body]) { padding: 18px; }
   .support-assignment-dialog__notice { margin-inline: 18px; }
   .support-assignment-dialog :is(select, input:not([type=hidden])) { font-size: 16px; }
   html.support-host .support-admin-personal-row { flex-wrap: wrap; gap: 4px; padding-bottom: 10px; }
@@ -341,3 +341,12 @@ html.support-host #support-portal[data-support-staff="true"] .support-app-nav {
     overflow-y: visible;
   }
 }
+
+/* Task-status recovery remains available after an assignment closes. */
+.support-task-status-recovery { margin: 0 0 18px; padding: 14px 18px; border: 1px solid var(--sp-line, #d7e1ef); border-radius: 12px; background: var(--sp-card, #fff); color: var(--sp-ink, #12223d); overflow-wrap: anywhere; }
+.support-task-status-recovery summary { cursor: pointer; font-weight: 650; min-height: 28px; }
+.support-task-status-recovery p, .support-task-status-recovery li { font-size: .86rem; line-height: 1.6; }
+.support-task-status-recovery ul { padding-inline-start: 20px; }
+.support-task-status-recovery li + li { margin-top: 12px; }
+.support-task-status-recovery button { min-height: 40px; margin: 4px 4px 4px 0; }
+.support-task-status-recovery :focus-visible { outline: 3px solid var(--sp-accent, #2563eb); outline-offset: 2px; }

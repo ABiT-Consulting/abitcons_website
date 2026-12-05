@@ -131,3 +131,63 @@ test("scope expiry and caller mutation cannot silently extend native authority",
   assert.throws(() => policy.assertMutation(f.add(TASK, { actorUserId: "outside@fixture.test" })),
     { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
 });
+
+const STATUS_REQUEST = "8f2c7a52-9658-44b4-b37c-c5e37c8ba0c9";
+const statusEvent = (f, { proofPatch = {}, bodyPatch = {}, intentPatch = {}, eventPatch = {} } = {}) => {
+  const statusIntent = { status: "Completed", expectedStatus: "Working",
+    expectedModified: "2026-12-05 12:14:32.123456", ...intentPatch };
+  const body = { status: statusIntent.status, modified: statusIntent.expectedModified, ...bodyPatch };
+  const method = "PUT", path = "/api/resource/Task/" + encodeURIComponent(TASK);
+  const provenance = f.mint({ operation: "TASK_STATUS_UPDATE", actorUserId: ACTOR, company: COMPANY,
+    projectIds: [PROJECT], taskRefs: [{ taskId: TASK, projectId: PROJECT }], targetUserIds: [ACTOR],
+    relatedUserIds: [OTHER], requestId: STATUS_REQUEST, statusIntent, method, path, body, ...proofPatch });
+  return { method, path, body, provenance, ...eventPatch };
+};
+test("Task status update requires an explicit operation review and exact frozen status/version intent", t => {
+  const unapproved = fixture(t);
+  assert.throws(() => unapproved.policy.assertMutation(statusEvent(unapproved)), { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+  const approved = fixture(t, { allowedOperations: ["TASK_STATUS_UPDATE"] });
+  const event = statusEvent(approved);
+  assert.equal(approved.policy.assertMutation(event).operation, "TASK_STATUS_UPDATE");
+  assert.equal(Object.isFrozen(event.provenance.statusIntent), true);
+  assert.throws(() => { event.provenance.statusIntent.status = "Open"; }, TypeError);
+  assert.equal(event.body.modified, "2026-12-05 12:14:32.123456");
+  assert.deepEqual(unapproved.policy.summary.allowedOperations,
+    ["INTERNAL_TASK_CREATE", "ASSIGN_ADD", "ASSIGN_REMOVE", "DRAFT_TIME_CREATE"]);
+});
+test("Task status provenance rejects altered native revision, payload, route, recipients and company", t => {
+  const f = fixture(t, { allowedOperations: ["TASK_STATUS_UPDATE"] });
+  for (const patch of [
+    { bodyPatch: { status: "Open" } }, { bodyPatch: { modified: "2026-12-05 12:14:33.123456" } },
+    { bodyPatch: { project: "OTHER" } }, { bodyPatch: { description: "tampered" } },
+    { bodyPatch: { modified: undefined } }, { intentPatch: { expectedModified: "2026-12-05T12:14:32Z" } },
+    { intentPatch: { status: " Completed" } }, { intentPatch: { expectedStatus: "" } },
+    { proofPatch: { statusIntent: null } }, { proofPatch: { statusIntent: { status: "Completed", expectedStatus: "Working", expectedModified: "2026-12-05 12:14:32", extra: true } } },
+    { proofPatch: { requestId: "not-a-uuid" } }, { proofPatch: { requestId: STATUS_REQUEST.toUpperCase() } },
+    { proofPatch: { targetUserIds: [OTHER] } }, { proofPatch: { company: "OTHER-COMPANY" } },
+    { proofPatch: { actorUserId: "outside@fixture.test" } },
+    { proofPatch: { relatedUserIds: ["outside@fixture.test"] } },
+    { eventPatch: { method: "PATCH" } }, { eventPatch: { path: "/api/resource/Task/OTHER" } },
+    { eventPatch: { path: "/api/resource/Task/" + TASK + "?run_method=delete" } },
+    { proofPatch: { taskRefs: [] } },
+    { proofPatch: { projectIds: [PROJECT, "OTHER-PROJECT"] } },
+  ]) assert.throws(() => f.policy.assertMutation(statusEvent(f, patch)),
+    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" }, JSON.stringify(patch));
+  const event = statusEvent(f);
+  assert.throws(() => f.policy.assertMutation({ ...event, provenance: structuredClone(event.provenance) }),
+    { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+});
+test("Task status cannot use collection POST or reference a Task outside reviewed DEV records", t => {
+  const f = fixture(t, { allowedOperations: ["TASK_STATUS_UPDATE"] });
+  const body = { status: "Working", modified: "2026-12-05 12:14:32" };
+  const statusIntent = { status: "Working", expectedStatus: "Open", expectedModified: body.modified };
+  for (const taskId of [TASK, "TASK-UNRELATED"]) {
+    const method = taskId === TASK ? "POST" : "PUT";
+    const path = taskId === TASK ? "/api/resource/Task/" : "/api/resource/Task/" + taskId;
+    const provenance = f.mint({ operation: "TASK_STATUS_UPDATE", actorUserId: ACTOR, company: COMPANY,
+      projectIds: [PROJECT], taskRefs: [{ taskId, projectId: PROJECT }], targetUserIds: [ACTOR],
+      requestId: STATUS_REQUEST, method, path, statusIntent, body });
+    assert.throws(() => f.policy.assertMutation({ method, path, body, provenance }),
+      { code: "SUPPORT_DEV_NATIVE_SCOPE_DENIED" });
+  }
+});

@@ -6,6 +6,7 @@ import { createSupportReportRoutes } from "./support-report-routes.js";
 import { createSupportMessagingRoutes } from "./support-messaging-routes.js";
 import { createSupportTimeRoutes } from "./support-time-routes.js";
 import { createSupportAssignmentRoutes } from "./support-assignment-routes.js";
+import { createSupportTaskStatusRoutes } from "./support-task-status-routes.js";
 import { createSupportClientIntakeRoutes } from "./support-client-intake-routes.js";
 import { createSupportInternalRoutes } from "./support-internal-routes.js";
 import { createSupportApplicationRoutes } from "./support-application-routes.js";
@@ -30,6 +31,7 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
   const messagingRoutes = createSupportMessagingRoutes({ service, sendJson });
   const timeRoutes = createSupportTimeRoutes({ service, sendJson, readJsonBody });
   const assignmentRoutes = createSupportAssignmentRoutes({ service, sendJson, readJsonBody });
+  const taskStatusRoutes = createSupportTaskStatusRoutes({ service, sendJson, readJsonBody });
   const clientIntakeRoutes = createSupportClientIntakeRoutes({ service, sendJson, readJsonBody });
   const applicationRoutes = createSupportApplicationRoutes({ service, sendJson, readJsonBody });
   const internalRoutes = createSupportInternalRoutes({ service, sendJson, readJsonBody });
@@ -46,6 +48,7 @@ export function createSupportV2Routes({ service, sendJson, readJsonBody }) {
     }
     if (await clientIntakeRoutes(request, response, url)) return true;
     if (await assignmentRoutes(request, response, url)) return true;
+    if (await taskStatusRoutes(request, response, url)) return true;
     if (await timeRoutes(request, response, url)) return true;
     if (await reportRoutes(request, response, url)) return true;
     if (await commandRoutes(request, response, url)) return true;

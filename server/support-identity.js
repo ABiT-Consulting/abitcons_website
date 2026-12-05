@@ -15,6 +15,7 @@ export const SUPPORT_CAPABILITIES = Object.freeze({
   CLIENT_REPLY: "client:task:reply",
   STAFF_TASKS: "staff:tasks:read",
   STAFF_CREATE: "staff:task:create",
+  STAFF_STATUS: "staff:task:status",
   OWN_TIME: "staff:time:record",
   ADMIN: "admin:manage",
   ADMIN_NOTIFY: "admin:task:notify",
@@ -28,6 +29,7 @@ const CLIENT_CAPABILITIES = Object.freeze([
 const STAFF_CAPABILITIES = Object.freeze([
   SUPPORT_CAPABILITIES.STAFF_TASKS,
   SUPPORT_CAPABILITIES.STAFF_CREATE,
+  SUPPORT_CAPABILITIES.STAFF_STATUS,
   SUPPORT_CAPABILITIES.OWN_TIME,
 ]);
 const ADMIN_CAPABILITIES = Object.freeze([

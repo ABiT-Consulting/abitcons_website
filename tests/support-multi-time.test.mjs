@@ -613,3 +613,87 @@ test("shared active-clock proof is issued before binding while matching replay r
   });
   assert.equal(shared.store.db.prepare("SELECT COUNT(*) AS n FROM support_multi_time_bindings").get().n, 1);
 });
+
+function statusInterlock(f) {
+  const generations=new Map(), fences=new Set(), control={afterValidation:null};
+  const fail=()=>{throw Object.assign(Error("Synthetic Task status generation changed"),{status:409,code:"TASK_STATUS_REVIEW_REQUIRED"});};
+  const capture=taskId=>{if(fences.has(taskId))fail();return Object.freeze({taskId,generation:generations.get(taskId)||0});};
+  f.providers.captureTaskStatusGuard=capture;
+  f.providers.assertTaskStatusGuard=(taskId,guard)=>{const current=capture(taskId);if(!guard||guard.taskId!==taskId||guard.generation!==current.generation)fail();};
+  f.providers.assertLocalWriter=()=>({verified:f.state.writer,exclusive:f.state.writer,previousWriterFenced:f.state.writer,
+    erpSite:SITE,ledgerId:"multi-fixture-ledger",writerId:"support-v2"});
+  const original=f.providers.validate;
+  f.providers.validate=async(scope,meta)=>{
+    const guard=["start","resume","manual"].includes(meta.stage)?capture(meta.taskId):null;
+    const proof=await original(scope,meta);
+    if(control.afterValidation)await control.afterValidation(meta);
+    return guard?{...proof,taskStatusGuard:guard}:proof;
+  };
+  control.acquire=taskId=>{generations.set(taskId,(generations.get(taskId)||0)+1);fences.add(taskId);};
+  control.release=taskId=>{generations.set(taskId,(generations.get(taskId)||0)+1);fences.delete(taskId);};
+  return control;
+}
+
+test("status idle proof detects Shared members and pending manual work across owners without changing them",async t=>{
+  const f=fixture(t);statusInterlock(f);const {timer,multi}=f.build(),other={...SCOPE,erpUser:"other-owner@fixture.test"};
+  const target={taskId:task(1).taskId,projectId:task(1).projectId,company:f.state.company};
+  const row=await multi.startShared(other,sharedInput());
+  const before=copy(f.store.db.prepare("SELECT * FROM shared_sessions WHERE id=?").get(row.id));
+  assert.throws(()=>timer.assertTaskStatusIdle(SCOPE,target),{code:"TASK_STATUS_TIME_PENDING"});
+  assert.deepEqual(copy(f.store.db.prepare("SELECT * FROM shared_sessions WHERE id=?").get(row.id)),before);
+  assert.equal(timer.assertTaskStatusIdle(SCOPE,{...target,taskId:"UNRELATED-TASK"}).noUnresolvedTime,true);
+  f.advance(60000);await multi.stopShared(other,row.id);
+  assert.equal(timer.assertTaskStatusIdle(SCOPE,target).noUnresolvedTime,true);
+  f.state.historical=false;
+  await assert.rejects(()=>multi.manual(other,f.manualInput()),{status:409});
+  assert.throws(()=>timer.assertTaskStatusIdle(SCOPE,target),{code:"TASK_STATUS_TIME_PENDING"});
+  assert.equal(f.state.posted.length,1);
+});
+test("Shared Start and Resume enforce every member's generation at the final synchronous commit",async t=>{
+  for(const action of ["start","resume"])await t.test(action,async child=>{
+    const f=fixture(child),guard=statusInterlock(f),{timer,multi}=f.build();let row;
+    if(action==="resume"){row=await multi.startShared(SCOPE,sharedInput());f.advance(60000);await multi.pauseShared(SCOPE,row.id);}
+    const entered=deferred(),release=deferred();
+    guard.afterValidation=async meta=>{if(meta.stage===action&&meta.taskId===task(2).taskId){entered.resolve();await release.promise;}};
+    const work=action==="start"?multi.startShared(SCOPE,sharedInput()):multi.resumeShared(SCOPE,row.id);await entered.promise;
+    guard.acquire(task(1).taskId);guard.release(task(1).taskId);
+    const rejected=assert.rejects(()=>work,{code:"TASK_STATUS_REVIEW_REQUIRED"});release.resolve();await rejected;
+    if(action==="start")assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM shared_sessions").get().n,0);
+    else assert.equal(f.store.db.prepare("SELECT status FROM shared_sessions WHERE id=?").get(row.id).status,"paused");
+    assert.equal(f.state.posted.length,0);assert.equal(timer.supportsTaskStatusInterlock,true);
+  });
+});
+test("manual intake cannot appear behind a status fence and an old validation cannot create a SaveIntent after release",async t=>{
+  const f=fixture(t),guard=statusInterlock(f),{timer,multi}=f.build(),input=f.manualInput();
+  guard.acquire(task(1).taskId);
+  await assert.rejects(()=>multi.manual(SCOPE,input),{code:"TASK_STATUS_REVIEW_REQUIRED"});
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM support_manual_intakes").get().n,0);
+  guard.release(task(1).taskId);
+  const entered=deferred(),release=deferred();
+  guard.afterValidation=async meta=>{if(meta.stage==="manual"&&meta.taskId===task(2).taskId){entered.resolve();await release.promise;}};
+  const work=multi.manual(SCOPE,input);await entered.promise;
+  assert.throws(()=>timer.assertTaskStatusIdle(SCOPE,{...task(1),company:f.state.company}),{code:"TASK_STATUS_TIME_PENDING"});
+  guard.acquire(task(1).taskId);guard.release(task(1).taskId);
+  const rejected=assert.rejects(()=>work,{code:"TASK_STATUS_REVIEW_REQUIRED"});release.resolve();await rejected;
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM support_timer_saves").get().n,0);
+  assert.equal(f.store.db.prepare("SELECT state FROM support_manual_intakes").get().state,"BLOCKED");
+  assert.equal(f.state.posted.length,0);
+  guard.afterValidation=null;
+  const result=await multi.manual(SCOPE,input);assert.equal(result.status,"completed");assert.equal(f.state.posted.length,1);
+});
+test("unknown or oversized Shared/manual selection cannot produce a false empty-time proof",async t=>{
+  for(const kind of ["shared","manual","oversized"])await t.test(kind,async child=>{
+    const f=fixture(child);statusInterlock(f);const {timer,multi}=f.build();
+    if(kind==="shared"){
+      const row=await multi.startShared(SCOPE,sharedInput());
+      f.store.db.exec("DROP TRIGGER support_multi_shared_selection_immutable");
+      f.store.db.prepare("UPDATE shared_sessions SET tasks_json='invalid' WHERE id=?").run(row.id);
+    }else{
+      f.state.historical=false;await assert.rejects(()=>multi.manual(SCOPE,f.manualInput()));
+      f.store.db.exec("DROP TRIGGER support_manual_intake_immutable");
+      f.store.db.prepare("UPDATE support_manual_intakes SET payload_json=?").run(kind==="manual"?"{}":"x".repeat(65537));
+    }
+    assert.throws(()=>timer.assertTaskStatusIdle(SCOPE,{...task(8),company:f.state.company}),{code:"TASK_STATUS_TIME_UNVERIFIED"});
+    assert.equal(f.state.posted.length,0);
+  });
+});

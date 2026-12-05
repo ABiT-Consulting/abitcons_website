@@ -395,7 +395,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         if (existing.mode !== "SHARED" || existing.payload_hash !== sha(input)) fail(409, "This time request has different frozen details.");
         return current.row(existing.session_id, scope.erpUser);
       }
-      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
+      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment, proof.taskStatusGuard);
       rejectActive();
       const result = callback();
       insertBinding(scope, result.id, "SHARED", input, details);
@@ -429,7 +429,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     target.transaction = callback => store.transaction(() => {
       assertLocalMutation(scope);
       timer.assertAssignmentResumeAllowed(scope, id);
-      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment);
+      for (const proof of details.proof) timer.assertAssignmentEligibility(scope, proof.taskId, proof.assignment, proof.taskStatusGuard);
       const result = callback();
       db.prepare("UPDATE shared_sessions SET ended_ms=NULL,error_code=NULL WHERE id=? AND user=? AND status='running'")
         .run(id, scope.erpUser);
@@ -537,8 +537,14 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       } else if (save(scope, existing.session_id)) await writer.reconcile(scope, existing.session_id, callbacks(scope, existing));
       return dto(scope, existing);
     }
+    // Capture before registration, not after native validation: a new intake
+    // must not appear behind a status operation's all-owner idle scan.
+    const intakeGuards = input.tasks.map(task => ({
+      taskId: task.taskId, guard: timer.captureTaskStatusGuard(scope, task.taskId),
+    }));
     store.transaction(() => {
       assertLocalMutation(scope);
+      for (const item of intakeGuards) timer.assertTaskStatusGuard(scope, item.taskId, item.guard);
       const queued = manualIntake(scope, input.requestId);
       if (queued && queued.payload_hash !== sha(input)) fail(409, "This manual request has different frozen details.");
       if (!queued) db.prepare("INSERT INTO support_manual_intakes VALUES(?,?,?,?,?,'PENDING_VALIDATION',NULL,?,?)")
@@ -559,6 +565,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         return;
       }
       checkLocalOverlap(scope, input.fromMs, input.toMs, input.requestId);
+      for (const proof of details.proof) timer.assertTaskStatusGuard(scope, proof.taskId, proof.taskStatusGuard);
       insertBinding(scope, sessionId, "MANUAL", input, details);
       db.prepare("INSERT INTO shared_manual_requests(user,request_key,payload_hash,status,updated_ms,tasks_json,started_ms,ended_ms) " +
         "VALUES(?,?,?,'pending',?,?,?,?)").run(scope.erpUser, input.requestId, sha(input), now(),

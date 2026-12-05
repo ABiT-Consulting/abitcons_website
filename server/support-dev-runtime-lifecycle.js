@@ -13,6 +13,25 @@ export function createSupportDevRuntimeLifecycle({ runtime, service, server, clo
   const finalize = () => {
     if (closed || !stopping || !httpClosed || activeRequests || receipt?.verified !== true) return;
     try {
+      // The HTTP drain has now settled every tracked async handler. A timer
+      // receipt alone cannot prove the separate workflow store has no native
+      // status request or Task fence awaiting review.
+      if (runtime.publicIdentity.mode !== "READ_ONLY_PREVIEW" || typeof service.taskStatusReadiness === "function") {
+        const value = typeof service.taskStatusReadiness === "function" ? service.taskStatusReadiness() : null;
+        if (value?.then) Promise.resolve(value).catch(() => {});
+        if (!value || value.then || value.verified !== true || value.complete !== true ||
+            !Number.isSafeInteger(value.pendingRequests) || value.pendingRequests < 0 ||
+            !Number.isSafeInteger(value.activeFences) || value.activeFences < 0) {
+          throw Object.assign(new Error("Task status shutdown readiness is unavailable."),
+            { code: "TASK_STATUS_QUIESCENCE_UNVERIFIED" });
+        }
+        receipt.taskStatusReadiness = { verified: true, complete: true, zeroWork: value.zeroWork === true,
+          pendingRequests: value.pendingRequests, activeFences: value.activeFences };
+        if (value.zeroWork !== true || value.pendingRequests !== 0 || value.activeFences !== 0) {
+          throw Object.assign(new Error("Task status requests or fences still require native review."),
+            { code: "TASK_STATUS_PENDING_AT_SHUTDOWN" });
+        }
+      }
       closeStores();
       closed = true;
       if (forceTimer) timers.clearTimeout(forceTimer);
@@ -29,7 +48,7 @@ export function createSupportDevRuntimeLifecycle({ runtime, service, server, clo
         receipt = { verified: true, admissionClosed: true, available: false, nativeWrites: 0,
           reason, previewOnly: true, nativeAcceptance: false };
       } else {
-        receipt = service.quiesceRuntime(reason, reason === "EXPIRY" ? runtime.expiresAtMs : undefined);
+        receipt = { ...service.quiesceRuntime(reason, reason === "EXPIRY" ? runtime.expiresAtMs : undefined) };
         if (receipt?.verified !== true || receipt?.admissionClosed !== true || receipt?.nativeWrites !== 0)
           block({ code: receipt?.errorCode || "SUPPORT_DEV_CLEANUP_UNVERIFIED" });
       }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createSupportOperationsController, renderSupportAssignments, renderSupportAssignmentDialog, renderSupportTime, supportTimeNeedsRefresh,
+  createSupportTaskStatusController, renderSupportTaskStatusDialog, renderSupportTaskStatusRecovery,
 } from "../src/support-operations-ui.js";
 
 const SITE = "https://erp.fixture.test";
@@ -1014,4 +1015,227 @@ test("WF03 background transition to a known interval-review state does not instr
   await f.controller.refreshTime();
   assert.match(f.controller.getState().timeSyncNotice, /No ERP write was sent/);
   assert.doesNotMatch(renderSupportTime(f.controller.getState()), /Use Verify ERP result|data-time-action="reconcile"/);
+});
+
+
+const statusStaff = { ...staff, capabilities: [...staff.capabilities, "staff:task:status"] };
+const statusAdmin = { ...admin, capabilities: [...admin.capabilities, "staff:task:status"] };
+const rawStatusModified = "2026-12-05 10:15:32.123456";
+const statusUuid = n => "a11c0000-0000-4000-8000-" + String(n).padStart(12, "0");
+const taskStatusOptions = (identity = statusStaff) => ({ ...identityFor(identity),
+  task: { taskId: TASK, projectId: "PROJECT-STATUS", company: "Fixture company", status: "Open", modified: rawStatusModified },
+  options: ["Open", "Working", "Pending Review", "Completed", "Cancelled"], schemaRevision: "native-schema-v1",
+  canChange: true, unavailableOptions: [] });
+const statusReceipt = (payload, identity = statusStaff, patch = {}) => ({ version: 1, ...identityFor(identity),
+  requestId: payload.requestId, taskId: TASK, projectId: "PROJECT-STATUS", company: "Fixture company",
+  intent: { status: payload.status, expectedStatus: payload.expectedStatus, expectedModified: payload.expectedModified },
+  intentHash: "c".repeat(64), state: "VERIFIED", code: "TASK_STATUS_VERIFIED", taskAccess: "ALLOWED",
+  evidence: "NATIVE_RESPONSE", attribution: "THIS_REQUEST",
+  result: { status: payload.status, modified: "2026-12-05 10:15:33.654321", observedAt: "2026-12-05T06:15:34.000Z" },
+  dispatchedAt: "2026-12-05T06:15:33.000Z", createdAt: "2026-12-05T06:15:32.000Z", updatedAt: "2026-12-05T06:15:34.000Z", ...patch });
+function statusFixture({ identity = statusStaff, handle, timer } = {}) {
+  const calls = [], changes = [], denied = [], unknown = [], lost = [], settled = [], receipts = new Map(); let sequence = 0;
+  const options = taskStatusOptions(identity);
+  const controller = createSupportTaskStatusController({
+    randomId: () => statusUuid(++sequence), onChange: (state, meta) => changes.push({ state, meta }),
+    onTaskAccessLost: id => denied.push(id), onTaskScopeUnknown: id => unknown.push(id), onAccessLost: error => lost.push(error),
+    onSettled: receipt => settled.push(receipt), ...(timer || {}),
+    request: async (path, args) => {
+      calls.push({ path, ...args });
+      if (handle) { const value = await handle(path, args, { options, receipts }); if (value !== undefined) return value; }
+      if (path === "/api/support/tasks/" + TASK + "/status" && args.method === "POST") {
+        const receipt = statusReceipt(args.payload, identity); receipts.set(receipt.requestId, receipt); return { receipt };
+      }
+      if (path === "/api/support/tasks/" + TASK + "/status") return structuredClone(options);
+      if (path.startsWith("/api/support/task-status/requests?")) return { ...identityFor(identity),
+        requests: [...receipts.values()].map(row => ({ ...row, taskAccess: "UNKNOWN" })), nextCursor: null, pendingCount: 0 };
+      if (path.startsWith("/api/support/task-status/requests/")) {
+        const receipt = receipts.get(path.split("/").at(-1));
+        if (receipt) return { receipt: structuredClone(receipt) };
+        throw Object.assign(new Error("No recorded request yet."), { status: 404, code: "TASK_STATUS_REQUEST_NOT_FOUND" });
+      }
+      throw new Error("Unexpected Task status request " + path);
+    },
+  });
+  controller.setIdentity(identity, "status-session");
+  return { controller, calls, changes, denied, unknown, lost, settled, receipts, options };
+}
+const readyStatus = async extra => { const f = statusFixture(extra); await f.controller.openTask(TASK); f.controller.selectStatus("Working"); return f; };
+
+test("Task status requires current Staff capability and exact canonical native choices/version", async () => {
+  for (const identity of [null, client, staff, { ...statusStaff, roles: ["Client", "Assignee"] },
+    { ...statusStaff, capabilities: [...statusStaff.capabilities, "admin:manage"] }]) {
+    const f = statusFixture({ identity: identity || {} });
+    await f.controller.openTask(TASK); await f.controller.save(); await f.controller.loadRecovery();
+    assert.equal(f.controller.getState().authorized, false); assert.equal(f.calls.length, 0);
+  }
+  const f = await readyStatus({ identity: statusAdmin });
+  assert.equal(f.controller.getState().canSave, true);
+  assert.match(renderSupportTaskStatusDialog(f.controller.getState()), /Pending Review/);
+  await f.controller.save();
+  const post = f.calls.find(call => call.method === "POST");
+  assert.deepEqual(post.payload, { requestId: statusUuid(1), status: "Working", expectedStatus: "Open", expectedModified: rawStatusModified });
+  assert.equal(post.sessionToken, "status-session"); assert.ok(post.signal instanceof AbortSignal);
+  assert.equal(f.settled[0].attribution, "THIS_REQUEST");
+  assert.equal(f.controller.getState().canSave, false);
+});
+
+test("Task status keeps unavailable native options visible and suppresses unchanged, blocked and scope-unverified saves", async () => {
+  const f = statusFixture(); f.options.unavailableOptions = [{ status: "Completed", code: "TASK_STATUS_TIME_ACTIVE", reason: "Finish your active timer first." }];
+  await f.controller.openTask(TASK); assert.equal(f.controller.getState().canSave, false);
+  f.controller.selectStatus("Completed"); assert.equal(f.controller.getState().canSave, false); await f.controller.save();
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
+  const html = renderSupportTaskStatusDialog(f.controller.getState()); assert.match(html, /Completed[^<]*<\/option>/); assert.match(html, /Finish your active timer first/);
+  f.controller.selectStatus("Pending Review"); f.controller.setTaskScope(TASK, false);
+  assert.equal(f.controller.getState().canSave, false); await f.controller.save();
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
+  f.controller.setTaskScope(TASK, true); assert.equal(f.controller.getState().canSave, true);
+});
+
+test("Task status duplicate submit freezes one UUID and native payload; changed selection cannot replace it", async () => {
+  const gate = deferred();
+  const f = await readyStatus({ handle: async (path, args) => args.method === "POST" ? gate.promise : undefined });
+  const pending = f.controller.save(); await Promise.resolve(); await Promise.resolve();
+  assert.equal(f.controller.selectStatus("Cancelled"), false); await f.controller.save();
+  const post = f.calls.find(call => call.method === "POST"); assert.ok(post); assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+  gate.resolve({ receipt: statusReceipt(post.payload) }); await pending;
+  assert.equal(f.controller.getState().command.intent.status, "Working");
+  await f.controller.save(); assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+});
+
+test("Lost status acknowledgement uses only original-request GET and recovers after ToDo closure", async () => {
+  const f = await readyStatus({ handle: async (path, args, { receipts }) => {
+    if (args.method === "POST") {
+      receipts.set(args.payload.requestId, statusReceipt(args.payload, statusStaff, { taskAccess: "DENIED",
+        evidence: "NATIVE_READBACK", attribution: "DESIRED_STATE_OBSERVED" }));
+      throw new Error("Response lost after native save.");
+    }
+  } });
+  f.controller.selectStatus("Completed"); await f.controller.save();
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+  assert.equal(f.calls.filter(call => call.path.includes("/requests/")).length, 1);
+  assert.deepEqual(f.denied, [TASK]); assert.deepEqual(f.lost, []);
+  const state = f.controller.getState(), html = renderSupportTaskStatusDialog(state);
+  assert.equal(state.taskDenied, true); assert.match(html, /Task was observed as Completed/);
+  assert.doesNotMatch(html, /Your request was verified|data-task-status-reload/); assert.match(html, /own update receipt remains available/);
+  await f.controller.checkResult(); assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+});
+
+test("Missing receipts and REQUEST_REUSED are never treated as proof that a status change was not sent", async () => {
+  for (const failure of [new Error("Network lost"), new TypeError("Failed to fetch"), Object.assign(new Error("Same UUID conflict"), { status: 409, code: "TASK_STATUS_REQUEST_REUSED" }),
+    Object.assign(new Error("Generic not found"), { status: 404 })]) {
+    const f = await readyStatus({ handle: async (_path, args) => { if (args.method === "POST") throw failure; } });
+    await f.controller.save(); const original = f.controller.getState().command;
+    assert.ok(original); assert.equal(original.receipt, null); assert.equal(f.controller.getState().canSave, false);
+    await f.controller.openTask(TASK); await f.controller.checkResult(); await f.controller.save();
+    assert.equal(f.controller.getState().command.requestId, original.requestId);
+    assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+    assert.match(renderSupportTaskStatusDialog(f.controller.getState()), /Check result/);
+  }
+});
+
+test("Only exact pre-record status codes clear a proven unsent local attempt without fabricating a receipt", async () => {
+  for (const [code, status] of [["TASK_STATUS_INPUT_INVALID", 422], ["TASK_STATUS_ACCESS_DENIED", 404], ["TASK_STATUS_TASK_BUSY", 409]]) {
+    const f = await readyStatus({ handle: async (_path, args) => { if (args.method === "POST") throw Object.assign(new Error("Pre-record denial"), { status, code }); } });
+    await f.controller.save(); assert.equal(f.controller.getState().command, null); assert.equal(f.controller.getState().requests.length, 0);
+    assert.match(f.controller.getState().notice, /This attempt was not sent/); assert.deepEqual(f.lost, []);
+    assert.equal(f.calls.filter(call => call.path.includes("/requests/")).length, 0);
+    assert.deepEqual(f.denied, code === "TASK_STATUS_ACCESS_DENIED" ? [TASK] : []);
+  }
+});
+
+test("Task-specific status access denial never clears the authenticated workspace", async () => {
+  const f = statusFixture({ handle: async path => { if (path.endsWith("/status")) throw Object.assign(new Error("Task moved"),
+    { status: 404, code: "TASK_STATUS_ACCESS_DENIED" }); } });
+  await f.controller.openTask(TASK); assert.deepEqual(f.denied, [TASK]); assert.deepEqual(f.lost, []);
+  assert.equal(f.controller.getState().authorized, true); assert.equal(f.controller.getState().taskDenied, true);
+});
+
+test("Status receipt binding rejects foreign scope, immutable intent and inconsistent verified evidence", async () => {
+  const mutations = [r => ({ ...r, erpSite: "https://other.fixture.test" }), r => ({ ...r, erpUser: "other@example.test" }),
+    r => ({ ...r, requestId: statusUuid(99) }), r => ({ ...r, taskId: "OTHER-TASK" }), r => ({ ...r, projectId: "OTHER-PROJECT" }),
+    r => ({ ...r, company: "OTHER-COMPANY" }), r => ({ ...r, intent: { ...r.intent, expectedModified: rawStatusModified + "0" } }),
+    r => ({ ...r, evidence: "NATIVE_READBACK", attribution: "THIS_REQUEST" }),
+    r => ({ ...r, evidence: "NATIVE_RESPONSE", attribution: "DESIRED_STATE_OBSERVED" }),
+    r => ({ ...r, result: { ...r.result, status: "Open" } })];
+  for (const mutate of mutations) {
+    const f = await readyStatus({ handle: async (_path, args) => args.method === "POST" ? { receipt: mutate(statusReceipt(args.payload)) } : undefined });
+    await f.controller.save(); assert.equal(f.controller.getState().command.receipt, null); assert.equal(f.settled.length, 0);
+    assert.equal(f.controller.getState().canSave, false); assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+  }
+});
+
+test("REJECTED, SUPERSEDED, CONFLICT and NOT_EXECUTED labels keep their distinct native outcomes", async () => {
+  for (const [patch, expected, excluded] of [
+    [{ state: "REJECTED", code: "TASK_STATUS_NATIVE_REJECTED", evidence: "NATIVE_REJECTION", attribution: "NONE", result: null }, /ERP rejected/, /was not sent|Status updated/],
+    [{ state: "SUPERSEDED", evidence: "NATIVE_READBACK", attribution: "UNKNOWN", result: { status: "Pending Review", modified: "2026-12-05 10:15:35.987654", observedAt: "2026-12-05T06:15:36.000Z" } }, /Task changed again/, /was not sent|Your request was verified/],
+    [{ state: "CONFLICT", code: "TASK_STATUS_VERSION_CONFLICT", evidence: "NATIVE_REJECTION", attribution: "NONE", result: null }, /task changed in ERP/, /Your request was verified/],
+    [{ state: "NOT_EXECUTED", dispatchedAt: null, evidence: "LOCAL_PREFLIGHT", attribution: "NONE", result: null }, /status update was not sent/, /ERP rejected/],
+  ]) {
+    const f = await readyStatus({ handle: async (_path, args) => args.method === "POST" ? { receipt: statusReceipt(args.payload, statusStaff, patch) } : undefined });
+    await f.controller.save(); const html = renderSupportTaskStatusDialog(f.controller.getState());
+    assert.match(html, expected); assert.doesNotMatch(html, excluded); assert.match(html, /Load current status/);
+    assert.equal(f.controller.getState().canSave, false); await f.controller.openTask(TASK);
+    f.controller.selectStatus("Pending Review"); await f.controller.save();
+    assert.equal(f.calls.filter(call => call.method === "POST").length, 2);
+    assert.notEqual(f.calls.filter(call => call.method === "POST")[0].payload.requestId, f.calls.filter(call => call.method === "POST")[1].payload.requestId);
+  }
+});
+
+test("Recovery pagination preserves exact pending count and actor intent binding without trusting list UNKNOWN as loss", async () => {
+  const original = statusReceipt({ requestId: statusUuid(88), status: "Completed", expectedStatus: "Open", expectedModified: rawStatusModified });
+  let page = 0;
+  const f = statusFixture({ handle: async (path) => {
+    if (path.includes("requests?")) return { ...identityFor(statusStaff), requests: page++ ? [] : [{ ...original, taskAccess: "UNKNOWN" }],
+      pendingCount: 2, nextCursor: page === 1 ? "opaque-older-page" : null };
+    if (path.endsWith("/" + original.requestId)) return { receipt: { ...original, intent: { ...original.intent, status: "Cancelled" } } };
+  } });
+  await f.controller.loadRecovery(); assert.deepEqual(f.denied, []); assert.deepEqual(f.unknown, []);
+  assert.equal(f.controller.getState().pendingCount, 2); assert.match(renderSupportTaskStatusRecovery(f.controller.getState()), /not the complete history/);
+  await f.controller.loadRecovery({ more: true }); assert.match(f.calls.at(-1).path, /cursor=opaque-older-page/);
+  assert.equal(f.controller.getState().requests.length, 1); assert.equal(f.controller.getState().nextCursor, null);
+  await f.controller.checkResult(original.requestId); assert.equal(f.controller.getState().command, null); assert.match(f.controller.getState().error, /does not match/);
+});
+
+test("Pending receipt UNKNOWN locks only its Task until canonical scope is refreshed", async () => {
+  const f = await readyStatus({ handle: async (_path, args) => args.method === "POST" ? { receipt: statusReceipt(args.payload, statusStaff,
+    { state: "PENDING", taskAccess: "UNKNOWN", result: null, evidence: null, attribution: null }) } : undefined });
+  await f.controller.save(); assert.deepEqual(f.unknown, [TASK]); assert.deepEqual(f.denied, []); assert.deepEqual(f.lost, []);
+  assert.equal(f.controller.getState().scopeReady, false); assert.equal(f.settled.length, 0);
+  f.controller.setTaskScope(TASK, true); assert.equal(f.controller.getState().scopeReady, true);
+  assert.equal(f.controller.getState().canSave, false); assert.equal(f.controller.getState().command.receipt.state, "PENDING");
+});
+
+test("Identity/token changes abort pending status work and cannot restore a previous user's private receipt", async () => {
+  for (const nextIdentity of [null, { ...statusStaff, erpUser: "another@example.test" }, statusStaff]) {
+    const gate = deferred(); const f = await readyStatus({ handle: async (_path, args) => args.method === "POST" ? gate.promise : undefined });
+    const saving = f.controller.save(); await Promise.resolve(); await Promise.resolve();
+    const post = f.calls.find(call => call.method === "POST"); assert.ok(post);
+    f.controller.setIdentity(nextIdentity, "new-status-session"); assert.equal(post.signal.aborted, true);
+    gate.resolve({ receipt: statusReceipt(post.payload) }); await saving;
+    assert.equal(f.controller.getState().command, null); assert.equal(f.controller.getState().requests.length, 0);
+    assert.equal(f.settled.length, 0); assert.deepEqual(f.lost, []);
+  }
+});
+
+test("Status read deadlines end loading without enabling a stale save", async () => {
+  let timeout; const gate = deferred();
+  const f = statusFixture({ handle: async () => gate.promise,
+    timer: { scheduleTimeout: fn => { timeout = fn; return 1; }, cancelTimeout: () => {} } });
+  const loading = f.controller.openTask(TASK); await Promise.resolve(); timeout(); await loading;
+  assert.equal(f.controller.getState().busy, ""); assert.equal(f.controller.getState().canSave, false);
+  assert.equal(f.calls[0].signal.aborted, true);
+});
+
+
+test("An options blocker can recover only the same Task and a settled proof cannot regress to pending", async () => {
+  const payload = { requestId: statusUuid(44), status: "Working", expectedStatus: "Open", expectedModified: rawStatusModified };
+  const f = statusFixture(); f.options.canChange = false; f.options.blockingRequestId = payload.requestId;
+  f.receipts.set(payload.requestId, statusReceipt(payload, statusStaff, { taskId: "OTHER-TASK" }));
+  await f.controller.openTask(TASK); assert.equal(f.controller.getState().command, null); assert.match(f.controller.getState().error, /another Task/);
+  const clean = await readyStatus(); await clean.controller.save();
+  const receipt = clean.controller.getState().command.receipt;
+  clean.receipts.set(receipt.requestId, { ...receipt, state: "PENDING", result: null, updatedAt: "2026-12-05T06:15:35.000Z" });
+  await clean.controller.checkResult(); assert.equal(clean.controller.getState().command.receipt.state, "VERIFIED");
+  assert.match(clean.controller.getState().error, /stale status receipt/); assert.equal(clean.calls.filter(row => row.method === "POST").length, 1);
 });

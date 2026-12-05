@@ -343,3 +343,17 @@ test("Recorded time presentation handles fractional minute boundaries while pres
   }
   assert.equal(ownTaskTime({ ownTimeStatus: "unavailable", ownTimeSeconds: 0 }), "Unavailable");
 });
+
+
+test("My Tasks status control follows fresh actor catalog and preserves a filter after its last matching task leaves",()=>{
+ const user={...staff,erpSite:"https://fixture.example.test",capabilities:[...staff.capabilities,"staff:task:status"]};
+ const row={id:"TASK-STATUS",erpTaskId:"TASK-STATUS",title:"Own assigned task",status:"Open",projectId:"P",projectName:"Project",
+  company:"Company",available:true,assignedTo:user.erpUser,assignedUsers:[user.erpUser]};
+ const base={...user,catalog:{erpSite:user.erpSite,erpUser:user.erpUser,status:"complete",complete:true,freshness:"fresh",readOnly:false,tasks:[row]}};
+ assert.equal(supportWorkspaceAccess(user).canChangeTaskStatus,true);assert.equal(supportWorkspaceAccess(client).canChangeTaskStatus,false);
+ assert.match(renderSupportMyTasks(base,user),/data-support-status-task="TASK-STATUS"/);
+ assert.doesNotMatch(renderSupportMyTasks({...base,catalog:{...base.catalog,erpUser:"other@example.test"}},user),/data-support-status-task/);
+ assert.doesNotMatch(renderSupportMyTasks({...base,catalog:{...base.catalog,freshness:"stale",readOnly:true}},user),/data-support-status-task/);
+ const empty=renderSupportMyTasks({...base,catalog:{...base.catalog,tasks:[]}},user,"",{status:"Open",query:"retained query"});
+ assert.match(empty,/value="Open" selected>Open \(no current matches\)/);assert.match(empty,/value="retained query"/);
+});

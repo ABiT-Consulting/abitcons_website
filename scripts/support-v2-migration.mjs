@@ -7,6 +7,7 @@ import { createWorkItemRegistry, normalizeErpSite } from '../server/support-work
 import { createApplicationRegistry } from '../server/support-applications.js';
 import { createSupportEnrollmentStore } from '../server/support-enrollments.js';
 import { createInternalTaskWorkflow } from '../server/support-internal-create.js';
+import { initializeSupportTaskStatusSchema } from '../server/support-task-status.js';
 import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS, clientIntakeFileGuardDigest,
   clientIntakeRetentionCandidates } from '../server/support-client-intake.js';
 import { createTicketNotificationOutbox } from '../server/support-ticket-outbox.js';
@@ -284,6 +285,7 @@ function initializeSupportClone(db, erpSite) {
   createWorkItemRegistry({ db, erpSite }); createApplicationRegistry({ db, erpSite });
   // Add only the identity schema; no manifest is loaded and no principal/policy grant is written.
   createSupportEnrollmentStore({ db, erpSite });
+  initializeSupportTaskStatusSchema(db);
   createInternalTaskWorkflow({ db, erpSite, providers: { validate: noProvider, createTask: noProvider,
     bindPrivateTask: noProvider, ensureAssignment: noProvider } });
   createClientIntakeWorkflow({ db, erpSite, providers: { validate: noProvider, createTask: noProvider,

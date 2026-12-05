@@ -42,7 +42,7 @@ test("explicit Staff enrollment grants Assignee capabilities without Client or A
   const result = resolve();
   assert.equal(result.accountKind, "Staff");
   assert.deepEqual(result.roles, ["Assignee"]);
-  for (const cap of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.OWN_TIME]) {
+  for (const cap of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.STAFF_STATUS, CAP.OWN_TIME]) {
     assert.equal(requireCapability(result, cap), result);
   }
   for (const cap of [CAP.ADMIN, CAP.ADMIN_NOTIFY, CAP.CLIENT_PORTAL, CAP.CLIENT_CREATE]) {
@@ -57,7 +57,7 @@ test("existing verified Support Admin receives every Assignee capability automat
   }), undefined);
   assert.equal(result.customer, "__SUPPORT_ADMIN__");
   assert.deepEqual(result.roles, ["Admin", "Assignee"]);
-  for (const cap of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.OWN_TIME, CAP.ADMIN, CAP.ADMIN_NOTIFY]) {
+  for (const cap of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.STAFF_STATUS, CAP.OWN_TIME, CAP.ADMIN, CAP.ADMIN_NOTIFY]) {
     assert.equal(hasCapability(result, cap), true);
   }
   assert.equal(hasCapability(result, CAP.CLIENT_CREATE), false);
@@ -164,7 +164,7 @@ test("reviewed checkbox rollout grants a checkbox-only Assignee without Client o
     { assigneeCheckboxRequired: true });
   assert.deepEqual(identity.roles, ["Assignee"]);
   assert.equal(identity.customer, "__SUPPORT_STAFF__");
-  for (const capability of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.OWN_TIME]) {
+  for (const capability of [CAP.STAFF_TASKS, CAP.STAFF_CREATE, CAP.STAFF_STATUS, CAP.OWN_TIME]) {
     assert.equal(hasCapability(identity, capability), true);
   }
   for (const capability of [CAP.ADMIN, CAP.ADMIN_NOTIFY, CAP.CLIENT_PORTAL, CAP.CLIENT_CREATE]) {
@@ -226,4 +226,17 @@ test("backfilled approved Staff keeps exact identity and capabilities when check
   assert.deepEqual(after, before);
   const revoked = staffDoc({ custom_support_assignee: 0 });
   deny(() => resolve(revoked, staffEnrollment(), { assigneeCheckboxRequired: true }));
+});
+
+test("Task status capability belongs only to current Assignee and Admin identities", () => {
+  assert.equal(CAP.STAFF_STATUS, "staff:task:status");
+  assert.equal(hasCapability(resolve(), CAP.STAFF_STATUS), true);
+  const admin = resolve(staffDoc({ custom_support_admin: 1 }), undefined);
+  assert.equal(hasCapability(admin, CAP.STAFF_STATUS), true);
+  const client = resolve(staffDoc({ custom_support_customer: "Fixture Customer" }), undefined);
+  assert.equal(hasCapability(client, CAP.STAFF_STATUS), false);
+  deny(() => requireCapability(client, CAP.STAFF_STATUS));
+  assert.equal(hasCapability(null, CAP.STAFF_STATUS), false);
+  deny(() => requireCapability(null, CAP.STAFF_STATUS));
+  deny(() => resolve(staffDoc({ custom_support_assignee: 0 }), staffEnrollment(), { assigneeCheckboxRequired: true }));
 });

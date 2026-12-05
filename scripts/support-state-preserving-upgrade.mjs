@@ -764,6 +764,83 @@ def shutdown_work_gate(shutdown,exception):
  expected=[]if exception is None else[exception['sessionId']]
  require(shutdown.get('unchangedUnsettledIds')==expected,'SHUTDOWN_UNREVIEWED_UNSETTLED_WORK')
  return expected
+
+TASK_STATUS_SCHEMA={"support_task_status_requests":{"type":"table","sql":"CREATE TABLE support_task_status_requests( erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,request_id TEXT NOT NULL, task_id TEXT NOT NULL,project_id TEXT NOT NULL,company TEXT NOT NULL,payload_json TEXT NOT NULL,payload_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('PREPARING','DISPATCHING','PENDING','VERIFIED','NOT_EXECUTED','CONFLICT','REJECTED','SUPERSEDED')), created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,lease_until INTEGER NOT NULL,preparation_token TEXT NOT NULL, dispatched_ms INTEGER,error_code TEXT,native_response_json TEXT,result_json TEXT,evidence TEXT,attribution TEXT, PRIMARY KEY(erp_site,erp_user,request_id), CHECK((state IN ('PREPARING','NOT_EXECUTED') AND dispatched_ms IS NULL) OR (state IN ('DISPATCHING','PENDING','VERIFIED','REJECTED','SUPERSEDED') AND dispatched_ms IS NOT NULL) OR state='CONFLICT'))"},"idx_support_task_status_actor":{"type":"index","sql":"CREATE INDEX idx_support_task_status_actor ON support_task_status_requests(erp_site,erp_user,created_ms DESC,request_id DESC)"},"idx_support_task_status_task":{"type":"index","sql":"CREATE INDEX idx_support_task_status_task ON support_task_status_requests(erp_site,task_id,state)"},"support_task_status_tasks":{"type":"table","sql":"CREATE TABLE support_task_status_tasks( erp_site TEXT NOT NULL,task_id TEXT NOT NULL,generation INTEGER NOT NULL CHECK(generation>=0), active_actor TEXT,active_request TEXT,PRIMARY KEY(erp_site,task_id), CHECK((active_actor IS NULL AND active_request IS NULL) OR (active_actor IS NOT NULL AND active_request IS NOT NULL)))"},"support_task_status_audit":{"type":"table","sql":"CREATE TABLE support_task_status_audit( id INTEGER PRIMARY KEY AUTOINCREMENT,erp_site TEXT NOT NULL,erp_user TEXT NOT NULL,request_id TEXT NOT NULL, task_id TEXT NOT NULL,event TEXT NOT NULL,reconciliation_actor TEXT NOT NULL,detail_json TEXT,created_ms INTEGER NOT NULL)"},"support_task_status_identity_immutable":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_identity_immutable BEFORE UPDATE ON support_task_status_requests WHEN OLD.erp_site!=NEW.erp_site OR OLD.erp_user!=NEW.erp_user OR OLD.request_id!=NEW.request_id OR OLD.task_id!=NEW.task_id OR OLD.project_id!=NEW.project_id OR OLD.company!=NEW.company OR OLD.payload_json!=NEW.payload_json OR OLD.payload_hash!=NEW.payload_hash OR OLD.created_ms!=NEW.created_ms OR OLD.lease_until!=NEW.lease_until OR OLD.preparation_token!=NEW.preparation_token OR (OLD.dispatched_ms IS NOT NULL AND OLD.dispatched_ms IS NOT NEW.dispatched_ms) OR (OLD.native_response_json IS NOT NULL AND OLD.native_response_json IS NOT NEW.native_response_json) BEGIN SELECT RAISE(ABORT,'Status request identity and native acknowledgement are immutable'); END"},"support_task_status_terminal_immutable":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_terminal_immutable BEFORE UPDATE ON support_task_status_requests WHEN OLD.state IN ('VERIFIED','NOT_EXECUTED','CONFLICT','REJECTED','SUPERSEDED') BEGIN SELECT RAISE(ABORT,'Settled status receipt is immutable'); END"},"support_task_status_transition":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_transition BEFORE UPDATE OF state ON support_task_status_requests WHEN NOT(NEW.state=OLD.state OR (OLD.state='PREPARING' AND NEW.state IN ('DISPATCHING','NOT_EXECUTED','CONFLICT')) OR (OLD.state IN ('DISPATCHING','PENDING') AND NEW.state IN ('PENDING','VERIFIED','CONFLICT','REJECTED','SUPERSEDED'))) BEGIN SELECT RAISE(ABORT,'Invalid status receipt transition'); END"},"support_task_status_generation_guard":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_generation_guard BEFORE UPDATE ON support_task_status_tasks WHEN OLD.erp_site!=NEW.erp_site OR OLD.task_id!=NEW.task_id OR NEW.generation!=OLD.generation+1 BEGIN SELECT RAISE(ABORT,'Status fence generation must advance exactly once'); END"},"support_task_status_request_retained":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_request_retained BEFORE DELETE ON support_task_status_requests BEGIN SELECT RAISE(ABORT,'Status requests must be retained'); END"},"support_task_status_generation_retained":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_generation_retained BEFORE DELETE ON support_task_status_tasks BEGIN SELECT RAISE(ABORT,'Status generations must be retained'); END"},"support_task_status_audit_immutable":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_audit_immutable BEFORE UPDATE ON support_task_status_audit BEGIN SELECT RAISE(ABORT,'Status audit is immutable'); END"},"support_task_status_audit_retained":{"type":"trigger","sql":"CREATE TRIGGER support_task_status_audit_retained BEFORE DELETE ON support_task_status_audit BEGIN SELECT RAISE(ABORT,'Status audit must be retained'); END"}}
+TASK_STATUS_TABLES=('support_task_status_requests','support_task_status_tasks','support_task_status_audit')
+TASK_STATUS_TERMINAL={'VERIFIED','NOT_EXECUTED','CONFLICT','REJECTED','SUPERSEDED'}
+def status_source_feature(plan,phase):
+ release=plan if phase=='after' else plan['prior']
+ root=pathlib.Path(release['releaseRoot'])
+ exact(release['configPath'],release['configSha256'],999)
+ config=json_file(release['configPath'],999)
+ manifest=json_file(root/'support-candidate-manifest.json',0,False)
+ require(manifest.get('sourceCommit')==release['sourceRevision'] and str(manifest.get('buildId'))==str(release['buildId']),'STATUS_SOURCE_IDENTITY_CHANGED')
+ files=manifest.get('files')
+ require(isinstance(files,list) and 0<len(files)<=100000,'STATUS_SOURCE_MANIFEST_INVALID')
+ encoded=json.dumps(files,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
+ require(manifest.get('contentDigest')==sha(encoded)==config.get('approval',{}).get('artifactDigest'),'STATUS_SOURCE_MANIFEST_UNVERIFIED')
+ entries={r.get('path'):r for r in files if isinstance(r,dict)}
+ require(len(entries)==len(files),'STATUS_SOURCE_MANIFEST_INVALID')
+ erp=entries.get('server/erp-support.js')
+ require(isinstance(erp,dict) and erp.get('origin')=='git:'+release['sourceRevision'],'STATUS_SOURCE_UNVERIFIED')
+ exact(root/'server/erp-support.js',erp.get('sha256'),0,False)
+ code=(root/'server/erp-support.js').read_text()
+ status=entries.get('server/support-task-status.js')
+ if status is not None:
+  require(status.get('origin')=='git:'+release['sourceRevision'],'STATUS_SOURCE_UNVERIFIED')
+  exact(root/'server/support-task-status.js',status.get('sha256'),0,False)
+  return True
+ require('support-task-status' not in code and 'support_task_status_' not in code,'STATUS_SOURCE_FEATURE_INCOMPLETE')
+ return False
+def status_sql(value):
+ return re.sub(r'\s+',' ',re.sub(r'\bIF\s+NOT\s+EXISTS\s+','',value,flags=re.I).strip().rstrip(';')).strip()
+def read_task_status(plan,phase):
+ path=STATE/'sessions.sqlite';before=identity(path)
+ require(before==plan['expectedState']['files']['sessions.sqlite'],'STATUS_STORE_IDENTITY_CHANGED')
+ feature=status_source_feature(plan,phase)
+ db=sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=5);db.row_factory=sqlite3.Row
+ try:
+  db.execute('PRAGMA query_only=ON');db.execute('PRAGMA busy_timeout=5000');db.execute('BEGIN')
+  objects=[dict(r)for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name LIKE 'support_task_status_%' OR name LIKE 'idx_support_task_status_%' OR tbl_name IN ('support_task_status_requests','support_task_status_tasks','support_task_status_audit')")]
+  objects=[r for r in objects if r['sql'] is not None]
+  if not objects:
+   require(not feature,'STATUS_SCHEMA_REQUIRED')
+   result={'verified':True,'complete':True,'zeroWork':True,'schemaPresent':False,'preFeatureSourceVerified':True,'pendingRequests':0,'activeFences':0,'schemaSha256':None,'tables':{}}
+  else:
+   actual={r['name']:{'type':r['type'],'sql':status_sql(r['sql'])}for r in objects}
+   require(actual==TASK_STATUS_SCHEMA,'STATUS_SCHEMA_INVALID')
+   pending=db.execute("SELECT count(*) FROM support_task_status_requests WHERE state NOT IN ('VERIFIED','NOT_EXECUTED','CONFLICT','REJECTED','SUPERSEDED')").fetchone()[0]
+   fences=db.execute("SELECT count(*) FROM support_task_status_tasks WHERE active_actor IS NOT NULL OR active_request IS NOT NULL").fetchone()[0]
+   require(pending==0 and fences==0,'STATUS_PENDING_OR_FENCED')
+   require(db.execute("SELECT count(*) FROM support_task_status_tasks WHERE typeof(generation)!='integer' OR generation<0 OR generation>9007199254740991").fetchone()[0]==0,'STATUS_GENERATION_INVALID')
+   tables={}
+   for name in TASK_STATUS_TABLES:
+    require(db.execute('SELECT count(*) FROM '+quoted(name)+' WHERE erp_site!=?',(SITE,)).fetchone()[0]==0,'STATUS_FOREIGN_SITE')
+    count=db.execute('SELECT count(*) FROM '+quoted(name)).fetchone()[0]
+    require(count<=100000,'STATUS_PROOF_ROW_BOUND_EXCEEDED')
+    order={'support_task_status_requests':'erp_site,erp_user,request_id','support_task_status_tasks':'erp_site,task_id','support_task_status_audit':'id'}[name]
+    total=0;h=hashlib.sha256()
+    for row in db.execute('SELECT * FROM '+quoted(name)+' ORDER BY '+order):
+     value=canonical(normalized(row));total+=len(value)
+     require(total<=33554432,'STATUS_PROOF_BYTE_BOUND_EXCEEDED')
+     h.update(str(len(value)).encode()+b':'+value+b'\n')
+    tables[name]={'rows':count,'rowsSha256':h.hexdigest()}
+   result={'verified':True,'complete':True,'zeroWork':True,'schemaPresent':True,'preFeatureSourceVerified':False,'pendingRequests':0,'activeFences':0,'schemaSha256':sha(canonical(actual)),'tables':tables}
+ finally:
+  if db.in_transaction:db.rollback()
+  db.close()
+ require(identity(path)==before,'STATUS_STORE_CHANGED_DURING_READ')
+ return result
+def same_task_status(left,right):
+ require(isinstance(left,dict)and isinstance(right,dict)and left.get('verified')is True and right.get('verified')is True and left.get('complete')is True and right.get('complete')is True and left.get('zeroWork')is True and right.get('zeroWork')is True and left.get('pendingRequests')==right.get('pendingRequests')==0 and left.get('activeFences')==right.get('activeFences')==0,'STATUS_ZERO_WORK_UNVERIFIED')
+ if left.get('schemaPresent')is True:
+  require(right.get('schemaPresent')is True and left['schemaSha256']==right['schemaSha256']and left['tables']==right['tables'],'STATUS_EVIDENCE_CHANGED_DURING_UPGRADE')
+ else:
+  require(left.get('preFeatureSourceVerified')is True,'STATUS_ABSENCE_UNVERIFIED')
+  if right.get('schemaPresent')is True:
+   require(set(right.get('tables',{}))==set(TASK_STATUS_TABLES)and all(row.get('rows')==0 for row in right['tables'].values()),'STATUS_INITIALIZATION_NOT_EMPTY')
+  else:require(right.get('preFeatureSourceVerified')is True,'STATUS_ABSENCE_UNVERIFIED')
+
 def read_ledger(plan):
  before=identity(LEDGER);require(before==plan['ledger']['identity'],'LEDGER_IDENTITY_CHANGED')
  db=sqlite3.connect('file:'+str(LEDGER)+'?mode=ro',uri=True,timeout=5);db.row_factory=sqlite3.Row
@@ -843,6 +920,7 @@ def main():
   'ledgerIdentity':identity(LEDGER),'ownerIdentity':identity(OWNER),'portalStateIdentities':portal(plan),'originalFence':old_fence(plan),'initializeOwnerLock':False}
  paused=messaging_pause(plan)
  if paused is not None:result['messagingPaused']=paused
+ status_proof=read_task_status(plan,args.phase);result['taskStatus']=status_proof
  oldroot=str(ROOT/'releases'/('build-'+str(prior['buildId'])+'-'+PRIOR_SOURCE[:8]));require(prior['releaseRoot']==oldroot,'PRIOR_RELEASE_PATH_CHANGED')
  if args.phase=='before':
   current=writer(oldroot);data,_=read_ledger(plan)
@@ -851,6 +929,8 @@ def main():
  else:
   result['stoppedTransports']={name:inactive(name)for name in TRANSPORTS}
   drained=baseline(plan,'drainedBeforeProof');initial=baseline(plan,'beforeProof')
+  same_task_status(initial.get('taskStatus'),drained.get('taskStatus'))
+  same_task_status(drained.get('taskStatus'),status_proof)
   require(drained.get('messagingPaused')==paused and initial.get('messagingPaused')==paused,'WHATSAPP_SETTINGS_CHANGED')
   require(drained['writer']['birth']==initial['writer']['birth']and drained['ledgerIdentity']==result['ledgerIdentity']and drained['ownerIdentity']==result['ownerIdentity'],'DRAIN_BASELINE_IDENTITY_CHANGED')
   require(drained.get('zeroActiveWork')is True and stopped(drained['writer']['birth']),'PRIOR_BACKEND_BIRTH_STILL_ALIVE')

@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
+import { createSupportDevMutationPolicy } from "../server/support-dev-mutation-policy.js";
 import { createErpSupportService } from "../server/erp-support.js";
 import { createWorkItemRegistry } from "../server/support-work-items.js";
 import { createSupportV2Routes } from "../server/support-v2-routes.js";
@@ -108,7 +110,32 @@ async function withFixture(run, config = {}) {
   };
   const bytes = Buffer.from("private attachment fixture");
   const events = [];
-  const controls = { userList: null, userDocument: null, activityPage: null, commentWrite: null };
+  const controls = { userList: null, userDocument: null, activityPage: null, commentWrite: null,
+    statusTaskRead: null, statusTaskWrite: null, statusToDoPage: null, statusAdmission: null,
+    statusFields: [{ fieldname: "status", fieldtype: "Select", options: "Open\nWorking\nPending Review\nOverdue\nTemplate\nCompleted\nCancelled", read_only: 0 }],
+    statusCustom: [], statusSetters: [], timePending: false, timeMalformed: false, statusAdmissions: [] };
+  if (config.status) for (const task of tasks) task.modified = "2026-12-05 09:00:00.123456";
+  let statusRevision = 0;
+  const statusRuntime = { environment: "DEV", applicationId: "ai.abit.supportportal", runtimeId: "status-fixture",
+    sourceRevision: "c".repeat(40) };
+  const statusPolicy = config.status ? createSupportDevMutationPolicy({
+    version: 1, environment: "DEV", reviewed: true, reviewId: "status-synthetic-review", reviewedBy: ADMIN,
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), ...statusRuntime, erpSite: SITE,
+    approvedActorUserIds: [STAFF, ADMIN], approvedAssigneeUserIds: [STAFF, ADMIN],
+    projects: projects.filter(project => project.name !== "PROJECT-B").map(project => ({ projectId: project.name, company: ERP_COMPANY })),
+    existingTasks: tasks.filter(task => task.project !== "PROJECT-B").map(task =>
+      ({ taskId: task.name, projectId: task.project, company: ERP_COMPANY })),
+    allowedOperations: ["TASK_STATUS_UPDATE"],
+  }, { runtimeIdentity: statusRuntime }) : null;
+  const statusTimer = config.status && config.statusTime !== "unavailable" ? {
+    available: true, supportsIdempotency: true, supportsTaskStatusInterlock: true, start() {},
+    assertTaskStatusIdle(scope, target) {
+      assert.equal(scope.erpSite, SITE); assert.ok([STAFF, ADMIN].includes(scope.erpUser));
+      if (controls.timePending) throw Object.assign(Error("Synthetic other-owner active time"), { status: 409, code: "TASK_STATUS_TIME_PENDING" });
+      return { verified: true, complete: true, erpSite: SITE, ...target,
+        ledgerId: "fixture-ledger", writerId: "fixture-writer", noUnresolvedTime: !controls.timeMalformed };
+    },
+  } : null;
   let createdCount = 0;
   let service;
   let seedDb;
@@ -175,9 +202,18 @@ async function withFixture(run, config = {}) {
     if (url.pathname === "/api/resource/Company/" + encodeURIComponent(ERP_COMPANY)) {
       return jsonResponse(200, { data: { name: ERP_COMPANY } });
     }
+    if (config.status && url.pathname === "/api/resource/DocType/Task")
+      return jsonResponse(200, { data: { name: "Task", fields: controls.statusFields } });
+    if (config.status && url.pathname === "/api/resource/Custom%20Field")
+      return jsonResponse(200, { data: page(controls.statusCustom, url) });
+    if (config.status && url.pathname === "/api/resource/Property%20Setter")
+      return jsonResponse(200, { data: page(controls.statusSetters, url) });
     if (url.pathname === "/api/resource/ToDo") {
-      // Include irrelevant/misleading rows to require exact server-side post-validation.
-      return jsonResponse(200, { data: page(todos, url) });
+      const intercepted = await controls.statusToDoPage?.({ filters, url, options });
+      if (intercepted !== undefined) return intercepted;
+      // Existing access cases deliberately include irrelevant rows. Status
+      // tests emulate the strict native filter contract for complete ToDo proof.
+      return jsonResponse(200, { data: page(config.status ? todos.filter(row => matches(row, filters)).sort((a,b)=>a.name.localeCompare(b.name)) : todos, url) });
     }
     if (url.pathname === "/api/resource/Task" && method === "GET") {
       // Service must reject rows outside its current scope even if upstream returns extras.
@@ -192,6 +228,25 @@ async function withFixture(run, config = {}) {
     if (url.pathname.startsWith("/api/resource/Task/")) {
       const id = decodeURIComponent(url.pathname.slice("/api/resource/Task/".length));
       const task = tasks.find(row => row.name === id);
+      if (config.status && method === "PUT") {
+        const persisted = seedDb.prepare("SELECT * FROM support_task_status_requests WHERE erp_site=? AND task_id=? AND state='DISPATCHING'").all(SITE, id);
+        assert.equal(persisted.length, 1, "The native fetch has exactly one durable dispatch marker before entry.");
+        assert.notEqual(persisted[0].dispatched_ms, null);
+        assert.deepEqual(Object.keys(body).sort(), ["modified", "status"]);
+        const apply = () => {
+          if (!task) return jsonResponse(404, { exc_type: "DoesNotExistError" });
+          if (task.modified !== body.modified) return jsonResponse(417, { exc_type: "TimestampMismatchError" });
+          task.status = body.status;
+          task.modified = "2026-12-05 10:00:" + String(++statusRevision).padStart(2, "0") + ".654321";
+          if (body.status === "Completed" || body.status === "Cancelled")
+            todos.filter(row => row.reference_type === "Task" && row.reference_name === id && row.status === "Open")
+              .forEach(row => { row.status = body.status === "Completed" ? "Closed" : "Cancelled"; });
+          return jsonResponse(200, { data: task });
+        };
+        return controls.statusTaskWrite ? controls.statusTaskWrite({ task, body, apply, persisted: persisted[0] }) : apply();
+      }
+      const intercepted = await controls.statusTaskRead?.({ task, id, url, options });
+      if (intercepted !== undefined) return intercepted;
       return task ? jsonResponse(200, { data: task }) : jsonResponse(404, {});
     }
     if (["/api/resource/Comment", "/api/resource/Communication"].includes(url.pathname) && method === "GET") {
@@ -240,6 +295,11 @@ async function withFixture(run, config = {}) {
     assert.equal(process.env.ERPNEXT_SUPPORT_URL, SITE);
     assert.equal(new URL(SITE).hostname, "support-access-erp.test");
     assert.equal(globalThis.fetch, syntheticFetch);
+    if (config.status && event.method === "PUT") {
+      controls.statusAdmissions.push(event);
+      controls.statusAdmission?.(event);
+      return statusPolicy.assertMutation(event);
+    }
     assert.equal(event.method, "POST");
     assert.ok(["/api/resource/Task", "/api/resource/Comment", "/api/resource/Notification%20Log",
       "/api/method/upload_file"].includes(event.path), "Only this fixture's intercepted writes are admitted.");
@@ -262,6 +322,7 @@ async function withFixture(run, config = {}) {
   };
   try {
     service = createErpSupportService({ rootDir: directory,
+      ...(config.status ? { nativeMutationRuntimeIdentity: statusRuntime, internalTaskTimer: statusTimer } : {}),
       assertNativeMutationAdmission: Object.hasOwn(config, "assertNativeMutationAdmission")
         ? config.assertNativeMutationAdmission : assertSyntheticMutationAdmission });
     seedDb = new DatabaseSync(dbPath);
@@ -795,4 +856,247 @@ test("a native reply validation error is sanitized and never automatically re-di
     });
     assert.equal(events.filter(event => event.method === "POST" && event.path === "/api/resource/Comment").length, 1);
   });
+});
+
+
+const statusPath = taskId => "/api/support/tasks/" + encodeURIComponent(taskId) + "/status";
+const statusRequestId = number => "00000000-0000-4000-8000-" + number.toString(16).padStart(12, "0");
+const statusInput = (f, number, status = "Open", taskId = IDS.staff) => {
+  const task = f.tasks.find(row => row.name === taskId);
+  return { requestId: statusRequestId(number), status, expectedStatus: task.status, expectedModified: task.modified };
+};
+const statusPost = async (f, request, taskId, body) => {
+  const stream = Readable.from([Buffer.from(JSON.stringify(body))]);
+  stream.method = "POST"; stream.headers = { ...request.headers, "content-type": "application/json" };
+  const response = await f.route(statusPath(taskId), stream);
+  return { ...response, body: JSON.parse(response.text) };
+};
+const statusGet = async (f, request, path) => {
+  const response = await f.route(path, request); return { ...response, body: JSON.parse(response.text) };
+};
+const nativeStatusWrites = f => f.events.filter(event => event.method === "PUT" && event.path.startsWith("/api/resource/Task/"));
+
+test("real status routes and native admission enforce Guest, Client, exact current Assignee, Admin and reviewed Project scope", async () => {
+  await withFixture(async f => {
+    const staff = (await f.login(STAFF)).request, client = (await f.login(CLIENT)).request, admin = (await f.login(ADMIN)).request;
+    assert.equal((await statusPost(f, { headers: {} }, IDS.staff, statusInput(f, 1))).status, 401);
+    assert.equal((await statusPost(f, client, IDS.staff, statusInput(f, 2))).status, 403);
+    for (const [id, number] of [[IDS.visible, 3], [IDS.spoof, 4]]) {
+      const result = await statusPost(f, staff, id, statusInput(f, number, "Working", id));
+      assert.equal(result.status, 404); assert.equal(result.body.code, "TASK_STATUS_ACCESS_DENIED");
+      assert.equal(result.body.receipt, undefined, "No request was inserted for a foreign or closed-only assignment.");
+    }
+    assert.equal(nativeStatusWrites(f).length, 0);
+    const options = await statusGet(f, staff, statusPath(IDS.staff));
+    assert.equal(options.status, 200); assert.equal(options.body.canChange, true);
+    assert.equal(options.body.task.modified, "2026-12-05 09:00:00.123456");
+    assert.ok(options.body.unavailableOptions.some(item => item.status === "Template"));
+    const body = statusInput(f, 5), updated = await statusPost(f, staff, IDS.staff, body);
+    assert.equal(updated.status, 200); assert.equal(updated.body.receipt.state, "VERIFIED");
+    assert.equal(updated.body.receipt.attribution, "THIS_REQUEST");
+    assert.deepEqual(nativeStatusWrites(f)[0].body, { status: "Open", modified: body.expectedModified });
+    const allowedOther = await statusPost(f, admin, IDS.internal, statusInput(f, 6, "Working", IDS.internal));
+    assert.equal(allowedOther.status, 200); assert.equal(allowedOther.body.receipt.erpUser, ADMIN);
+    const blockedProject = await statusPost(f, admin, IDS.other, statusInput(f, 7, "Working", IDS.other));
+    assert.equal(blockedProject.status, 503); assert.equal(blockedProject.body.receipt.state, "NOT_EXECUTED");
+    assert.equal(blockedProject.body.code, "TASK_STATUS_NOT_ENABLED");
+    assert.equal(nativeStatusWrites(f).length, 2);
+    assert.equal(f.service.taskStatusReadiness().zeroWork, true);
+  }, { status: true });
+});
+
+test("actual status adapter retains own receipts after native Completed/Cancelled closes ToDos and never retries lost acknowledgements", async t => {
+  for (const [status, loseAck] of [["Completed", false], ["Cancelled", true]]) await t.test(status, async () => {
+    await withFixture(async f => {
+      const staff = (await f.login(STAFF)).request, body = statusInput(f, 10, status);
+      if (loseAck) f.controls.statusTaskWrite = ({ apply }) => { apply(); throw new TypeError("Synthetic lost status acknowledgement"); };
+      const changed = await statusPost(f, staff, IDS.staff, body);
+      assert.equal(changed.status, 200); assert.equal(changed.body.receipt.state, "VERIFIED");
+      assert.equal(changed.body.receipt.evidence, loseAck ? "NATIVE_READBACK" : "NATIVE_RESPONSE");
+      assert.equal(changed.body.receipt.attribution, loseAck ? "DESIRED_STATE_OBSERVED" : "THIS_REQUEST");
+      assert.equal(changed.body.receipt.taskAccess, "DENIED");
+      assert.equal(f.todos.find(row => row.name === "TODO-STAFF").status, status === "Completed" ? "Closed" : "Cancelled");
+      assert.equal((await statusGet(f, staff, statusPath(IDS.staff))).status, 404);
+      const read = await statusGet(f, staff, "/api/support/task-status/requests/" + body.requestId);
+      assert.equal(read.status, 200); assert.equal(read.body.receipt.intent.expectedModified, body.expectedModified);
+      assert.equal((await statusPost(f, staff, IDS.staff, body)).status, 200);
+      const reopen = await statusPost(f, staff, IDS.staff, statusInput(f, 11, "Open"));
+      assert.equal(reopen.status, 404);
+      assert.equal(nativeStatusWrites(f).length, 1, "Neither receipt GET nor same-body POST replays the PUT.");
+      const listed = await statusGet(f, staff, "/api/support/task-status/requests?limit=1");
+      assert.equal(listed.body.requests.length, 1); assert.equal(listed.body.pendingCount, 0);
+      assert.equal(listed.body.requests[0].taskAccess, "UNKNOWN");
+    }, { status: true });
+  });
+});
+
+test("effective native Task status metadata and template constraints drive the real selector and POST preflight", async () => {
+  await withFixture(async f => {
+    const staff = (await f.login(STAFF)).request;
+    f.controls.statusSetters = [{ name: "STATUS-OPTIONS", doc_type: "Task", field_name: "status", property: "options",
+      value: "Open\nWorking\nQA Hold\nTemplate\nCompleted\nCancelled" }];
+    const options = await statusGet(f, staff, statusPath(IDS.staff));
+    assert.deepEqual(options.body.options, ["Open", "Working", "QA Hold", "Template", "Completed", "Cancelled"]);
+    assert.match(options.body.schemaRevision, /^native-task-status-v1:[a-f0-9]{64}$/);
+    assert.equal((await statusPost(f, staff, IDS.staff, statusInput(f, 20, "QA Hold"))).status, 200);
+    const unknown = await statusPost(f, staff, IDS.staff, statusInput(f, 21, "Invented"));
+    assert.equal(unknown.status, 422); assert.equal(unknown.body.receipt.state, "NOT_EXECUTED");
+    assert.equal(unknown.body.code, "TASK_STATUS_OPTION_UNAVAILABLE");
+    const template = await statusPost(f, staff, IDS.staff, statusInput(f, 22, "Template"));
+    assert.equal(template.status, 422); assert.equal(template.body.code, "TASK_STATUS_TEMPLATE_POLICY");
+    f.tasks.find(row => row.name === IDS.staff).is_template = 1;
+    const fixedTemplate = await statusPost(f, staff, IDS.staff, statusInput(f, 23, "Open"));
+    assert.equal(fixedTemplate.status, 422); assert.equal(fixedTemplate.body.code, "TASK_STATUS_TEMPLATE_POLICY");
+    f.tasks.find(row => row.name === IDS.staff).is_template = 0;
+    f.controls.statusSetters.push({ ...f.controls.statusSetters[0], name: "STATUS-OPTIONS-SECOND" });
+    const ambiguous = await statusPost(f, staff, IDS.staff, statusInput(f, 24, "Open"));
+    assert.equal(ambiguous.status, 503); assert.equal(ambiguous.body.receipt.state, "NOT_EXECUTED");
+    assert.equal(ambiguous.body.code, "TASK_STATUS_OPTIONS_UNAVAILABLE");
+    assert.equal(nativeStatusWrites(f).length, 1);
+  }, { status: true });
+});
+
+test("terminal status needs a complete authoritative all-owner time proof while nonterminal changes remain available", async t => {
+  for (const mode of ["pending", "malformed", "unavailable"]) await t.test(mode, async () => {
+    await withFixture(async f => {
+      const staff = (await f.login(STAFF)).request;
+      f.controls.timePending = mode === "pending"; f.controls.timeMalformed = mode === "malformed";
+      const options = await statusGet(f, staff, statusPath(IDS.staff));
+      assert.equal(options.status, 200); assert.equal(options.body.canChange, true);
+      assert.deepEqual(options.body.unavailableOptions.filter(row => ["Completed", "Cancelled"].includes(row.status)).map(row => row.status),
+        ["Completed", "Cancelled"]);
+      const terminal = await statusPost(f, staff, IDS.staff, statusInput(f, 30, "Completed"));
+      assert.equal(terminal.status, mode === "pending" ? 409 : 503);
+      assert.equal(terminal.body.receipt.state, "NOT_EXECUTED"); assert.equal(terminal.body.receipt.dispatchedAt, null);
+      assert.equal(nativeStatusWrites(f).length, 0);
+      assert.equal((await statusPost(f, staff, IDS.staff, statusInput(f, 31, "Open"))).status, 200);
+    }, { status: true, statusTime: mode === "unavailable" ? "unavailable" : "owned" });
+  });
+});
+
+test("last Task preparation changes cannot retain revoked assignment or omit a newly related native assignee", async t => {
+  for (const mode of ["revoked", "related", "company"]) await t.test(mode, async () => {
+    await withFixture(async f => {
+      const staff = (await f.login(STAFF)).request;
+      let taskReads = 0;
+      f.controls.statusTaskRead = ({ id }) => {
+        if (id !== IDS.staff || ++taskReads !== 4) return;
+        if (mode === "revoked") f.todos.find(row => row.name === "TODO-STAFF").status = "Closed";
+        if (mode === "related") f.todos.push({ name: "TODO-RELATED", allocated_to: ADMIN, reference_type: "Task",
+          reference_name: IDS.staff, status: "Open" });
+        if (mode === "company") f.projects.find(row => row.name === "PROJECT-STAFF").company = "Different Company";
+      };
+      const result = await statusPost(f, staff, IDS.staff, statusInput(f, 40, "Open"));
+      if (mode === "related") {
+        assert.equal(result.status, 200);
+        assert.deepEqual([...f.controls.statusAdmissions.at(-1).provenance.relatedUserIds].sort(), [ADMIN, STAFF].sort());
+        assert.equal(nativeStatusWrites(f).length, 1);
+      } else {
+        assert.equal(result.status, mode === "revoked" ? 404 : 409);
+        assert.equal(result.body.receipt.state, "NOT_EXECUTED"); assert.equal(result.body.receipt.dispatchedAt, null);
+        assert.equal(nativeStatusWrites(f).length, 0);
+      }
+    }, { status: true });
+  });
+});
+
+test("logout during the final awaited ToDo read blocks the durable dispatch marker and native PUT", async () => {
+  await withFixture(async f => {
+    const staff = (await f.login(STAFF)).request;
+    let fullAssignmentReads = 0;
+    f.controls.statusToDoPage = async ({ filters }) => {
+      if (filters.some(row => row[0] === "reference_name" && row[2] === IDS.staff) &&
+          !filters.some(row => row[0] === "allocated_to") && ++fullAssignmentReads === 3) await f.service.logout(staff);
+    };
+    const body = statusInput(f, 50), result = await statusPost(f, staff, IDS.staff, body);
+    assert.equal(fullAssignmentReads, 3); assert.equal(result.status, 401);
+    assert.equal(nativeStatusWrites(f).length, 0);
+    const stored = f.seedDb.prepare("SELECT state,dispatched_ms FROM support_task_status_requests WHERE request_id=?").get(body.requestId);
+    assert.equal(stored.state, "NOT_EXECUTED"); assert.equal(stored.dispatched_ms, null);
+    const relogin = (await f.login(STAFF)).request;
+    const recovered = await statusGet(f, relogin, "/api/support/task-status/requests/" + body.requestId);
+    assert.equal(recovered.status, 200); assert.equal(recovered.body.receipt.state, "NOT_EXECUTED");
+  }, { status: true });
+});
+
+test("actual native rejection classification preserves dispatch evidence and private diagnostics stay private", async t => {
+  for (const [http, type, state, expectedHttp] of [
+    [417, "TimestampMismatchError", "CONFLICT", 409], [417, "ValidationError", "REJECTED", 422],
+    [403, "PermissionError", "REJECTED", 422], [417, "UnreviewedException", "PENDING", 202],
+  ]) await t.test(type, async () => {
+    await withFixture(async f => {
+      const staff = (await f.login(STAFF)).request;
+      f.controls.statusTaskWrite = () => jsonResponse(http, { exc_type: type,
+        message: "private synthetic diagnostic", exception: "SQL /private/path synthetic-token", _server_messages: "secret fixture detail" });
+      const body = statusInput(f, 60), result = await statusPost(f, staff, IDS.staff, body);
+      assert.equal(result.status, expectedHttp); assert.equal(result.body.receipt.state, state);
+      assert.notEqual(result.body.receipt.dispatchedAt, null);
+      assert.doesNotMatch(result.text, /private synthetic|SQL|private\/path|synthetic-token|secret fixture|UnreviewedException/);
+      assert.equal((await statusGet(f, staff, "/api/support/task-status/requests/" + body.requestId)).status, 200);
+      assert.equal(nativeStatusWrites(f).length, 1);
+    }, { status: true });
+  });
+});
+
+test("fresh native modified mismatch, malformed reuse and closing admission never become another native mutation", async () => {
+  await withFixture(async f => {
+    const staff = (await f.login(STAFF)).request, initial = statusInput(f, 70);
+    const stale = { ...initial, expectedModified: "2026-12-05 08:59:59.999999" };
+    const conflict = await statusPost(f, staff, IDS.staff, stale);
+    assert.equal(conflict.status, 409); assert.equal(conflict.body.receipt.state, "CONFLICT");
+    assert.equal(conflict.body.receipt.dispatchedAt, null); assert.equal(nativeStatusWrites(f).length, 0);
+    const malformedReuse = await statusPost(f, staff, IDS.staff, { ...stale, unexpected: true });
+    assert.equal(malformedReuse.status, 409); assert.equal(malformedReuse.body.code, "TASK_STATUS_REQUEST_REUSED");
+    assert.equal(malformedReuse.body.receipt, undefined);
+    f.controls.statusAdmissions.length = 0;
+    f.controls.statusAdmission = () => {
+      if (f.controls.statusAdmissions.length === 3) throw Object.assign(Error("Synthetic closed final admission"), { status: 403 });
+    };
+    const admission = await statusPost(f, staff, IDS.staff, statusInput(f, 71));
+    assert.equal(admission.status, 503); assert.equal(admission.body.receipt.state, "NOT_EXECUTED");
+    assert.equal(admission.body.receipt.dispatchedAt, null); assert.equal(nativeStatusWrites(f).length, 0);
+  }, { status: true });
+});
+
+
+test("current scoped Admin can settle a revoked actor's blocking native result without reading that actor's receipt", async () => {
+  await withFixture(async f => {
+    const task = f.tasks.find(row => row.name === IDS.internal); task.status = "Working";
+    f.todos.push({ name: "TODO-INTERNAL-STAFF", reference_type: "Task", reference_name: IDS.internal, allocated_to: STAFF, status: "Open" });
+    const staff = (await f.login(STAFF)).request, admin = (await f.login(ADMIN)).request;
+    const body = statusInput(f, 80, "Completed", IDS.internal);
+    f.controls.statusTaskWrite = ({ apply }) => {
+      const response = apply(); f.users[STAFF].enabled = 0; return response;
+    };
+    assert.equal((await statusPost(f, staff, IDS.internal, body)).status, 403);
+    assert.equal(f.service.taskStatusReadiness().zeroWork, false);
+    const options = await statusGet(f, admin, statusPath(IDS.internal));
+    assert.equal(options.status, 200); assert.equal(options.body.canChange, true);
+    assert.equal(options.body.erpUser, ADMIN);
+    assert.doesNotMatch(options.text, new RegExp(body.requestId));
+    const stored = f.seedDb.prepare("SELECT erp_user,state FROM support_task_status_requests WHERE request_id=?").get(body.requestId);
+    assert.equal(stored.erp_user, STAFF); assert.equal(stored.state, "VERIFIED");
+    const audit = f.seedDb.prepare("SELECT erp_user,reconciliation_actor FROM support_task_status_audit WHERE request_id=? AND event='VERIFIED'").get(body.requestId);
+    assert.equal(audit.erp_user, STAFF); assert.equal(audit.reconciliation_actor, ADMIN);
+    assert.equal((await statusGet(f, admin, "/api/support/task-status/requests/" + body.requestId)).status, 404);
+    assert.equal((await statusGet(f, staff, "/api/support/task-status/requests/" + body.requestId)).status, 403);
+    assert.equal(nativeStatusWrites(f).length, 1); assert.equal(f.service.taskStatusReadiness().zeroWork, true);
+  }, { status: true });
+});
+
+test("native read-only and unsupported conditional status metadata cannot be bypassed with direct POST", async () => {
+  await withFixture(async f => {
+    const staff = (await f.login(STAFF)).request;
+    f.controls.statusSetters = [{ name: "STATUS-READONLY", doc_type: "Task", field_name: "status", property: "read_only", value: "1" }];
+    const options = await statusGet(f, staff, statusPath(IDS.staff));
+    assert.equal(options.status, 200); assert.equal(options.body.canChange, false);
+    assert.deepEqual(options.body.unavailableOptions.map(row => row.status), options.body.options);
+    const refused = await statusPost(f, staff, IDS.staff, statusInput(f, 90));
+    assert.equal(refused.status, 422); assert.equal(refused.body.receipt.state, "NOT_EXECUTED");
+    f.controls.statusSetters = [];
+    f.controls.statusFields[0].read_only_depends_on = "eval:doc.custom_status_locked";
+    const conditional = await statusPost(f, staff, IDS.staff, statusInput(f, 91));
+    assert.equal(conditional.status, 503); assert.equal(conditional.body.code, "TASK_STATUS_OPTIONS_UNAVAILABLE");
+    assert.equal(conditional.body.receipt.dispatchedAt, null); assert.equal(nativeStatusWrites(f).length, 0);
+  }, { status: true });
 });
