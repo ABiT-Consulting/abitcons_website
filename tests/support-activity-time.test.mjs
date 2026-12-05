@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {supportActivityDateMetadata} from "../server/support-activity-time.js";
-import {supportStaffActivityLabel, supportTaskAttachmentPath, verifiedSupportTaskAttachments, downloadSupportTaskAttachment} from "../src/support-activity-ui.js";
+import {supportStaffActivityLabel, supportTaskAttachmentPath, verifiedSupportTaskAttachments, downloadSupportTaskAttachment, supportDateLabel} from "../src/support-activity-ui.js";
 test("native activity time is converted from verified ERP timezone once and labelled Dubai", () => {
   const date="2026-12-03 22:15:30.123456";
   const metadata=supportActivityDateMetadata(date,"America/Adak");
@@ -79,4 +79,14 @@ test("unknown listed size still enforces the bounded body and an aborted account
     fetchContent:async()=>new Response(oversized,{headers:{"content-type":"application/octet-stream",
       "content-disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(attachment.fileName)}}),
     saveDownload:async()=>assert.fail("oversized body must not save")}),/10 MB/);
+});
+
+test("ERP calendar dates retain their day in western and eastern browser zones",()=>{
+  for(const timeZone of["America/Los_Angeles","Pacific/Honolulu","Asia/Dubai","Pacific/Kiritimati"]){
+    assert.equal(supportDateLabel("2026-12-05",{locale:"en-US",timeZone}),"Dec 5, 2026");
+    assert.equal(supportDateLabel("2024-02-29",{locale:"en-US",timeZone}),"Feb 29, 2024");
+  }
+  for(const value of["2026-02-29","2026-13-01","2026-04-31","invalid",null])
+    assert.equal(supportDateLabel(value,{empty:"Not set"}),"Not set");
+  assert.equal(supportDateLabel("2026-12-05T01:00:00Z",{locale:"en-US",timeZone:"America/Los_Angeles"}),"Dec 4, 2026");
 });

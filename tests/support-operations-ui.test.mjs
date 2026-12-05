@@ -857,3 +857,111 @@ test("visible status polling is needed only for authorized active or retained ti
   assert.equal(supportTimeNeedsRefresh({authorized:true,time:{history:[{...started(),status:"completed"}]}}),false);
   assert.equal(supportTimeNeedsRefresh({authorized:true,manualCommand:{requestId:"retained"}}),true);
 });
+
+test("time draft keystrokes retain raw values without repainting or sending requests", async () => {
+  const f = await timeReady(), changes = f.changes.length, calls = f.calls.length;
+  const raw = { taskId: TASK, activity: "Development", description: "  Unsent <work> & notes  " };
+  assert.equal(f.controller.setTimeDraft("SINGLE", raw), true);
+  assert.equal(f.controller.setTimeDraft("INDEPENDENT", { ...raw, description: "" }), true);
+  assert.equal(f.changes.length, changes);
+  assert.equal(f.calls.length, calls);
+  assert.deepEqual(f.controller.getState().timeDrafts.SINGLE, raw);
+  raw.description = "caller mutation";
+  assert.equal(f.controller.getState().timeDrafts.SINGLE.description, "  Unsent <work> & notes  ");
+  const snapshot = f.controller.getState();
+  snapshot.timeDrafts.SINGLE.description = "snapshot mutation";
+  assert.equal(f.controller.getState().timeDrafts.SINGLE.description, "  Unsent <work> & notes  ");
+  assert.equal(f.controller.setTimeDraft("UNKNOWN", raw), false);
+  assert.equal(f.controller.setTimeDraft("SINGLE", null), false);
+  assert.equal(f.changes.length, changes);
+  const html = renderSupportTime(f.controller.getState());
+  assert.match(html, /value="  Unsent &lt;work&gt; &amp; notes  "/);
+  assert.doesNotMatch(html, /<work>/);
+});
+
+test("foreground time refresh success and failure preserve all unsent form drafts", async () => {
+  let unavailable = false;
+  const f = await timeReady({ handle: (path, args) => {
+    if (path === "/api/support/time" && !args.method && unavailable)
+      throw Object.assign(new Error("Synthetic current-time failure"), { status: 503 });
+  } });
+  const drafts = {
+    SINGLE: startInput(),
+    SHARED: { tasks: [{ taskId: TASK, weight: "" }], weights: { [TASK]: "" },
+      activity: "Development", description: "Shared unsent draft" },
+    INDEPENDENT: { ...startInput(), description: "Independent unsent draft" },
+    MANUAL: { tasks: [{ taskId: TASK, weight: "3" }], weights: { [TASK]: "3" },
+      activity: "Development", description: "Manual unsent draft", minutes: "", endedAt: "2026-12-02T10:45" },
+  };
+  for (const [kind, draft] of Object.entries(drafts)) assert.equal(f.controller.setTimeDraft(kind, draft), true);
+  await f.controller.loadTime();
+  assert.deepEqual(f.controller.getState().timeDrafts, drafts);
+  unavailable = true;
+  assert.equal(await f.controller.loadTime(), null);
+  const retained = f.controller.getState();
+  assert.match(retained.error, /current-time failure/);
+  assert.equal(retained.busy, false);
+  assert.deepEqual(retained.timeDrafts, drafts);
+  assert.deepEqual(retained.manualDraft, drafts.MANUAL);
+  assert.equal(retained.startCommand, null);
+  assert.equal(retained.multiCommand, null);
+  assert.equal(retained.manualCommand, null);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
+  unavailable = false; await f.controller.loadTime();
+  assert.deepEqual(f.controller.getState().timeDrafts, drafts);
+});
+
+test("an uncertain single Start freezes its original draft and only verified retry clears that form", async () => {
+  let attempts = 0;
+  const f = await timeReady({ handle: (path, args) => {
+    if (path === "/api/support/time" && args.method === "POST" && ++attempts === 1)
+      throw Object.assign(new Error("Synthetic lost Start response"), { status: 503 });
+  } });
+  const single = startInput(), other = { activity: "Development", description: "Separate manual draft",
+    tasks: [{ taskId: TASK, weight: "" }], minutes: "", endedAt: "2026-12-02T10:45" };
+  f.controller.setTimeDraft("SINGLE", single);
+  f.controller.setTimeDraft("MANUAL", other);
+  assert.equal(await f.controller.startTime(single), null);
+  const pending = f.controller.getState().startCommand;
+  assert.ok(pending?.requestId); assert.equal(pending.uncertain, true);
+  const changes = f.changes.length;
+  assert.equal(f.controller.setTimeDraft("SINGLE", { ...single, description: "replacement" }), false);
+  assert.equal(f.changes.length, changes);
+  assert.deepEqual(f.controller.getState().timeDrafts.SINGLE, single);
+  await f.controller.loadTime();
+  assert.deepEqual(f.controller.getState().startCommand, pending);
+  assert.equal((await f.controller.startTime(pending.input)).verified, true);
+  const completed = f.controller.getState();
+  assert.equal(completed.startCommand, null);
+  assert.equal(Object.hasOwn(completed.timeDrafts, "SINGLE"), false);
+  assert.deepEqual(completed.timeDrafts.MANUAL, other);
+  assert.deepEqual(completed.manualDraft, other);
+  const posts = f.calls.filter(call => call.method === "POST");
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1].payload, posts[0].payload);
+});
+
+test("busy capture is ignored and a late foreground read cannot restore another identity's drafts", async () => {
+  const response = deferred(); let hold = false;
+  const f = await timeReady({ handle: (path, args) => path === "/api/support/time" && !args.method && hold
+    ? response.promise : undefined });
+  f.controller.setTimeDraft("SINGLE", startInput());
+  f.controller.setTimeDraft("MANUAL", { description: "Old account draft", minutes: "", endedAt: "2026-12-02T10:45" });
+  hold = true;
+  const work = f.controller.loadTime();
+  assert.equal(f.controller.getState().busy, true);
+  assert.equal(f.controller.setTimeDraft("SINGLE", { description: "disabled FormData" }), false);
+  assert.equal(f.controller.setIdentity(staff, "different-session"), true);
+  assert.deepEqual(f.controller.getState().timeDrafts, {});
+  assert.equal(f.controller.getState().manualDraft, null);
+  const currentDraft = { description: "New account draft", taskId: "CURRENT-TASK" };
+  assert.equal(f.controller.setTimeDraft("SINGLE", currentDraft), true);
+  response.resolve(time(admin));
+  assert.equal(await work, null);
+  assert.deepEqual(f.controller.getState().timeDrafts, { SINGLE: currentDraft });
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.controller.getState().busy, false);
+  assert.equal(f.controller.setIdentity(client, "client-session"), false);
+  assert.deepEqual(f.controller.getState().timeDrafts, {});
+  assert.equal(f.controller.setTimeDraft("SINGLE", currentDraft), false);
+});

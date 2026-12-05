@@ -1,4 +1,5 @@
 ﻿/* ABiT Support: data-driven presentation. No demo records or fabricated KPIs. */
+import { supportDateLabel } from "./support-activity-ui.js";
 const esc = (value) => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 const short = (value, max=58) => { const s=String(value || ""); return s.length>max ? s.slice(0,max-1)+"…" : s; };
 const count = (list, fn) => list.filter(fn).length;
@@ -10,11 +11,7 @@ export const taskState = (value) => {
   if (["cancelled","canceled"].includes(s)) return "cancelled";
   return "open";
 };
-const dateText = (value) => {
-  if (!value) return "Not set";
-  const dt=new Date(value); return Number.isNaN(dt.getTime()) ? "Not set" :
-    dt.toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});
-};
+const dateText = value => supportDateLabel(value, { empty: "Not set" });
 export const statusPill = (status) => '<span class="sp-status sp-status--'+taskState(status)+'">'+esc(status||"Open")+'</span>';
 const initials = (name) => String(name||"AB").split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join("").toUpperCase();
 const avatar = (name) => '<span class="sp-avatar">'+esc(initials(name))+'</span>';
@@ -88,7 +85,25 @@ const taskRow = (task, admin=false, canAssign=false) => {
      '<button class="sp-row-action" type="button" data-admin-notify-task="'+esc(id)+'">Notify</button></div></td>':"")+'</tr>';
 };
 
-export function renderSupportAdminDashboard(overview, user, personal = null) {
+export function supportAdminTaskSelection(tasks = [], filters = {}) {
+  const source = Array.isArray(tasks) ? tasks : [], query = String(filters.query || "").trim().toLowerCase();
+  const matching = source.filter(task => (!filters.company || task.company === filters.company) &&
+    (!filters.status || (task.stage || "Open") === filters.status) && (!query ||
+      [task.id, task.erpTaskId, task.title, task.company, task.project, task.stage, task.assignedTo, task.priority, task.deadline, dateText(task.deadline)]
+        .map(value => String(value || "")).join(" ").toLowerCase().includes(query)));
+  return { total: source.length, matched: matching.length, visible: matching.slice(0, 80) };
+}
+export function renderSupportAdminTaskResults(tasks, filters = {}, canAssign = false) {
+  const selection = supportAdminTaskSelection(tasks, filters);
+  const count = selection.matched > 80 ? "Showing the latest 80 of " + selection.matched + " matching tasks. Open Tasks to view all."
+    : "Showing " + selection.matched + " matching task(s) from " + selection.total + " support task(s).";
+  return '<p role="status" data-admin-task-match-count>'+esc(count)+'</p>' +
+    '<div class="sp-scroll"><table class="sp-table sp-task-table"><thead><tr><th>Task</th><th>Company</th><th>Project</th><th>Status</th><th>Assigned to</th><th>Due</th><th></th></tr></thead>'+
+    '<tbody>'+selection.visible.map(task=>taskRow(task,true,canAssign)).join("")+'</tbody></table></div>'+
+    (selection.matched ? "" : '<p class="sp-empty" data-admin-task-empty>No tasks match these filters.</p>');
+}
+
+export function renderSupportAdminDashboard(overview, user, personal = null, filtersState = {}) {
   const canAssign = isAssignmentAdmin(overview) && isAssignmentAdmin(user);
   const companies=overview.companies||[], projects=overview.projects||[], tasks=overview.tasks||[];
   const n={open:0,working:0,completed:0,blocked:0,cancelled:0};
@@ -145,12 +160,11 @@ export function renderSupportAdminDashboard(overview, user, personal = null) {
     bar(p.progress)+'<span>'+Math.round(Number(p.progress)||0)+'%</span></div>').join("")||
     '<p class="sp-empty">No projects linked to support-enabled companies.</p>';
   const filters='<div class="sp-filter-row"><select data-admin-company aria-label="Filter by company"><option value="">All companies</option>'+
-    companies.map(c=>'<option value="'+esc(c.name)+'">'+esc(c.name)+'</option>').join("")+
+    [...new Set([...companies.map(c=>c.name), ...(filtersState.company?[filtersState.company]:[])])].map(name=>'<option value="'+esc(name)+'"'+(filtersState.company===name?' selected':'')+'>'+esc(name)+'</option>').join("")+
     '</select><select data-admin-status aria-label="Filter by task status"><option value="">All statuses</option>'+
-    [...new Set(tasks.map(t=>t.stage||"Open"))].sort().map(st=>'<option value="'+esc(st)+'">'+esc(st)+'</option>').join("")+'</select></div>';
-  const taskTable='<div class="sp-scroll"><table class="sp-table sp-task-table"><thead><tr><th>Task</th><th>Company</th><th>Project</th><th>Status</th><th>Assigned to</th><th>Due</th><th></th></tr></thead>'+
-    '<tbody>'+tasks.slice(0,80).map(t=>taskRow(t,true,canAssign)).join("")+'</tbody></table></div>';
-  const taskPanel='<div id="sp-admin-tasks">'+panel("Recent support tasks","Click a task to view comments, activity and ERP details.",filters+taskTable)+'</div>';
+    [...new Set([...tasks.map(t=>t.stage||"Open"), ...(filtersState.status?[filtersState.status]:[])])].sort().map(st=>'<option value="'+esc(st)+'"'+(filtersState.status===st?' selected':'')+'>'+esc(st)+'</option>').join("")+'</select></div>';
+  const taskTable='<div data-admin-task-results>'+renderSupportAdminTaskResults(tasks,filtersState,canAssign)+'</div>';
+  const taskPanel='<div id="sp-admin-tasks">'+panel("Recent support tasks","Filters include every support task; the latest 80 matching tasks are shown.",filters+taskTable)+'</div>';
   return hero("SUPPORT OPERATIONS","Welcome back, "+(user?.name||user?.login||"Support Admin"),
       "Every support company, project and task in one place.")+
     metrics([{label:"Support companies",value:companies.length,icon:"building",tone:"blue",note:"Enabled customer workspaces"},

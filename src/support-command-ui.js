@@ -93,9 +93,14 @@ export function createSupportCommandController({ request, randomId = () => crypt
     if (Object.hasOwn(value, "externalTimeTracking")) state.externalTimeTracking = supportExternalTimeUrl(value.externalTimeTracking) ? structuredClone(value.externalTimeTracking) : null;
     emit(); return value;
   });
-  const setText = (text, channel = "text") => {
+  const setText = (text, channel = "text", { notify = true } = {}) => {
     if (!identity || state.busy || state.pending) return false;
-    state.text = String(text || "").slice(0, 6000); state.channel = channel === "voice" ? "voice" : "text"; emit(); return true;
+    state.text = String(text || "").slice(0, 6000); state.channel = channel === "voice" ? "voice" : "text";
+    if (notify) emit(); return true;
+  };
+  const setRecoveryText = value => {
+    if (!identity || state.busy || state.pending) return false;
+    state.recoveryRequestId = String(value || "").slice(0, 90); return true;
   };
   const lookupAfterFailure = async (stamp, requestId) => {
     try {
@@ -175,7 +180,7 @@ export function createSupportCommandController({ request, randomId = () => crypt
     language: value => { if (!state.recording && ["en-US", "ur-PK"].includes(value)) { state.language = value; emit(); } },
     recording: value => { state.recording = Boolean(value); emit(); },
     speechError: text => { state.recording = false; state.error = String(text); emit(); },
-    getState: () => structuredClone(state) });
+    setRecoveryText, getState: () => structuredClone(state) });
 }
 
 // Reuses the DevPulse browser speech path with an explicit second tap to stop.

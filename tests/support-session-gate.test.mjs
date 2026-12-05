@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSupportSessionGate } from "../src/support-session-gate.js";
+import { createSupportSessionGate, createSupportBrowserStorage } from "../src/support-session-gate.js";
 import { withSupportPersonalReadDeadline, requestSupportApiResponse } from "../src/support-api-request.js";
 import { loadSupportWorkspaceOverview, loadSupportPersonalCatalog, loadVerifiedSupportWorkspace,
   renderSupportMyTasks, supportMyTaskCatalog } from "../src/support-staff-ui.js";
@@ -251,4 +251,232 @@ test("a new session cancels the pending personal deadline without publishing an 
   obsolete.resolve(scoped(admin, { revision: "late-A" })); await obsolete.promise; await Promise.resolve();
   assert.deepEqual(publications, ["current-B"]); assert.equal(f.readToken(), "B");
   assert.equal(f.gate.workspacePending(), false);
+});
+
+const browserStorageFixture = (entries = []) => {
+  const backing = new Map(entries), notices = [];
+  const state = { getterBlocked: false, readBlocked: false, writeBlocked: false,
+    removeBlocked: false, ignoreWrites: false, ignoreRemovals: false, accesses: 0 };
+  const storage = {
+    getItem(key) {
+      if (state.readBlocked) throw new Error("Synthetic unavailable read");
+      return backing.has(key) ? backing.get(key) : null;
+    },
+    setItem(key, value) {
+      if (state.writeBlocked) throw new Error("Synthetic quota limit");
+      if (!state.ignoreWrites) backing.set(key, value);
+    },
+    removeItem(key) {
+      if (state.removeBlocked) throw new Error("Synthetic unavailable removal");
+      if (!state.ignoreRemovals) backing.delete(key);
+    },
+  };
+  const browser = createSupportBrowserStorage({ getStorage: () => {
+    state.accesses++;
+    if (state.getterBlocked) throw new Error("Synthetic blocked storage getter");
+    return storage;
+  }, onUnavailable: notice => notices.push(notice) });
+  return { backing, notices, state, storage, browser };
+};
+
+test("browser storage is lazy and reads through healthy cross-tab changes and removals", () => {
+  const f = browserStorageFixture([["auth", "A"]]);
+  assert.equal(f.state.accesses, 0);
+  assert.deepEqual(f.browser.getPersistenceStatus("auth"),
+    { mode: "unknown", persistent: false, tabOnly: false, authoritative: false });
+  assert.equal(f.state.accesses, 0);
+  assert.equal(f.browser.getItem("auth"), "A");
+  f.backing.set("auth", "B"); assert.equal(f.browser.getItem("auth"), "B");
+  f.backing.delete("auth"); assert.equal(f.browser.getItem("auth"), null);
+  assert.equal(f.browser.setItem("auth", ""), true);
+  assert.equal(f.browser.getItem("auth"), "");
+  assert.equal(f.browser.setItem(7, 9), true); assert.equal(f.backing.get("7"), "9");
+  assert.equal(f.browser.removeItem("auth"), true);
+  assert.equal(f.browser.getItem("auth"), null);
+  assert.deepEqual(f.browser.getPersistenceStatus("auth"),
+    { mode: "persistent", persistent: true, tabOnly: false, authoritative: false });
+  assert.deepEqual(f.notices, []);
+});
+
+test("a blocked storage getter supports tab sign-in and a removal tombstone without stale-token revival", () => {
+  const f = browserStorageFixture([["auth", "old-persisted"]]);
+  f.state.getterBlocked = true;
+  assert.equal(f.browser.getItem("auth"), null);
+  assert.equal(f.browser.setItem("auth", "tab-session"), false);
+  assert.equal(f.browser.getItem("auth"), "tab-session");
+  assert.equal(f.browser.removeItem("auth"), false);
+  const accesses = f.state.accesses;
+  f.state.getterBlocked = false;
+  assert.equal(f.browser.getItem("auth"), null);
+  assert.equal(f.state.accesses, accesses);
+  assert.equal(f.backing.get("auth"), "old-persisted");
+  assert.deepEqual(f.browser.getPersistenceStatus("auth"),
+    { mode: "tab", persistent: false, tabOnly: true, authoritative: true });
+  assert.deepEqual(f.notices, [{ operation: "get", key: "auth" }]);
+  assert.equal(f.browser.removeItem("auth"), true);
+  f.backing.set("auth", "new-cross-tab-session");
+  assert.equal(f.browser.getItem("auth"), "new-cross-tab-session");
+});
+
+test("a quota failure keeps the new tab value authoritative until an explicit successful write", () => {
+  const f = browserStorageFixture([["auth", "old-persisted"], ["theme", "light"]]);
+  assert.equal(f.browser.getItem("auth"), "old-persisted");
+  f.state.writeBlocked = true;
+  assert.equal(f.browser.setItem("auth", "new-tab-session"), false);
+  f.backing.set("auth", "other-tab-session");
+  f.state.writeBlocked = false;
+  assert.equal(f.browser.getItem("auth"), "new-tab-session");
+  f.backing.set("theme", "dark"); assert.equal(f.browser.getItem("theme"), "dark");
+  assert.equal(f.browser.getPersistenceStatus("theme").persistent, true);
+  assert.equal(f.browser.getPersistenceStatus("auth").tabOnly, true);
+  assert.equal(f.browser.setItem("auth", "explicit-new-session"), true);
+  assert.equal(f.backing.get("auth"), "explicit-new-session");
+  f.backing.set("auth", "later-cross-tab-session");
+  assert.equal(f.browser.getItem("auth"), "later-cross-tab-session");
+  assert.equal(f.browser.getPersistenceStatus("auth").authoritative, false);
+  assert.deepEqual(f.notices, [{ operation: "set", key: "auth" }]);
+});
+
+test("failed removal stays signed out until explicit successful removal or new sign-in", () => {
+  for (const recovery of ["remove", "set"]) {
+    const f = browserStorageFixture([["auth", "old-session"]]);
+    assert.equal(f.browser.getItem("auth"), "old-session");
+    f.state.removeBlocked = true;
+    assert.equal(f.browser.removeItem("auth"), false);
+    f.backing.set("auth", "another-old-session");
+    assert.equal(f.browser.getItem("auth"), null);
+    f.state.removeBlocked = false;
+    assert.equal(f.browser.getItem("auth"), null);
+    if (recovery === "remove") {
+      assert.equal(f.browser.removeItem("auth"), true);
+      assert.equal(f.backing.has("auth"), false);
+    } else {
+      assert.equal(f.browser.setItem("auth", "new-explicit-session"), true);
+      assert.equal(f.browser.getItem("auth"), "new-explicit-session");
+    }
+    assert.equal(f.browser.getPersistenceStatus("auth").authoritative, false);
+    f.backing.set("auth", "later-cross-tab-session");
+    assert.equal(f.browser.getItem("auth"), "later-cross-tab-session");
+    assert.deepEqual(f.notices, [{ operation: "remove", key: "auth" }]);
+  }
+});
+
+test("transient read failures use the last value but recover cross-tab changes without an authoritative override", () => {
+  const f = browserStorageFixture([["auth", "A"]]);
+  assert.equal(f.browser.getItem("auth"), "A");
+  f.state.readBlocked = true; f.backing.set("auth", "B");
+  assert.equal(f.browser.getItem("auth"), "A");
+  assert.equal(f.browser.getItem("auth"), "A");
+  assert.deepEqual(f.browser.getPersistenceStatus("auth"),
+    { mode: "tab", persistent: false, tabOnly: true, authoritative: false });
+  f.state.readBlocked = false;
+  assert.equal(f.browser.getItem("auth"), "B");
+  f.state.readBlocked = true; f.backing.delete("auth");
+  assert.equal(f.browser.getItem("auth"), "B");
+  f.state.readBlocked = false;
+  assert.equal(f.browser.getItem("auth"), null);
+  f.state.readBlocked = true;
+  assert.equal(f.browser.getItem("auth"), null);
+  assert.deepEqual(f.notices, Array.from({ length: 3 }, () => ({ operation: "get", key: "auth" })));
+});
+
+test("silent backing write and removal failures are detected by readback", () => {
+  const f = browserStorageFixture([["auth", "persisted"]]);
+  f.state.ignoreWrites = true;
+  assert.equal(f.browser.setItem("auth", "tab-only"), false);
+  assert.equal(f.backing.get("auth"), "persisted");
+  assert.equal(f.browser.getItem("auth"), "tab-only");
+  f.state.ignoreWrites = false;
+  assert.equal(f.browser.setItem("auth", ""), true);
+  f.state.ignoreRemovals = true;
+  assert.equal(f.browser.removeItem("auth"), false);
+  assert.equal(f.backing.get("auth"), "");
+  assert.equal(f.browser.getItem("auth"), null);
+  f.state.ignoreRemovals = false;
+  assert.equal(f.browser.removeItem("auth"), true);
+  assert.equal(f.browser.getPersistenceStatus("auth").persistent, true);
+  assert.deepEqual(f.notices, [{ operation: "set", key: "auth" }, { operation: "remove", key: "auth" }]);
+});
+
+test("write readback failure retains tab authority even if the backing write happened", () => {
+  const f = browserStorageFixture();
+  f.state.readBlocked = true;
+  assert.equal(f.browser.setItem("auth", "new-session"), false);
+  assert.equal(f.backing.get("auth"), "new-session");
+  f.state.readBlocked = false; f.backing.set("auth", "another-session");
+  assert.equal(f.browser.getItem("auth"), "new-session");
+  assert.equal(f.browser.getPersistenceStatus("auth").authoritative, true);
+  assert.equal(f.browser.setItem("auth", "explicit-session"), true);
+  assert.equal(f.browser.getPersistenceStatus("auth").persistent, true);
+});
+
+test("missing storage, throwing method getters and throwing availability callbacks do not escape", () => {
+  const throwingMethods = Object.fromEntries(["getItem", "setItem", "removeItem"].map(key =>
+    [key, () => { throw new Error("Synthetic unavailable method"); }]));
+  const accessorStorage = {};
+  for (const name of ["getItem", "setItem", "removeItem"])
+    Object.defineProperty(accessorStorage, name, { get() { throw new Error("Synthetic blocked method getter"); } });
+  for (const backing of [undefined, {}, throwingMethods, accessorStorage, {
+    getItem() { return undefined; }, setItem() {}, removeItem() {},
+  }]) {
+    const notices = [];
+    const browser = createSupportBrowserStorage({ getStorage: () => backing, onUnavailable(notice) {
+      notices.push(notice); throw new Error("Synthetic UI reporting failure");
+    } });
+    assert.equal(browser.getItem("auth"), null);
+    assert.equal(browser.setItem("auth", "tab-session"), false);
+    assert.equal(browser.getItem("auth"), "tab-session");
+    assert.equal(browser.removeItem("auth"), false);
+    assert.equal(browser.getItem("auth"), null);
+    assert.deepEqual(notices, [{ operation: "get", key: "auth" }]);
+    assert.deepEqual(Object.keys(notices[0]).sort(), ["key", "operation"]);
+  }
+});
+
+test("tab-only sign-in publication and failed-removal logout preserve session-generation isolation", async () => {
+  const f = browserStorageFixture([["auth", "persisted-old-session"]]);
+  f.state.getterBlocked = true;
+  const gate = createSupportSessionGate({ readToken: () => f.browser.getItem("auth") });
+  const attempt = gate.beginSignIn();
+  assert.equal(gate.commitSignIn(attempt, "tab-session", () => {
+    assert.equal(f.browser.setItem("auth", "tab-session"), false);
+    assert.equal(gate.observeToken(), false);
+  }), true);
+  assert.equal(gate.finishSignIn(attempt), true);
+  const wait = deferred(), publications = []; let context;
+  const work = gate.runWorkspace("tab-session", async current => {
+    context = current; await wait.promise;
+    if (current.isCurrent()) publications.push("obsolete-workspace");
+  });
+  await Promise.resolve();
+  assert.equal(context.isCurrent(), true);
+  assert.equal(f.browser.removeItem("auth"), false);
+  assert.equal(context.isCurrent(), false);
+  gate.observeToken();
+  assert.equal(context.signal.aborted, true);
+  f.state.getterBlocked = false;
+  assert.equal(f.browser.getItem("auth"), null);
+  wait.resolve(); await work;
+  assert.deepEqual(publications, []);
+  assert.deepEqual(await gate.runWorkspace("persisted-old-session", () => assert.fail("revived old auth")),
+    { superseded: true });
+  const fresh = gate.beginSignIn();
+  assert.equal(gate.commitSignIn(fresh, "explicit-new-session", () => {
+    assert.equal(f.browser.setItem("auth", "explicit-new-session"), true);
+  }), true);
+  assert.equal(gate.finishSignIn(fresh), true);
+});
+
+test("healthy backing storage changes still invalidate captured session-gate contexts", async () => {
+  const f = browserStorageFixture([["auth", "A"]]);
+  const gate = createSupportSessionGate({ readToken: () => f.browser.getItem("auth") });
+  const wait = deferred(); let context;
+  const work = gate.runWorkspace("A", async current => { context = current; await wait.promise; });
+  await Promise.resolve();
+  f.backing.set("auth", "B");
+  assert.equal(context.isCurrent(), false);
+  assert.equal(gate.observeToken(), true);
+  assert.equal(context.signal.aborted, true);
+  wait.resolve(); await work;
+  await gate.runWorkspace("B", current => assert.equal(current.isCurrent(), true));
 });

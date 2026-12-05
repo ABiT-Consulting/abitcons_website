@@ -1,4 +1,4 @@
-import { supportStaffActivityLabel, supportTaskAttachmentPath, verifiedSupportTaskAttachments, downloadSupportTaskAttachment } from "./support-activity-ui.js";
+import { supportStaffActivityLabel, supportTaskAttachmentPath, verifiedSupportTaskAttachments, downloadSupportTaskAttachment, supportDateLabel } from "./support-activity-ui.js";
 import { parseSupportWorkspaceRoute, supportWorkspaceHash } from "./support-workspace-navigation.js";
 import "./support-staff-ui.css";
 import "./support-assignee-ui.css";
@@ -12,12 +12,12 @@ import { createSupportPlatformInstallController, renderSupportPlatformControls, 
 import { createSupportCommandController, createSupportSpeechCapture, renderSupportCommands } from "./support-command-ui.js";
 import { createSupportReportsController, renderSupportReports } from "./support-reports-ui.js";
 import { createSupportOperationsController, renderSupportAssignmentDialog, renderSupportTime, patchSupportTimeReadView, supportTimeNeedsRefresh } from "./support-operations-ui.js";
-import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction } from "./support-dashboard-ui.js";
+import { renderSupportAdminDashboard, renderSupportClientDashboard, renderSupportSidebar, icon, supportTaskAssignmentAction, renderSupportTaskAssignmentAction, renderSupportAdminTaskResults } from "./support-dashboard-ui.js";
 import { supportWorkspaceAccess, supportTabFor, loadSupportWorkspaceOverview, loadSupportPersonalCatalog, createSupportPersonalTotalsCoordinator, mergeSupportPersonalTotals, ownTaskTime, supportPersonalTimeMessage, renderSupportMyTasks, supportMyTaskCatalog, supportMyTasksNotice, supportTaskCatalogActionable, renderSupportDevPulseNavigation, supportDevPulseMenuState } from "./support-staff-ui.js";
 import { createSupportApplicationsController, renderSupportApplications } from "./support-applications-ui.js";
 import { createSupportInternalController, renderSupportInternalTask } from "./support-internal-ui.js";
 import { createClientIntakeController } from "./support-client-intake.js";
-import { createSupportSessionGate } from "./support-session-gate.js";
+import { createSupportSessionGate, createSupportBrowserStorage } from "./support-session-gate.js";
 const isDedicatedSupportHost = isSupportPortalHost(window.location.hostname, document);
 if (isDedicatedSupportHost) {
   document.documentElement.classList.add("support-host");
@@ -34,6 +34,7 @@ const gaMeasurementId = import.meta.env.VITE_GA_MEASUREMENT_ID?.trim() || "";
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/$/, "") || "";
 const apiBaseUrl = configuredApiBaseUrl;
 const authStorageKey = "abit-auth-user";
+const browserStorage = createSupportBrowserStorage({ getStorage: () => window.localStorage });
 const phpApiFallbackRoutes = new Map([
   ["/api/health", "/api/health.php"],
   ["/api/register", "/api/register.php"],
@@ -47,14 +48,21 @@ const phpApiFallbackRoutes = new Map([
 
 const readStoredAuthUser = () => {
   try {
-    return JSON.parse(localStorage.getItem(authStorageKey) || "null");
+    const user = JSON.parse(browserStorage.getItem(authStorageKey) || "null");
+    if (user !== null && (typeof user !== "object" || Array.isArray(user))) {
+      browserStorage.removeItem(authStorageKey); return null;
+    }
+    return user;
   } catch {
-    localStorage.removeItem(authStorageKey);
+    browserStorage.removeItem(authStorageKey);
     return null;
   }
 };
 
-const getStoredAuthToken = () => readStoredAuthUser()?.sessionToken || "";
+const getStoredAuthToken = () => {
+  const token = readStoredAuthUser()?.sessionToken;
+  return typeof token === "string" ? token : "";
+};
 
 const parseApiResponse = async (response) => {
   const contentType = response.headers.get("content-type") || "";
@@ -449,13 +457,13 @@ if (authPanel) {
 
   const persistUser = (user) => {
     if (user) {
-      localStorage.setItem(authStorageKey, JSON.stringify(user));
+      browserStorage.setItem(authStorageKey, JSON.stringify(user));
       setAuthStatus(`Signed in as ${user.name || user.email || "authenticated user"}`);
       if (logoutButton) {
         logoutButton.hidden = false;
       }
     } else {
-      localStorage.removeItem(authStorageKey);
+      browserStorage.removeItem(authStorageKey);
       setAuthStatus("Not signed in");
       if (logoutButton) {
         logoutButton.hidden = true;
@@ -725,7 +733,7 @@ if (authPanel) {
 
 const supportPortal = document.querySelector("[data-support-portal]");
 if (supportPortal) {
-  const savedTheme = localStorage.getItem("abit-support-theme");
+  const savedTheme = browserStorage.getItem("abit-support-theme");
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
   const applySupportTheme = (value) => {
     const theme = value === "light" || value === "dark" ? value :
@@ -754,6 +762,8 @@ if (supportPortal) {
   const clientDraftReaders = new Set();
   const supportDownloadControllers = new Set();
   const taskThreadRequests = new Map();
+  const taskReplyDrafts = new Map();
+  let taskScopeReady = false;
   let authFeedbackGeneration = 0;
   let signOutPending = null;
   const projectSelect = supportPortal.querySelector("[data-support-project-select]");
@@ -787,11 +797,28 @@ if (supportPortal) {
   supportPortal.querySelector(".support-app-content")?.prepend(topToolbar);
   topToolbar.querySelector("[data-theme-toggle]")?.addEventListener("click", () => {
     const theme = document.documentElement.dataset.supportTheme === "dark" ? "light" : "dark";
-    localStorage.setItem("abit-support-theme", theme);
+    browserStorage.setItem("abit-support-theme", theme);
     applySupportTheme(theme);
   });
   const applyPremiumSearch = ({ fromInput = false } = {}) => {
     const input = topToolbar.querySelector("[data-premium-search]");
+    if (activeSupportTabName === "tasks") {
+      if (fromInput) taskSearchQuery = input?.value || "";
+      else if (input) input.value = taskSearchQuery;
+      applyTaskVisibility(); return;
+    }
+    if (activeSupportTabName === "dashboard" && verifiedSupportAccess.isAdmin) {
+      if (fromInput) adminTaskFilters.query = input?.value || "";
+      else if (input) input.value = adminTaskFilters.query;
+      const query = adminTaskFilters.query.trim().toLowerCase();
+      adminPanel.querySelectorAll("[data-support-company-search]").forEach(row => {
+        row.hidden = Boolean(query && !row.dataset.supportCompanySearch.toLowerCase().includes(query));
+      });
+      const results = adminPanel.querySelector("[data-admin-task-results]");
+      if (results) results.innerHTML = renderSupportAdminTaskResults(adminAssignmentTasks, adminTaskFilters,
+        freshOperations() && verifiedSupportAccess.isAdmin);
+      return;
+    }
     const query = (input?.value || "").trim().toLowerCase();
     if (activeSupportTabName === "dashboard" && verifiedSupportAccess.kind === "Assignee") return;
     if (activeSupportTabName === "task-reports" && verifiedSupportAccess.kind === "Assignee") {
@@ -822,7 +849,8 @@ if (supportPortal) {
     });
     const company = adminPanel.querySelector("[data-admin-company]")?.value || "";
     const status = adminPanel.querySelector("[data-admin-status]")?.value || "";
-    const rows = supportPortal.querySelectorAll(".sp-task-table tbody tr, [data-support-tasks] [data-task-card]");
+    const currentView = supportViews.find(view => view.dataset.supportView === activeSupportTabName);
+    const rows = currentView?.querySelectorAll(".sp-task-table tbody tr") || [];
     rows.forEach((row) => {
       const adminRow = row.hasAttribute("data-admin-task-company");
       row.hidden = Boolean((query && !row.textContent.toLowerCase().includes(query)) ||
@@ -865,6 +893,15 @@ if (supportPortal) {
   staffRefreshStatus.hidden = true;
   staffRefreshStatus.setAttribute("role", "status");
   topToolbar.after(staffRefreshStatus);
+  const storageNotice = document.createElement("p");
+  storageNotice.className = "support-staff-sync-status"; storageNotice.dataset.supportStorageNotice = "true";
+  storageNotice.setAttribute("role", "status"); storageNotice.hidden = true;
+  staffRefreshStatus.after(storageNotice);
+  const updateStorageNotice = () => {
+    const tabOnly = Boolean(getStoredAuthToken()) && browserStorage.getPersistenceStatus(authStorageKey).tabOnly;
+    storageNotice.hidden = !tabOnly;
+    storageNotice.textContent = tabOnly ? "Browser storage is unavailable. This session is available in this tab only; sign in again after a reload." : "";
+  };
   const supportRefreshMs = 60_000;
   let lastWorkspaceSyncAt = null;
   let supportRefreshTimer = null;
@@ -872,6 +909,8 @@ if (supportPortal) {
   let supportTasks = [];
   let adminAssignmentTasks = [];
   let activeTaskStatus = "all";
+  let taskSearchQuery = "";
+  let adminTaskFilters = { query: "", company: "", status: "" };
   let verifiedSupportAccess = supportWorkspaceAccess(null);
   let verifiedSupportUser = null;
   let verifiedSessionToken = "";
@@ -1088,9 +1127,16 @@ if (supportPortal) {
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     onChange: (state, meta = {}) => {
       const allowed = freshOperations() && state.authorized;
-      if (!(allowed && verifiedSupportAccess.canRecordTime && meta.background &&
-          patchSupportTimeReadView(operationViews.time, state)))
+      const focused = operationViews.time.contains(document.activeElement) ? document.activeElement : null;
+      const focusName = focused?.name, formKind = focused?.closest("form")?.getAttributeNames().find(name => name.startsWith("data-time-"));
+      const selection = focused && ["text", "search", "textarea"].includes(focused.type) ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+      const sameSurface = !state.externalTimeTracking?.url && !state.time?.externalTimeTracking?.url;
+      if (!(allowed && verifiedSupportAccess.canRecordTime && sameSurface && patchSupportTimeReadView(operationViews.time, state, meta))) {
         operationViews.time.innerHTML = allowed && verifiedSupportAccess.canRecordTime ? renderSupportTime(state) : "";
+        const form = formKind && operationViews.time.querySelector("form[" + formKind + "]");
+        const next = form && [...form.elements].find(field => field.name === focusName);
+        if (next && !next.disabled && !meta.clearDrafts?.length) { next.focus({ preventScroll: true }); if (selection) next.setSelectionRange(...selection); }
+      }
       syncTimerDisplay(state);
       operationNavs.time.hidden = !allowed || !verifiedSupportAccess.canRecordTime;
       if (!allowed) operationViews.time.hidden = true;
@@ -1208,19 +1254,50 @@ if (supportPortal) {
     if (!assignmentDialog.open) assignmentDialog.showModal();
     if (!blocked) assignmentController.openAssignmentTask(taskId);
   });
+  const timeFormKinds = { "data-time-start": "SINGLE", "data-time-shared-start": "SHARED",
+    "data-time-independent-start": "INDEPENDENT", "data-time-manual-save": "MANUAL" };
+  const timeFormValues = (form, changedField = "") => {
+    const kind = Object.entries(timeFormKinds).find(([attribute]) => form.hasAttribute(attribute))?.[1];
+    const previous = operationsController.getState().timeDrafts?.[kind] || {};
+    const data = new FormData(form), values = Object.fromEntries(data), weights = { ...(previous.weights || {}) };
+    for (const field of form.elements) if (field.name?.startsWith("weight:") && !field.disabled) weights[field.name.slice(7)] = field.value;
+    if (form.elements.taskIds) {
+      const choices = new Set([...form.elements.taskIds.options].map(option => option.value));
+      const ids = data.getAll("taskIds");
+      if (changedField !== "taskIds") for (const row of previous.tasks || []) if (!choices.has(row.taskId) && !ids.includes(row.taskId)) ids.push(row.taskId);
+      values.tasks = ids.map(taskId => ({ taskId, weight: weights[taskId] ?? "1" }));
+      values.weights = weights;
+    }
+    if (form.elements.taskId && changedField !== "taskId" && previous.taskId &&
+        ![...form.elements.taskId.options].some(option => option.value === previous.taskId)) values.taskId = previous.taskId;
+    if (form.elements.activity && changedField !== "activity" && previous.activity &&
+        ![...form.elements.activity.options].some(option => option.value === previous.activity)) values.activity = previous.activity;
+    return { kind, values };
+  };
+  const captureTimeDrafts = changed => {
+    if (!freshOperations() || !verifiedSupportAccess.canRecordTime) return;
+    for (const form of operationViews.time.querySelectorAll("form")) {
+      if (![...form.elements].some(field => field.name && !field.disabled)) continue;
+      const { kind, values } = timeFormValues(form, changed?.form === form ? changed.name : "");
+      if (kind) operationsController.setTimeDraft(kind, values);
+    }
+  };
+  operationViews.time.addEventListener("input", event => captureTimeDrafts(event.target));
+  operationViews.time.addEventListener("change", event => captureTimeDrafts(event.target));
   operationViews.time.addEventListener("submit", event => {
     if (!event.target.matches("[data-time-start], [data-time-shared-start], [data-time-independent-start], [data-time-manual-save]")) return;
     event.preventDefault(); if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
-    const data = new FormData(event.target), values = Object.fromEntries(data);
-    if (event.target.matches("[data-time-start]")) operationsController.startTime(values);
+    captureTimeDrafts();
+    const { values } = timeFormValues(event.target);
+    if (event.target.matches("[data-time-start]")) operationsController.startTime(operationsController.getState().startCommand?.input || values);
     else if (event.target.matches("[data-time-independent-start]")) operationsController.startIndependent(values);
     else {
-      values.tasks = data.getAll("taskIds").map(taskId => ({ taskId, weight: Number(data.get("weight:" + taskId) || 1) }));
       if (event.target.matches("[data-time-shared-start]")) operationsController.startShared(values);
       else operationsController.saveManual(values);
     }
   });
   operationViews.time.addEventListener("click", event => {
+    captureTimeDrafts();
     if (!syncOperationsIdentity() || !verifiedSupportAccess.canRecordTime) return;
     if (event.target.closest("[data-time-refresh]")) operationsController.loadTime();
     const button = event.target.closest("[data-time-action]");
@@ -1308,8 +1385,16 @@ if (supportPortal) {
     request: (path, options = {}) => apiJsonRequest(path, { ...options, auth: true, allowPhpFallback: false }),
     onChange: state => {
       const allowed = freshOperations() && verifiedSupportAccess.canRecordTime && state.authorized;
+      const focused = commandView.contains(document.activeElement) ? document.activeElement : null;
+      const focusName = focused?.name, focusRecovery = Boolean(focused?.closest("[data-support-command-recovery-form]"));
+      const selection = focused && ["text", "requestId"].includes(focusName) ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
       commandNav.hidden = !allowed; commandView.innerHTML = allowed ? renderSupportCommands(state) : "";
       if (!allowed) commandView.hidden = true;
+      else if (["text", "language", "requestId"].includes(focusName)) {
+        const form = commandView.querySelector(focusRecovery ? "[data-support-command-recovery-form]" : "[data-support-command-form]");
+        const next = form?.elements[focusName];
+        if (next && !next.disabled) { next.focus({ preventScroll: true }); if (selection) next.setSelectionRange(...selection); }
+      }
     },
     onAccessLost: error => {
       handleSupportAccessLost(error, "Assistant permissions changed. Refreshing your workspace.");
@@ -1329,6 +1414,7 @@ if (supportPortal) {
     onState: value => commandController.recording(value),
     onError: text => commandController.speechError(text),
     onText: (text, stoppedByOwner) => {
+      if (activeSupportTabName !== "assistant" || document.hidden || !freshOperations() || !verifiedSupportAccess.canRecordTime) return;
       if (commandController.setText(text, "voice") && stoppedByOwner) commandController.interpret(text, "voice");
     },
   };
@@ -1371,6 +1457,13 @@ if (supportPortal) {
     event.preventDefault(); if (!syncCommandIdentity()) return;
     const text = String(new FormData(event.target).get("text") || "");
     commandController.interpret(text, commandController.getState().channel);
+  });
+  commandView.addEventListener("input", event => {
+    if (!freshOperations() || !verifiedSupportAccess.canRecordTime) return;
+    if (event.target.name === "text" && event.target.closest("[data-support-command-form]"))
+      commandController.setText(event.target.value, "text", { notify: false });
+    if (event.target.name === "requestId" && event.target.closest("[data-support-command-recovery-form]"))
+      commandController.setRecoveryText(event.target.value);
   });
   commandView.addEventListener("change", event => {
     if (!syncCommandIdentity()) return;
@@ -1564,20 +1657,7 @@ if (supportPortal) {
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
 
-  const formatDate = (value) => {
-    if (!value) {
-      return "";
-    }
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return "";
-    }
-    return new Intl.DateTimeFormat(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    }).format(date);
-  };
+  const formatDate = value => supportDateLabel(value);
 
   const formatSyncTime = (value) => {
     const date = value ? new Date(value) : new Date();
@@ -1653,11 +1733,12 @@ if (supportPortal) {
 
   const persistSupportUser = (user) => {
     if (user?.sessionToken) {
-      localStorage.setItem(authStorageKey, JSON.stringify(user));
+      browserStorage.setItem(authStorageKey, JSON.stringify(user));
     } else {
-      localStorage.removeItem(authStorageKey);
+      browserStorage.removeItem(authStorageKey);
     }
     setAuthNavigation(user);
+    updateStorageNotice();
     window.dispatchEvent(new CustomEvent("abit-auth-change", { detail: user || null }));
   };
 
@@ -1755,6 +1836,7 @@ if (supportPortal) {
       ? permittedTab : verifiedSupportAccess.defaultTab;
     const previousTab = activeSupportTabName;
     activeSupportTabName = validTab;
+    if (previousTab === "assistant" && validTab !== "assistant") commandSpeech.abort();
     const assigneeTitles = { dashboard: "My Dashboard", "task-reports": "My Reports", "my-tasks": "My Tasks",
       tasks: "My Tasks", projects: "My Projects", account: "My Account", "internal-task": "New Internal Task",
       time: "My Time", reports: "My Time Reports", assistant: "Assistant", install: "App Downloads" };
@@ -1783,7 +1865,7 @@ if (supportPortal) {
     }
     applyPremiumSearch();
     syncTimerDisplay(operationsController.getState());
-    if (validTab === "time" && (!operationsController.getState().time || previousTab !== "time")) operationsController.loadTime();
+    if (validTab === "time" && (!operationsController.getState().time || previousTab !== "time")) { captureTimeDrafts(); operationsController.loadTime(); }
     if (validTab === "reports" && !reportsController.getState().options) reportsController.load();
     if (validTab === "assistant" && !commandController.getState().options) commandController.load();
     if (validTab === "install" && !platformState) loadPlatforms();
@@ -1938,8 +2020,9 @@ if (supportPortal) {
   };
 
   const updateTaskFilterCounts = () => {
-    const counts = { all: supportTasks.length, open: 0, "in-progress": 0, completed: 0, blocked: 0, cancelled: 0 };
-    supportTasks.forEach((task) => {
+    const readable = supportTasks.filter(task => task.available !== false);
+    const counts = { all: readable.length, open: 0, "in-progress": 0, completed: 0, blocked: 0, cancelled: 0 };
+    readable.forEach((task) => {
       const key = normalizeTaskStatus(task.stage);
       if (Object.prototype.hasOwnProperty.call(counts, key)) counts[key] += 1;
     });
@@ -1949,7 +2032,32 @@ if (supportPortal) {
     });
   };
 
-  const renderTaskThread = (container, data) => {
+  const rememberTaskReply = (taskId, textarea) => {
+    if (!taskId || !textarea || verifiedSessionToken !== getStoredAuthToken()) return;
+    const previous = taskReplyDrafts.get(taskId), text = textarea.value;
+    taskReplyDrafts.set(taskId, { text, generation: clientDraftGeneration,
+      version: (previous?.version || 0) + (previous?.text === text ? 0 : 1) });
+  };
+  const setTaskScopeReady = ready => {
+    taskScopeReady = Boolean(ready);
+    for (const control of tasksList?.querySelectorAll("button,input,select,textarea") || []) {
+      if (control.hasAttribute("data-task-thread-toggle")) continue;
+      if (!taskScopeReady) {
+        if (!Object.hasOwn(control.dataset, "taskScopeDisabled")) control.dataset.taskScopeDisabled = String(control.disabled);
+        control.disabled = true;
+      } else if (Object.hasOwn(control.dataset, "taskScopeDisabled")) {
+        control.disabled = control.dataset.taskScopeDisabled === "true"; delete control.dataset.taskScopeDisabled;
+      }
+      if (taskScopeReady) {
+        const state = taskThreadRequests.get(control.closest("[data-task-thread]")?.dataset.taskThread);
+        if (state && (control.matches("[data-task-reply-form] button[type=submit]") || control.hasAttribute("data-task-conversation-retry"))) control.disabled = state.replyBusy;
+        if (state && control.hasAttribute("data-task-attachments-refresh")) control.disabled = state.attachmentsLoading;
+        if (state && control.hasAttribute("data-task-attachment-download")) control.disabled = state.downloading.has(control.dataset.taskAttachmentDownload);
+      }
+    }
+    if (tasksList) tasksList.setAttribute("aria-busy", String(!taskScopeReady));
+  };
+  const renderTaskThread = (container, data, replyNotice = "") => {
     if (!container) return;
     const task = data?.task || {};
     const activity = Array.isArray(data?.activity) ? data.activity : [];
@@ -1980,6 +2088,7 @@ if (supportPortal) {
       '<div class="support-thread-head">' +
         '<div><strong>Conversation &amp; activity</strong><span>Expected due: ' + escapeText(expectedDue) + '</span></div>' +
         '<span class="support-thread-status">' + escapeText(task.status || "") + '</span>' +
+        '<button type="button" class="sp-plain-btn" data-task-conversation-retry>Refresh conversation</button>' +
       '</div>' +
       '<div class="support-thread-list">' + items + '</div>' +
       '<form class="support-thread-reply" data-task-reply-form data-task-id="' + escapeText(task.id || "") + '">' +
@@ -1989,6 +2098,11 @@ if (supportPortal) {
           '<button class="btn primary" type="submit">Send reply</button>' +
         '</div>' +
       '</form>';
+    const textarea = container.querySelector("[data-task-reply-form] [name=message]"), draft = taskReplyDrafts.get(task.id);
+    if (textarea && draft?.generation === clientDraftGeneration) textarea.value = draft.text;
+    const feedback = container.querySelector("[data-task-reply-feedback]");
+    if (feedback && replyNotice) { feedback.textContent = replyNotice; feedback.setAttribute("role", "status"); }
+    setTaskScopeReady(taskScopeReady);
   };
 
   const closeTaskThreadRequests = () => {
@@ -2010,7 +2124,7 @@ if (supportPortal) {
     feedback.textContent = state.attachmentsLoading ? "Loading attachments…" : state.attachmentError ||
       (state.attachments.length ? state.attachments.length + " attachment(s)." : "No attachments on this task.");
     feedback.setAttribute("role", state.attachmentError ? "alert" : "status");
-    if (state.attachmentsLoading || state.attachmentError) return;
+    if (state.attachmentsLoading || state.attachmentError) { setTaskScopeReady(taskScopeReady); return; }
     for (const file of state.attachments.slice(0, state.visibleAttachmentCount)) {
       const row = document.createElement("li"), copy = document.createElement("span"), name = document.createElement("strong"), size = document.createElement("small");
       name.textContent = file.fileName;
@@ -2026,6 +2140,7 @@ if (supportPortal) {
       more.type = "button"; more.className = "sp-plain-btn"; more.dataset.taskAttachmentsMore = "true";
       more.textContent = "Show more attachments"; row.append(more); list.append(row);
     }
+    setTaskScopeReady(taskScopeReady);
   };
   const loadTaskAttachments = async state => {
     if (!taskRequestCurrent(state) || state.attachmentsLoading) return;
@@ -2044,9 +2159,15 @@ if (supportPortal) {
       if (taskRequestCurrent(state)) { state.attachmentsLoading = false; renderTaskAttachments(state); }
     }
   };
-  const loadTaskThread = async (taskId, container, { force = false } = {}) => {
+  const loadTaskThread = async (taskId, container, { force = false, replyNotice = "" } = {}) => {
+    if (!taskScopeReady) {
+      if (container?.isConnected && container.dataset.loaded !== "true")
+        container.innerHTML = '<p class="support-empty" role="status">Verifying task access before loading this conversation…</p>';
+      return;
+    }
     if (!container?.isConnected || !taskId || !verifiedSessionToken || verifiedSessionToken !== getStoredAuthToken()) return;
     if (container.dataset.loaded === "true" && !force) return;
+    rememberTaskReply(taskId, container.querySelector("[data-task-reply-form] [name=message]"));
     taskThreadRequests.get(taskId)?.cancellation.abort();
     container.innerHTML = '<section class="support-task-attachments" aria-label="Task attachments">' +
       '<div class="support-thread-head"><strong>Attachments</strong><button type="button" class="sp-plain-btn" data-task-attachments-refresh>Refresh files</button></div>' +
@@ -2054,7 +2175,7 @@ if (supportPortal) {
       '<div data-task-conversation><p class="support-empty">Loading conversation…</p></div>';
     const state = { taskId, container, cancellation: new AbortController(), token: verifiedSessionToken,
       generation: clientDraftGeneration, attachmentsSection: container.querySelector(".support-task-attachments"),
-      attachments: [], attachmentsLoading: false, attachmentError: "", visibleAttachmentCount: 50, downloading: new Set() };
+      attachments: [], attachmentsLoading: false, attachmentError: "", visibleAttachmentCount: 50, downloading: new Set(), replyBusy: false };
     taskThreadRequests.set(taskId, state); container.dataset.loaded = "true";
     const conversation = container.querySelector("[data-task-conversation]");
     void loadTaskAttachments(state);
@@ -2063,7 +2184,7 @@ if (supportPortal) {
         { auth: true, sessionToken: state.token, signal: state.cancellation.signal, allowPhpFallback: false });
       if (!taskRequestCurrent(state)) return;
       if (data?.task?.id !== taskId) throw new Error("The task conversation could not be verified.");
-      renderTaskThread(conversation, data);
+      renderTaskThread(conversation, data, replyNotice);
     } catch (error) {
       if (!taskRequestCurrent(state) || error?.name === "AbortError") return;
       if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Task access changed. Refreshing your workspace."); return; }
@@ -2073,19 +2194,7 @@ if (supportPortal) {
     }
   };
 
-  const renderTasks = (tasks = supportTasks) => {
-    closeTaskThreadRequests();
-    supportTasks = Array.isArray(tasks) ? tasks : [];
-    updateTaskFilterCounts();
-    const visibleTasks = activeTaskStatus === "all" ? supportTasks : supportTasks.filter((task) => normalizeTaskStatus(task.stage) === activeTaskStatus);
-    if (taskCount) taskCount.textContent = String(visibleTasks.length);
-    if (!tasksList) return;
-    if (!visibleTasks.length) {
-      const label = activeTaskStatus === "all" ? "active" : activeTaskStatus.replace("-", " ");
-      tasksList.innerHTML = '<p class="support-empty">No ' + escapeText(label) + ' tasks found for this account.</p>';
-      return;
-    }
-    tasksList.innerHTML = visibleTasks.map((task) => {
+  const renderTaskCard = task => {
       const description = cleanRichText(task.description);
       const stage = task.stage || "Open";
       const taskId = task.erpTaskId || task.id;
@@ -2106,16 +2215,88 @@ if (supportPortal) {
         '</div>' +
         '<section class="support-task-thread" data-task-thread="' + escapeText(taskId) + '" hidden></section>' +
       '</article>';
-    }).join("");
+  };
+  const applyTaskVisibility = () => {
+    if (!tasksList) return;
+    const query = taskSearchQuery.trim().toLowerCase(); let count = 0;
+    const byId = new Map(supportTasks.map(task => [String(task.erpTaskId || task.id), task]));
+    for (const card of tasksList.querySelectorAll("[data-task-card]")) {
+      const task = byId.get(card.dataset.taskCard);
+      const matchesStatus = activeTaskStatus === "all" || normalizeTaskStatus(task?.stage) === activeTaskStatus;
+      const searchable = [task?.title, task?.id, task?.erpTaskId, task?.company, task?.project, task?.assignedTo,
+        task?.stage, task?.priority, task?.deadline, formatDate(task?.deadline), cleanRichText(task?.description)].map(value => String(value || "")).join(" ").toLowerCase();
+      card.hidden = !matchesStatus || Boolean(query && !searchable.includes(query));
+      if (!card.hidden) {
+        count++;
+        const thread = card.querySelector("[data-task-thread]");
+        if (taskScopeReady && thread && !thread.hidden && thread.dataset.loaded !== "true")
+          void loadTaskThread(card.dataset.taskCard, thread);
+      }
+    }
+    if (taskCount) taskCount.textContent = String(count);
+    let empty = tasksList.querySelector("[data-task-search-empty]");
+    if (!empty) { empty = document.createElement("p"); empty.className = "support-empty"; empty.dataset.taskSearchEmpty = "true"; tasksList.append(empty); }
+    empty.hidden = count > 0;
+    empty.textContent = supportTasks.length ? "No tasks match the current search and status filter." : "No tasks found for this account.";
+  };
+  const renderTasks = (tasks = supportTasks, { authoritative = false, loading = false } = {}) => {
+    // A partial read may still explicitly revoke a particular Task; that evidence wins immediately.
+    const revoked = new Set((Array.isArray(tasks) ? tasks : []).filter(task => task.available === false)
+      .map(task => String(task.erpTaskId || task.id)));
+    const rendered = new Map([...tasksList?.querySelectorAll("[data-task-card]") || []].map(card => [card.dataset.taskCard, card]));
+    for (const id of revoked) {
+      taskReplyDrafts.delete(id); taskThreadRequests.get(id)?.cancellation.abort(); taskThreadRequests.delete(id);
+      rendered.get(id)?.remove();
+    }
+    if (loading) {
+      supportTasks = supportTasks.filter(task => !revoked.has(String(task.erpTaskId || task.id)));
+      setTaskScopeReady(false); updateTaskFilterCounts(); applyTaskVisibility(); return;
+    }
+    supportTasks = Array.isArray(tasks) ? tasks : [];
+    const readable = supportTasks.filter(task => task.available !== false);
+    const ids = new Set(readable.map(task => String(task.erpTaskId || task.id)));
+    if (authoritative) for (const id of taskReplyDrafts.keys()) if (!ids.has(id)) taskReplyDrafts.delete(id);
+    for (const [id, state] of taskThreadRequests) if (!ids.has(id)) {
+      if (!authoritative && !revoked.has(id)) rememberTaskReply(id, state.container.querySelector("[data-task-reply-form] [name=message]"));
+      state.cancellation.abort(); taskThreadRequests.delete(id);
+    }
+    updateTaskFilterCounts();
+    if (!tasksList) return;
+    const focused = tasksList.contains(document.activeElement) ? document.activeElement : null;
+    const selection = focused?.tagName === "TEXTAREA" ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    const existing = new Map([...tasksList.querySelectorAll("[data-task-card]")].map(card => [card.dataset.taskCard, card]));
+    for (const [id, card] of existing) if (!ids.has(id)) card.remove();
+    for (const task of readable) {
+      const id = String(task.erpTaskId || task.id), template = document.createElement("template");
+      template.innerHTML = renderTaskCard(task);
+      const fresh = template.content.firstElementChild, card = existing.get(id);
+      if (!card) { tasksList.append(fresh); existing.set(id, fresh); continue; }
+      const thread = card.querySelector("[data-task-thread]");
+      for (const child of [...card.children]) if (child !== thread) child.remove();
+      card.prepend(...[...fresh.children].filter(child => !child.hasAttribute("data-task-thread")));
+      const toggle = card.querySelector("[data-task-thread-toggle]");
+      if (toggle && thread) { toggle.setAttribute("aria-expanded", String(!thread.hidden)); toggle.textContent = thread.hidden ? "Conversation & activity" : "Hide conversation"; }
+    }
+    let cursor = tasksList.firstElementChild;
+    for (const task of readable) {
+      const id = String(task.erpTaskId || task.id), card = existing.get(id);
+      if (card === cursor) cursor = cursor.nextElementSibling;
+      else tasksList.insertBefore(card, cursor);
+    }
+    for (const node of [...tasksList.children]) if (!node.hasAttribute("data-task-card") && !node.hasAttribute("data-task-search-empty")) node.remove();
+    setTaskScopeReady(true); applyTaskVisibility();
+    if (focused?.isConnected && !focused.closest("[data-task-card]")?.hidden && !focused.disabled) {
+      focused.focus({ preventScroll: true }); if (selection) focused.setSelectionRange(...selection);
+    }
   };
 
   tasksList?.addEventListener("click", async event => {
     const thread = event.target.closest("[data-task-thread]");
     if (!thread) return;
     const state = taskThreadRequests.get(thread.dataset.taskThread);
-    if (!taskRequestCurrent(state)) return;
+    if (!taskScopeReady || !taskRequestCurrent(state)) return;
     if (event.target.closest("[data-task-attachments-refresh]")) { await loadTaskAttachments(state); return; }
-    if (event.target.closest("[data-task-conversation-retry]")) { await loadTaskThread(state.taskId, thread, { force: true }); return; }
+    if (event.target.closest("[data-task-conversation-retry]")) { if (state.replyBusy) return; await loadTaskThread(state.taskId, thread, { force: true }); return; }
     if (event.target.closest("[data-task-attachments-more]")) { state.visibleAttachmentCount += 50; renderTaskAttachments(state); return; }
     const button = event.target.closest("[data-task-attachment-download]");
     const file = state.attachments.find(item => item.id === button?.dataset.taskAttachmentDownload);
@@ -2163,11 +2344,16 @@ if (supportPortal) {
     }
   });
 
+  tasksList?.addEventListener("input", event => {
+    const form = event.target.closest("[data-task-reply-form]");
+    if (form && event.target.name === "message") rememberTaskReply(form.dataset.taskId, event.target);
+  });
   tasksList?.addEventListener("submit", async (event) => {
     const form = event.target.closest("[data-task-reply-form]");
     if (!form) return;
     event.preventDefault();
-    const taskId = form.dataset.taskId;
+    const taskId = form.dataset.taskId, state = taskThreadRequests.get(taskId);
+    if (!taskScopeReady || !taskRequestCurrent(state) || state.replyBusy) return;
     const textarea = form.elements.message;
     const feedback = form.querySelector("[data-task-reply-feedback]");
     const submitButton = form.querySelector('button[type="submit"]');
@@ -2178,26 +2364,32 @@ if (supportPortal) {
       return;
     }
 
+    rememberTaskReply(taskId, textarea);
+    const submittedText = textarea.value;
+    state.replyBusy = true;
     try {
       if (submitButton) submitButton.disabled = true;
       if (feedback) feedback.textContent = "Sending...";
       await apiJsonRequest(
         "/api/support/tasks/" + encodeURIComponent(taskId) + "/reply",
-        { method: "POST", payload: { message }, auth: true }
+        { method: "POST", payload: { message }, auth: true, sessionToken: state.token, signal: state.cancellation.signal, allowPhpFallback: false }
       );
-      if (textarea) textarea.value = "";
-      if (feedback) feedback.textContent = "Reply saved to ERP activity.";
+      if (!taskRequestCurrent(state)) return;
+      const unchanged = textarea.value === submittedText;
+      if (unchanged) { textarea.value = ""; taskReplyDrafts.delete(taskId); }
+      else rememberTaskReply(taskId, textarea);
+      const notice = unchanged ? "Reply saved to ERP activity." : "Reply saved. Your newer unsent draft is retained.";
+      if (feedback) feedback.textContent = notice;
       const thread = form.closest("[data-task-thread]");
-      if (thread) {
-        thread.dataset.loaded = "false";
-        await loadTaskThread(taskId, thread, { force: true });
-      }
+      state.replyBusy = false;
+      if (thread) { thread.dataset.loaded = "false"; await loadTaskThread(taskId, thread, { force: true, replyNotice: notice }); }
     } catch (error) {
-      if (feedback) {
-        feedback.textContent = error instanceof Error ? error.message : "Reply could not be saved.";
-      }
+      if (!taskRequestCurrent(state) || error?.name === "AbortError") return;
+      if ([401, 403].includes(error.status)) { handleSupportAccessLost(error, "Task access changed. Refreshing your workspace."); return; }
+      if (feedback) { feedback.textContent = error instanceof Error ? error.message : "Reply could not be saved."; feedback.setAttribute("role", "alert"); }
     } finally {
-      if (submitButton) submitButton.disabled = false;
+      state.replyBusy = false;
+      if (taskRequestCurrent(state) && submitButton.isConnected) submitButton.disabled = !taskScopeReady;
     }
   });
 
@@ -2225,7 +2417,7 @@ if (supportPortal) {
   };
   const openSupportTask = (taskId, taskSource = null) => {
     if (!taskId || verifiedSupportAccess.kind === "Denied") return;
-    activeTaskStatus = "all";
+    activeTaskStatus = "all"; taskSearchQuery = "";
     const available = taskSource || (supportTasks.some(task => String(task.erpTaskId || task.id) === String(taskId))
       ? supportTasks : verifiedSupportAccess.isStaff ? personalTasks : supportTasks);
     renderTasks(available);
@@ -2361,7 +2553,7 @@ if (supportPortal) {
   const renderAdminPersonal = (overview, personal) => {
     if (!verifiedSupportAccess.isAdmin) return;
     const template = document.createElement("template");
-    template.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal);
+    template.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal, adminTaskFilters);
     markPersonalLoading(template.content, personal.loading);
     const current = adminPanel.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
     const next = template.content.querySelector("[data-admin-go-my-tasks]")?.closest(".sp-panel");
@@ -2381,7 +2573,7 @@ if (supportPortal) {
     adminTaskIds = new Set(tasks.map(task => String(task.id)));
     adminPanel.hidden = false;
     dashboardView?.classList.add("is-admin-dashboard");
-    adminPanel.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal);
+    adminPanel.innerHTML = renderSupportAdminDashboard(overview, verifiedSupportUser, personal, adminTaskFilters);
     markPersonalLoading(adminPanel, personal.loading);
     if (incoming.length) {
       const message = incoming.length + " new support task(s): " +
@@ -2396,6 +2588,8 @@ if (supportPortal) {
   adminPanel.addEventListener("change", (event) => {
     if (!verifiedSupportAccess.isAdmin) return;
     if (!event.target.closest("[data-admin-company], [data-admin-status]")) return;
+    adminTaskFilters.company = adminPanel.querySelector("[data-admin-company]")?.value || "";
+    adminTaskFilters.status = adminPanel.querySelector("[data-admin-status]")?.value || "";
     applyPremiumSearch();
   });
   adminPanel.addEventListener("click", async (event) => {
@@ -2577,7 +2771,7 @@ if (supportPortal) {
     clientDraftGeneration++;
     for (const cancellation of supportDownloadControllers) cancellation.abort();
     supportDownloadControllers.clear();
-    closeTaskThreadRequests();
+    closeTaskThreadRequests(); taskReplyDrafts.clear(); taskScopeReady = false;
     attachmentRecoveryRender++; attachmentRecoveryReferences = []; attachmentRecoveryBusy.clear();
     attachmentRecoveryPanel.hidden = true; attachmentRecoveryPanel.replaceChildren();
     clientTicketSubmitting = false;
@@ -2601,7 +2795,8 @@ if (supportPortal) {
     personalTaskOverview = null;
     personalTaskFilters = {};
     personalReportFilters = {};
-    activeTaskStatus = "all";
+    activeTaskStatus = "all"; taskSearchQuery = "";
+    adminTaskFilters = { query: "", company: "", status: "" };
     const search = topToolbar.querySelector("[data-premium-search]");
     if (search) search.value = "";
     personalInsightsRefreshError = "";
@@ -2714,6 +2909,7 @@ if (supportPortal) {
   syncCommandIdentity();
     syncSupportWorkspaceRoute(currentUser);
     setSupportAuthState("authenticated");
+    updateStorageNotice();
     const profile = topToolbar.querySelector(".sp-top-name");
     const avatar = topToolbar.querySelector(".sp-top-avatar");
     if (profile) profile.textContent = currentUser.name || currentUser.login || "Support";
@@ -2755,7 +2951,11 @@ if (supportPortal) {
     renderTickets(overview.tickets);
     renderProjects(overview.projects);
     renderProjectOptions(overview.projects);
-    renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks);
+    const taskCatalog = access.kind === "Assignee" ? supportMyTaskCatalog(myTasks) : null;
+    renderTasks(access.kind === "Assignee" ? personalTasks : overview.tasks, {
+      loading: access.kind === "Assignee" && (personalTaskLoading || Boolean(myTasksError) || !supportTaskCatalogActionable(taskCatalog)),
+      authoritative: access.kind !== "Assignee" || taskCatalog?.complete === true,
+    });
     void refreshAttachmentRecoveries();
     if (needsLanding) devPulseNav.open = false;
     const requestedView = parseSupportWorkspaceRoute(window.location.hash);
@@ -3294,6 +3494,8 @@ forgotPasswordButton?.addEventListener("click", async () => {
   });
   window.addEventListener("pagehide", () => { timerDisplayClock.stop(); stopTimeStateRefresh(); });
 
+  window.addEventListener("pagehide", () => commandSpeech.abort());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) commandSpeech.abort(); });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { timerDisplayClock.stop(); stopTimeStateRefresh(); }
     else {

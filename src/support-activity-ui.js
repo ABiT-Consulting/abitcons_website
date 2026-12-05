@@ -79,3 +79,13 @@ export async function downloadSupportTaskAttachment({ taskId, attachment, fetchC
     throw new Error("The attachment changed since the file list was loaded. Refresh the file list before downloading again.");
   return saveDownload({ bytes, fileName: file.fileName, mimeType: "application/octet-stream", signal });
 }
+
+/** ERP Date fields are calendar days, not midnight instants in the browser zone. */
+export function supportDateLabel(value, { locale, empty = "", timeZone } = {}) {
+  if (!value) return empty;
+  const civil = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(civil ? value + "T00:00:00Z" : value);
+  if (!Number.isFinite(date.getTime()) || civil && date.toISOString().slice(0, 10) !== value) return empty;
+  return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", year: "numeric",
+    ...(civil ? { timeZone: "UTC" } : timeZone ? { timeZone } : {}) }).format(date);
+}

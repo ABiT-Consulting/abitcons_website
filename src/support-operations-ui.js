@@ -34,7 +34,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
   cancelReadTimeout = handle => clearTimeout(handle) }) {
   let identity = null, token = "", generation = 0, operationRevision = 0, timeRefresh = null;
   let state = { authorized: false, admin: false, busy: false, error: "", notice: "", options: null,
-    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
+    taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, timeDrafts: {}, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
   const emit = (meta = {}) => onChange(copy(state), meta);
   const access = () => supportWorkspaceAccess(identity);
   const capture = () => {
@@ -67,7 +67,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       timeRefresh?.controller.abort(); timeRefresh = null; operationRevision++;
       generation++; identity = valid ? { ...value } : null; token = valid ? sessionToken : "";
       state = { authorized: Boolean(valid), admin: Boolean(valid && next.isAdmin), busy: false, error: "",
-        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
+        notice: "", options: null, taskId: "", assignment: null, assignmentCommand: null, time: null, selectedTimeTaskId: "", startCommand: null, multiCommand: null, manualCommand: null, manualDraft: null, timeDrafts: {}, externalTimeTracking: null, timeRefreshError: "", timeSyncNotice: "" };
       state.externalTimeTracking = valid && supportExternalTimeUrl(value.externalTimeTracking) ? copy(value.externalTimeTracking) : null;
       emit();
     } else {
@@ -82,6 +82,29 @@ export function createSupportOperationsController({ request, onChange = () => {}
       }
     }
     return Boolean(valid);
+  };
+  const draftLocked = kind => kind === "SINGLE" ? Boolean(state.startCommand) : kind === "MANUAL"
+    ? Boolean(state.manualCommand) : Boolean(state.multiCommand);
+  const setTimeDraft = (kind, values) => {
+    if (!state.authorized || !access().canRecordTime || state.busy || draftLocked(kind) ||
+        !["SINGLE", "SHARED", "INDEPENDENT", "MANUAL"].includes(kind) || !values || typeof values !== "object") return false;
+    const draft = {};
+    for (const key of ["taskId", "activity", "description", "minutes", "endedAt"])
+      if (Object.hasOwn(values, key)) draft[key] = String(values[key] ?? "").slice(0, key === "description" ? 6000 : 200);
+    if (Array.isArray(values.tasks)) draft.tasks = values.tasks.slice(0, 20000).map(row => ({
+      taskId: String(row?.taskId || "").slice(0, 200), weight: String(row?.weight ?? "1").slice(0, 20) }));
+    if (values.weights && typeof values.weights === "object" && !Array.isArray(values.weights))
+      draft.weights = Object.fromEntries(Object.entries(values.weights).slice(0, 20000)
+        .filter(([key]) => key.length <= 200 && !/[\u0000-\u001f]/.test(key))
+        .map(([key, value]) => [key, String(value ?? "").slice(0, 20)]));
+    state.timeDrafts[kind] = draft;
+    if (kind === "MANUAL") state.manualDraft = copy(draft);
+    return true; // Keystrokes must not repaint their own focused field.
+  };
+  const clearTimeDraft = kind => {
+    delete state.timeDrafts[kind];
+    if (kind === "MANUAL") state.manualDraft = null;
+    emit({ clearDrafts: [kind] });
   };
   const loadAssignments = () => operation(true, async stamp => {
     const result = await request("/api/support/admin/assignment-options");
@@ -348,8 +371,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
         item.canStart === true && item.available !== false && item.application?.id);
       if (!row) fail("This task is no longer eligible for time tracking in your current assignment list.");
       state.selectedTimeTaskId = row.id;
+      state.timeDrafts.SINGLE = { ...(state.timeDrafts.SINGLE || {}), taskId: row.id };
       state.notice = "Selected task: " + (row.title || row.id) + " (" + row.id + "). Enter the activity and work description, then select Start.";
-      emit(); return copy(row);
+      emit({ selectTimeTaskId: row.id }); return copy(row);
     });
   };
   // A status code alone never proves that Start did not happen. Only the
@@ -390,7 +414,8 @@ export function createSupportOperationsController({ request, onChange = () => {}
       if (!current(stamp)) return;
       if (result?.verified !== true || !result?.id || result.erpUser !== identity.erpUser || result.erpSite !== identity.erpSite ||
           result.taskId !== payload.taskId || !["running","paused"].includes(result.status)) fail("Timer Start is not verified.");
-      state.startCommand = null; state.time.active = [result]; state.notice = "Timer started."; emit(); return result;
+      state.startCommand = null; state.time.active = [result]; state.notice = "Timer started.";
+      clearTimeDraft("SINGLE"); return result;
     } catch (error) {
       if (!current(stamp)) return;
       if (startWasRejected(error, pending, "SINGLE")) state.startCommand = null;
@@ -526,6 +551,8 @@ export function createSupportOperationsController({ request, onChange = () => {}
             task.projectId !== wanted[index].projectId || task.applicationId !== wanted[index].applicationId ||
             task.weight !== wanted[index].weight)) fail("The frozen task selection could not be verified.");
     }
+    if (expected.kind === "MANUAL" && ["running", "paused", "discarded"].includes(result.status))
+      fail("Manual time requires a verified native completion or a retained pending receipt.");
     if (result.status === "completed" && !(result.verified === true && result.saveState === "VERIFIED" && result.timesheet)) {
       fail("ERP time has not been verified.");
     }
@@ -576,12 +603,12 @@ export function createSupportOperationsController({ request, onChange = () => {}
         state.time.active = state.time.active.filter(row => row.id !== result.id);
         state.time.active.push(result);
         state.notice = "Independent timer started.";
-        state[commandKey] = null; emit(); return result;
+        state[commandKey] = null; clearTimeDraft(kind); return result;
       }
       const accepted = acceptMulti(result, pending);
-      if (["running","paused","completed","discarded"].includes(result.status)) {
+      if (kind === "MANUAL" ? result.status === "completed" : ["running","paused","completed","discarded"].includes(result.status)) {
         state[commandKey] = null;
-        if (kind === "MANUAL") state.manualDraft = null;
+        clearTimeDraft(kind);
       } else state[commandKey].receipt = result;
       emit(); return accepted;
     } catch (error) {
@@ -606,7 +633,11 @@ export function createSupportOperationsController({ request, onChange = () => {}
   const startShared = values => submitMulti("SHARED", values);
   const startIndependent = values => submitMulti("INDEPENDENT", values);
   const saveManual = values => {
-    if (state.authorized && !state.busy && !state.manualCommand) state.manualDraft = copy(values);
+    if (state.authorized && !state.busy && !state.manualCommand) {
+      // Preserve the user's Dubai wall-clock text; normalized UTC belongs only to the immutable command.
+      setTimeDraft("MANUAL", values);
+      state.manualDraft = copy(values);
+    }
     return submitMulti("MANUAL", values);
   };
   const multiAction = (kind, id, action) => operation(false, async stamp => {
@@ -626,9 +657,10 @@ export function createSupportOperationsController({ request, onChange = () => {}
       const expected = { kind, requestId: known.requestId, ...(kind === "SHARED" ? { id: known.id } : {}) };
       const accepted = acceptMulti(result, expected);
       const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
-      if (state[commandKey]?.requestId === result.requestId && ["completed","discarded"].includes(result.status)) {
+      if (state[commandKey]?.requestId === result.requestId &&
+          (kind === "MANUAL" ? result.status === "completed" : ["completed","discarded"].includes(result.status))) {
         state[commandKey] = null;
-        if (kind === "MANUAL") state.manualDraft = null;
+        clearTimeDraft(kind);
       }
       emit(); return accepted;
     } catch (error) {
@@ -642,7 +674,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
     if (!pending) return Promise.resolve(null);
     return submitMulti(pending.kind, pending.input);
   };
-  return { setIdentity, getState: () => copy(state), loadAssignments, selectTask, openAssignmentTask, assign, reconcileAssignment,
+  return { setIdentity, setTimeDraft, getState: () => copy(state), loadAssignments, selectTask, openAssignmentTask, assign, reconcileAssignment,
     loadTime, refreshTime, selectTimeTask, startTime, timerAction, resumeAssignment, startShared, startIndependent, saveManual, multiAction, retryMulti };
 }
 
@@ -729,6 +761,8 @@ function renderSupportTimeContent(state) {
   const time = state.time, busy = state.busy ? " disabled" : "";
   const tasks = time?.catalog?.tasks || [];
   const canStart = time?.available === true && supportTaskCatalogActionable(time.catalog);
+  const draft = state.startCommand?.input || state.timeDrafts?.SINGLE || {};
+  const fieldsDisabled = !canStart || state.busy || state.startCommand ? " disabled" : "";
   const duration = value => formatSupportTimerSeconds(value);
   const rows = [...(time?.active || []),...(time?.history || [])].filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
   return '<section class="sp-panel"><div class="sp-panel-head"><h2>Task timer</h2><button class="sp-plain-btn" type="button" data-time-refresh'+busy+'>Refresh server time</button></div>'+
@@ -736,11 +770,11 @@ function renderSupportTimeContent(state) {
     (state.timeRefreshError?'<p role="status">'+esc(state.timeRefreshError)+'</p>':'')+
     (state.timeSyncNotice?'<p role="status">'+esc(state.timeSyncNotice)+'</p>':'')+
     (time?.available===false?'<p role="status">Time tracking is not available in this workspace.</p>':'')+'</div>'+
-    '<form data-time-start><label>Assigned task<select name="taskId" required'+(canStart ? busy:' disabled')+'><option value="">Choose task</option>'+
-    tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'"'+(row.id === (state.startCommand?.input.taskId || state.selectedTimeTaskId) ? ' selected' : '')+'>'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
-    '<label>Activity<select name="activity" required'+(canStart?busy:' disabled')+'>'+
-    (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name === state.startCommand?.input.activity ? ' selected' : '')+'>'+esc(row.name)+'</option>').join('')+'</select></label>'+
-    '<label>Description<input name="description" value="'+esc(state.startCommand?.input.description || '')+'" required maxlength="1000"'+(canStart?busy:' disabled')+'></label>'+
+    '<form data-time-start><label>Assigned task<select name="taskId" required'+fieldsDisabled+'><option value="">Choose task</option>'+
+    tasks.filter(row=>row.canStart && row.available !== false).map(row=>'<option value="'+esc(row.id)+'"'+(row.id === (draft.taskId ?? state.selectedTimeTaskId) ? ' selected' : '')+'>'+esc(row.title+' · '+row.id)+'</option>').join('')+'</select></label>'+
+    '<label>Activity<select name="activity" required'+fieldsDisabled+'>'+
+    (time?.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name === draft.activity ? ' selected' : '')+'>'+esc(row.name)+'</option>').join('')+'</select></label>'+
+    '<label>Description<input name="description" value="'+esc(draft.description || '')+'" required maxlength="1000"'+fieldsDisabled+'></label>'+
     '<button class="sp-plain-btn" type="submit"'+(canStart?busy:' disabled')+'>'+(state.startCommand?'Retry same Start':'Start')+'</button></form>'+
     '<div data-time-single-records>'+rows.map(row=>'<article class="sp-panel"><strong>'+esc(row.taskId)+'</strong><p>'+esc(row.status)+' · <span data-support-timer-display="'+esc(supportTimerDisplayKey(row))+'">'+duration(row.elapsedSeconds)+'</span> · '+esc(row.saveState)+'</p>'+
       (row.timesheet?'<p>ERP Timesheet: '+esc(row.timesheet)+'</p>':'')+
@@ -763,17 +797,19 @@ export function renderSupportMultiTime(state) {
   const allTasks = time.catalog?.tasks || [];
   const live = allTasks.filter(task => task.canStart && task.available !== false && task.application?.id && task.projectId);
   const historical = allTasks.filter(task => task.available !== false && task.application?.id && task.projectId);
-  const draft = state.manualDraft || {};
+  const draft = state.manualDraft || state.timeDrafts?.MANUAL || {};
+  const sharedDraft = pending?.kind === "SHARED" ? pending.input : state.timeDrafts?.SHARED || {};
+  const independentDraft = pending?.kind === "INDEPENDENT" ? pending.input : state.timeDrafts?.INDEPENDENT || {};
   const activity = (locked, selected = "") => '<label>Activity<select name="activity" required'+locked+'>'+
     (time.activities || []).map(row=>'<option value="'+esc(row.name)+'"'+(row.name===selected?' selected':'')+'>'+esc(row.name)+'</option>').join("")+'</select></label>';
-  const picker = (tasks, locked, selections = []) => {
+  const picker = (tasks, locked, selections = [], weights = {}) => {
     const selected = new Map((Array.isArray(selections) ? selections : []).map(row =>
       typeof row === "string" ? [row, 1] : [row?.taskId, row?.weight ?? 1]));
     return '<label>Tasks<select name="taskIds" multiple size="6" required'+locked+'>'+
       tasks.map(task=>'<option value="'+esc(task.id)+'"'+(selected.has(task.id)?' selected':'')+'>'+esc(task.title+' · '+task.id+' · '+task.company)+'</option>').join("")+
       '</select></label><p>Select tasks in one ERP Company. Every task has an equal share unless you set effort weights.</p>'+
       '<details><summary>Effort weights</summary>'+
-      tasks.map(task=>'<label>'+esc(task.id)+'<input type="number" name="'+esc("weight:"+task.id)+'" min="1" max="100" step="1" value="'+esc(selected.get(task.id) ?? 1)+'"'+locked+'></label>').join("")+'</details>';
+      tasks.map(task=>'<label>'+esc(task.id)+'<input type="number" name="'+esc("weight:"+task.id)+'" min="1" max="100" step="1" value="'+esc(Object.hasOwn(weights, task.id) ? weights[task.id] : selected.get(task.id) ?? 1)+'"'+locked+'></label>').join("")+'</details>';
   };
   const description = (locked, maximum, value = "") => '<label>Work description<input name="description" value="'+esc(value)+'" required maxlength="'+maximum+'"'+locked+'></label>';
   const fmt = raw => {
@@ -794,24 +830,24 @@ export function renderSupportMultiTime(state) {
   };
   const rows = [...(multi.active || []),...(multi.history || [])]
     .filter((row,index,all)=>all.findIndex(other=>other.id===row.id)===index);
-  return '<section class="sp-panel"><h2>Shared and independent time</h2>'+
+  return '<section class="sp-panel"><h2>Shared and independent time</h2><div data-time-multi-feedback>'+
     (!available ? '<p role="status">Shared time is not available for this environment yet.</p>' : "")+
     (pending ? '<p role="status">Time request retained: '+esc(pending.requestId)+'. Its selection and details stay fixed while it is being verified.</p>'+
       '<button class="sp-plain-btn" type="button" data-time-multi-retry="'+esc(pending.kind)+'"'+
       (state.busy || !available || pending.kind==="MANUAL" && !multi.manualAvailable ? " disabled" : "")+'>Retry original request</button>' : "")+
-    '<h3>Shared timer</h3><form data-time-shared-start>'+picker(live,disabled)+activity(disabled)+description(disabled,1000)+
+    '</div><h3>Shared timer</h3><form data-time-shared-start>'+picker(live,disabled,sharedDraft.tasks,sharedDraft.weights)+activity(disabled,sharedDraft.activity)+description(disabled,1000,sharedDraft.description)+
     '<button class="sp-plain-btn" type="submit"'+disabled+'>Start shared timer</button></form>'+
     '<h3>Independent timer</h3><p>Track up to eight assigned tasks independently. Finish shared or single time before switching modes.</p>'+
     '<form data-time-independent-start><label>Assigned task<select name="taskId" required'+disabled+'><option value="">Choose task</option>'+
-    live.map(task=>'<option value="'+esc(task.id)+'">'+esc(task.title+' · '+task.id)+'</option>').join("")+
-    '</select></label>'+activity(disabled)+description(disabled,1000)+
+    live.map(task=>'<option value="'+esc(task.id)+'"'+(task.id===independentDraft.taskId?' selected':'')+'>'+esc(task.title+' · '+task.id)+'</option>').join("")+
+    '</select></label>'+activity(disabled,independentDraft.activity)+description(disabled,1000,independentDraft.description)+
     '<button class="sp-plain-btn" type="submit"'+disabled+'>Start independent timer</button></form>'+
-    '<h3>Manual time</h3>'+
+    '<h3>Manual time</h3><div data-time-manual-feedback>'+
     (manualPending ? '<p role="status">Manual request retained: '+esc(manualPending.requestId)+'.</p>'+
       '<button class="sp-plain-btn" type="button" data-time-multi-retry="MANUAL"'+
       (state.busy || !available || multi.manualAvailable !== true ? " disabled" : "")+'>Retry original manual request</button>' : "")+
     (multi.manualAvailable !== true ? '<p role="status">Manual time is awaiting verified assignment history and existing ERP time checks.</p>' : "")+
-    '<form data-time-manual-save>'+picker(historical,manualDisabled,draft.tasks || [])+activity(manualDisabled,draft.activity)+
+    '</div><form data-time-manual-save>'+picker(historical,manualDisabled,draft.tasks || [],draft.weights)+activity(manualDisabled,draft.activity)+
     '<label>Total minutes<input type="number" name="minutes" value="'+esc(draft.minutes ?? '')+'" min="1" max="720" step="1" required'+manualDisabled+'></label>'+
     '<label>Work ended (Dubai time)<input type="datetime-local" name="endedAt" value="'+esc(draft.endedAt || '')+'" required'+manualDisabled+'></label>'+
     description(manualDisabled,500,draft.description)+'<button class="sp-plain-btn" type="submit"'+manualDisabled+'>Record manual time</button></form>'+
@@ -893,28 +929,47 @@ export function renderSupportTime(state) {
 /** Refresh server-derived records without replacing any existing input node.
  * New eligibility may disable/remove stale select options; draft text and focus
  * remain attached to the same controls. No business action is dispatched here. */
-export function patchSupportTimeReadView(view, state) {
+export function patchSupportTimeReadView(view, state, { clearDrafts = [], selectTimeTaskId = "" } = {}) {
   if (!view?.querySelector("[data-time-start]") || !state?.authorized) return false;
   const template = view.ownerDocument.createElement("template");
   template.innerHTML = renderSupportTimeContent(state);
-  for (const selector of ["[data-time-operation-feedback]", "[data-time-single-records]", "[data-time-multi-records]"]) {
+  for (const selector of ["[data-time-operation-feedback]", "[data-time-single-records]", "[data-time-multi-records]", "[data-time-multi-feedback]", "[data-time-manual-feedback]"]) {
     const current = view.querySelector(selector), next = template.content.querySelector(selector);
     if (current) current.replaceChildren(...(next ? [...next.childNodes] : []));
   }
-  for (const selector of ["[data-time-start]", "[data-time-shared-start]", "[data-time-independent-start]", "[data-time-manual-save]"]) {
+  const forms = [["[data-time-start]", "SINGLE"], ["[data-time-shared-start]", "SHARED"],
+    ["[data-time-independent-start]", "INDEPENDENT"], ["[data-time-manual-save]", "MANUAL"]];
+  // Catalog/availability changes may add or remove controls. Rebuild from the retained draft then.
+  for (const [selector] of forms) {
+    const form = view.querySelector(selector), fresh = template.content.querySelector(selector);
+    if (Boolean(form) !== Boolean(fresh)) return false;
+    if (form && JSON.stringify([...form.elements].map(item => [item.tagName, item.name, item.type])) !==
+        JSON.stringify([...fresh.elements].map(item => [item.tagName, item.name, item.type]))) return false;
+  }
+  for (const [selector, kind] of forms) {
     const form = view.querySelector(selector), fresh = template.content.querySelector(selector);
     if (!form) continue;
+    const clear = clearDrafts.includes(kind);
+    const draft = kind === "SINGLE" ? state.startCommand?.input || state.timeDrafts?.SINGLE || {}
+      : kind === "MANUAL" ? state.manualDraft || state.timeDrafts?.MANUAL || {}
+      : state.multiCommand?.kind === kind ? state.multiCommand.input : state.timeDrafts?.[kind] || {};
     for (const control of form.elements) {
       const candidate = fresh ? [...fresh.elements].find(item => item.tagName === control.tagName &&
         item.name === control.name && item.type === control.type) : null;
       control.disabled = candidate ? candidate.disabled : true;
-      if (control.tagName === "SELECT" && candidate && control.innerHTML !== candidate.innerHTML) {
-        const selected = new Set([...control.selectedOptions].map(option => option.value));
+      if (control.tagName === "BUTTON" && candidate) control.textContent = candidate.textContent;
+      if (control.tagName === "SELECT" && candidate && (clear || control.innerHTML !== candidate.innerHTML)) {
+        const hasDraft = control.name === "taskIds" ? Array.isArray(draft.tasks) : Object.hasOwn(draft, control.name);
+        const desired = control.name === "taskIds" ? (draft.tasks || []).map(row => typeof row === "string" ? row : row.taskId) : [draft[control.name]];
+        const selected = new Set(!clear && hasDraft ? desired : [...(clear ? candidate.selectedOptions : control.selectedOptions)].map(option => option.value));
         control.replaceChildren(...[...candidate.options].map(option => option.cloneNode(true)));
         for (const option of control.options) option.selected = selected.has(option.value) && !option.disabled;
         if (!control.multiple && ![...control.options].some(option => option.selected)) control.value = "";
       }
+      if (clear && candidate && ["INPUT", "TEXTAREA"].includes(control.tagName)) control.value = candidate.value;
+      if (kind === "SINGLE" && selectTimeTaskId && control.name === "taskId") control.value = selectTimeTaskId;
     }
   }
+  view.querySelectorAll("[data-time-refresh]").forEach(button => { button.disabled = state.busy; });
   return true;
 }

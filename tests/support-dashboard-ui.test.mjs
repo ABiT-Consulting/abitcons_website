@@ -1,7 +1,7 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState,supportTaskAssignmentAction,renderSupportTaskAssignmentAction} from "../src/support-dashboard-ui.js";
+import {renderSupportAdminDashboard,renderSupportClientDashboard,renderSupportSidebar,taskState,supportTaskAssignmentAction,renderSupportTaskAssignmentAction,supportAdminTaskSelection,renderSupportAdminTaskResults} from "../src/support-dashboard-ui.js";
 
 const task={id:"TASK-SAMPLE",erpTaskId:"TASK-SAMPLE",title:"A task assigned to a developer",project:"PROJ-SAMPLE",company:"Sample Client",stage:"Working",assignedTo:"Developer One",assignedUsers:["dev@example.test"],priority:"High",deadline:"2026-11-05"};
 const overview={
@@ -189,4 +189,21 @@ test("signed-out login heading and focus affordances do not restyle authenticate
  assert.match(css,/support-login-heading/);
  assert.match(css,/:focus-visible[\s\S]*outline:\s*3px solid/);
  assert.match(css,/data-support-forgot-password[\s\S]*min-height:\s*44px/);
+});
+
+test("Admin company, status and text filters run over the full task set before the latest-80 window",()=>{
+ const tasks=Array.from({length:90},(_,i)=>({...task,id:"TASK-"+i,erpTaskId:"TASK-"+i,title:"Ordinary "+i,company:"Company A",stage:"Open"}));
+ tasks.push({...task,id:"TASK-OLDER",erpTaskId:"TASK-OLDER",title:"Older audit needle",company:"Company B",stage:"Working"});
+ const unfiltered=supportAdminTaskSelection(tasks);assert.equal(unfiltered.visible.length,80);assert.equal(unfiltered.matched,91);
+ const filter={company:"Company B",status:"Working",query:"audit needle"};
+ const selected=supportAdminTaskSelection(tasks,filter);assert.equal(selected.matched,1);assert.equal(selected.total,91);assert.equal(selected.visible[0].id,"TASK-OLDER");
+ const html=renderSupportAdminTaskResults(tasks,filter,true);assert.match(html,/data-admin-open-task="TASK-OLDER"/);assert.match(html,/Showing 1 matching task/);
+ assert.match(renderSupportAdminTaskResults(tasks,{},true),/latest 80 of 91 matching/);
+ assert.match(renderSupportAdminTaskResults(tasks,{query:"does not exist"},true),/No tasks match/);
+ assert.equal(supportAdminTaskSelection([task],{query:"Nov"}).matched,1,"Displayed date text remains searchable");
+});
+test("Admin filter values survive dashboard refresh even when the current selection has no records",()=>{
+ const html=renderSupportAdminDashboard({...overview,...assignmentAdmin},assignmentAdmin,null,{company:"Old Company",status:"Completed",query:"missing"});
+ assert.match(html,/<option value="Old Company" selected>/);assert.match(html,/<option value="Completed" selected>/);
+ assert.match(html,/No tasks match these filters/);assert.doesNotMatch(html.split('<div data-admin-task-results>')[1].split('</table>')[0],/data-admin-open-task="TASK-SAMPLE"/);
 });

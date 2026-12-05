@@ -549,3 +549,169 @@ test("local description validation stays editable without creating a pending mul
     assert.equal(f.controller.getState().manualCommand, null);
   }
 });
+
+test("raw manual drafts keep blank weights, blank minutes and Dubai wall-clock text without keystroke renders", async () => {
+  const changes = [];
+  const f = await fixture({ controllerOptions: { onChange: (state, meta) => changes.push({ state, meta }) } });
+  const raw = { tasks: [{ taskId: "TASK-2", weight: "" }, { taskId: "TASK-1", weight: "3" }],
+    weights: { "TASK-1": "3", "TASK-2": "", "TASK-3": "07" }, activity: "Development",
+    description: "  Unsent <manual> & details  ", minutes: "", endedAt: "2026-12-02T10:45" };
+  const before = changes.length, requests = f.calls.length;
+  assert.equal(f.controller.setTimeDraft("MANUAL", raw), true);
+  assert.equal(changes.length, before); assert.equal(f.calls.length, requests);
+  assert.deepEqual(f.controller.getState().manualDraft, raw);
+  assert.deepEqual(f.controller.getState().timeDrafts.MANUAL, raw);
+  await f.controller.loadTime();
+  assert.deepEqual(f.controller.getState().manualDraft, raw);
+  const form = renderSupportMultiTime(f.controller.getState()).match(/<form data-time-manual-save>(.*?)<\/form>/s)[1];
+  assert.match(form, /name="weight:TASK-2"[^>]*value=""/);
+  assert.match(form, /name="weight:TASK-3"[^>]*value="07"/);
+  assert.match(form, /name="minutes" value=""/);
+  assert.match(form, /name="endedAt" value="2026-12-02T10:45"/);
+  assert.match(form, /value="  Unsent &lt;manual&gt; &amp; details  "/);
+  assert.equal(await f.controller.saveManual(raw), null);
+  assert.match(f.controller.getState().error, /Effort weights/);
+  assert.deepEqual(f.controller.getState().manualDraft, raw);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
+  const blankMinutes = { ...raw, tasks: [{ taskId: "TASK-1", weight: "3" }], weights: { "TASK-1": "3" } };
+  assert.equal(await f.controller.saveManual(blankMinutes), null);
+  assert.match(f.controller.getState().error, /1–720 total minutes/);
+  assert.deepEqual(f.controller.getState().manualDraft, blankMinutes);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
+});
+
+test("manual running, paused and discarded receipts cannot clear a draft or claim verified completion", async t => {
+  for (const status of ["running", "paused", "discarded"]) await t.test(status, async () => {
+    let malformed = true;
+    const events = [];
+    const f = await fixture({ controllerOptions: { onChange: (state, meta) => events.push({ state, meta }) },
+      handle: (path, args) => path === "/api/support/time/manual" && malformed
+        ? multiResult("MANUAL", args.payload, { status, verified: true, saveState: "VERIFIED", timesheet: "TS-INVALID-STATE" })
+        : undefined });
+    const input = manualValues({ minutes: "60", endedAt: "2026-12-02T10:45" });
+    assert.equal(await f.controller.saveManual(input), null);
+    const pending = f.controller.getState().manualCommand;
+    assert.ok(pending?.requestId);
+    assert.match(f.controller.getState().error, /Manual time requires a verified native completion/);
+    assert.deepEqual(f.controller.getState().manualDraft, input);
+    assert.equal(f.controller.getState().time.multi.history.length, 0);
+    assert.equal(f.verified.length, 0);
+    assert.equal(events.some(event => event.meta.clearDrafts?.includes("MANUAL")), false);
+    malformed = false;
+    assert.equal((await f.controller.retryMulti("MANUAL")).verified, true);
+    assert.equal(f.controller.getState().manualCommand, null);
+    assert.equal(f.controller.getState().manualDraft, null);
+    const posts = f.calls.filter(call => call.path === "/api/support/time/manual");
+    assert.equal(posts.length, 2); assert.deepEqual(posts[1].payload, posts[0].payload);
+    assert.equal(f.verified.length, 1);
+  });
+});
+
+test("only the matching verified manual reconciliation clears its draft while other forms remain untouched", async () => {
+  let input, foreignReceipt = true;
+  const events = [];
+  const f = await fixture({ controllerOptions: { onChange: (state, meta) => events.push({ state, meta }) },
+    handle: (path, args) => {
+      if (path === "/api/support/time/manual") {
+        input = structuredClone(args.payload);
+        return multiResult("MANUAL", input, { id: "manual-intake:retained", status: "needs_review",
+          verified: false, saveState: "NOT_RECORDED", timesheet: null });
+      }
+      if (path.includes("/manual/") && path.endsWith("/reconcile"))
+        return multiResult("MANUAL", input, foreignReceipt ? { requestId: "foreign-manual-request" } : {});
+    } });
+  const otherDrafts = {
+    SINGLE: { taskId: "TASK-3", activity: "Development", description: "Single unsent work" },
+    SHARED: { tasks: [{ taskId: "TASK-1", weight: "" }], activity: "Development", description: "Shared unsent work" },
+    INDEPENDENT: { taskId: "TASK-2", activity: "Development", description: "Independent unsent work" },
+  };
+  for (const [kind, draft] of Object.entries(otherDrafts)) f.controller.setTimeDraft(kind, draft);
+  const raw = manualValues({ minutes: "60", endedAt: "2026-12-02T10:45", tasks: [
+    { taskId: "TASK-2", weight: "3" }, { taskId: "TASK-1", weight: "1" }],
+    weights: { "TASK-2": "3", "TASK-1": "1" } });
+  const receipt = await f.controller.saveManual(raw);
+  assert.equal(receipt.status, "needs_review");
+  const pending = f.controller.getState().manualCommand;
+  assert.equal(pending.input.endedAt, "2026-12-02T06:45:00.000Z");
+  assert.equal(f.controller.getState().manualDraft.endedAt, "2026-12-02T10:45");
+  const changes = events.length;
+  assert.equal(f.controller.setTimeDraft("MANUAL", { ...raw, minutes: "30" }), false);
+  assert.equal(events.length, changes);
+  assert.deepEqual(f.controller.getState().manualCommand, pending);
+  assert.deepEqual(f.controller.getState().manualDraft, raw);
+  assert.equal(await f.controller.multiAction("MANUAL", input.requestId, "reconcile"), null);
+  assert.deepEqual(f.controller.getState().manualCommand, pending);
+  assert.deepEqual(f.controller.getState().manualDraft, raw);
+  assert.equal(f.verified.length, 0);
+  assert.equal(events.some(event => event.meta.clearDrafts?.includes("MANUAL")), false);
+  foreignReceipt = false;
+  assert.equal((await f.controller.multiAction("MANUAL", input.requestId, "reconcile")).verified, true);
+  const completed = f.controller.getState();
+  assert.equal(completed.manualCommand, null); assert.equal(completed.manualDraft, null);
+  assert.equal(Object.hasOwn(completed.timeDrafts, "MANUAL"), false);
+  assert.deepEqual(completed.timeDrafts, otherDrafts);
+  assert.deepEqual(events.filter(event => event.meta.clearDrafts?.length).map(event => event.meta.clearDrafts), [["MANUAL"]]);
+  assert.equal(f.verified.length, 1);
+});
+
+test("uncertain shared and independent requests freeze capture and clear only their own draft after verified retry", async t => {
+  for (const kind of ["SHARED", "INDEPENDENT"]) await t.test(kind, async () => {
+    let first = true;
+    const path = "/api/support/time/" + kind.toLowerCase(), events = [];
+    const f = await fixture({ controllerOptions: { onChange: (state, meta) => events.push({ state, meta }) },
+      handle: (route, args) => {
+        if (route === path && args.method === "POST" && first) {
+          first = false; throw Object.assign(new Error("Synthetic uncertain native Start"), { status: 503 });
+        }
+      } });
+    const drafts = {
+      SHARED: { tasks: [{ taskId: "TASK-1", weight: "1" }, { taskId: "TASK-2", weight: "2" }],
+        activity: "Development", description: "Shared raw draft" },
+      INDEPENDENT: { taskId: "TASK-3", activity: "Development", description: "Independent raw draft" },
+      MANUAL: { tasks: [{ taskId: "TASK-1", weight: "" }], weights: { "TASK-1": "" },
+        activity: "Development", description: "Unsent manual work", minutes: "", endedAt: "2026-12-02T10:45" },
+    };
+    for (const [form, draft] of Object.entries(drafts)) f.controller.setTimeDraft(form, draft);
+    const start = kind === "SHARED" ? f.controller.startShared : f.controller.startIndependent;
+    assert.equal(await start(drafts[kind]), null);
+    const pending = f.controller.getState().multiCommand;
+    assert.equal(pending.kind, kind); assert.equal(pending.uncertain, true);
+    const changes = events.length;
+    assert.equal(f.controller.setTimeDraft(kind, { ...drafts[kind], description: "Changed frozen details" }), false);
+    assert.equal(events.length, changes);
+    assert.deepEqual(f.controller.getState().timeDrafts, drafts);
+    assert.equal((await f.controller.retryMulti(kind)).verified, true);
+    const expected = structuredClone(drafts); delete expected[kind];
+    assert.equal(f.controller.getState().multiCommand, null);
+    assert.deepEqual(f.controller.getState().timeDrafts, expected);
+    assert.deepEqual(f.controller.getState().manualDraft, drafts.MANUAL);
+    assert.deepEqual(events.filter(event => event.meta.clearDrafts?.length).map(event => event.meta.clearDrafts), [[kind]]);
+    const posts = f.calls.filter(call => call.path === path && call.method === "POST");
+    assert.equal(posts.length, 2); assert.deepEqual(posts[1].payload, posts[0].payload);
+  });
+});
+
+test("late native manual completion cannot erase or populate the next identity's raw draft", async () => {
+  const response = deferred(), started = deferred();
+  const f = await fixture({ handle: (path, args) => {
+    if (path === "/api/support/time/manual") {
+      started.resolve(structuredClone(args.payload)); return response.promise;
+    }
+  } });
+  const work = f.controller.saveManual(manualValues({ minutes: "60", endedAt: "2026-12-02T10:45" }));
+  const payload = await started.promise;
+  assert.equal(f.controller.getState().busy, true);
+  assert.equal(f.controller.setTimeDraft("MANUAL", { description: "disabled controls" }), false);
+  assert.equal(f.controller.setIdentity({ ...staff, erpUser: "next-worker@example.test" }, "next-session"), true);
+  assert.deepEqual(f.controller.getState().timeDrafts, {});
+  const next = { description: "New account unsent manual work", minutes: "", endedAt: "2026-12-02T11:00" };
+  assert.equal(f.controller.setTimeDraft("MANUAL", next), true);
+  response.resolve(multiResult("MANUAL", payload));
+  assert.equal(await work, null);
+  assert.deepEqual(f.controller.getState().timeDrafts, { MANUAL: next });
+  assert.deepEqual(f.controller.getState().manualDraft, next);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.equal(f.verified.length, 0);
+});

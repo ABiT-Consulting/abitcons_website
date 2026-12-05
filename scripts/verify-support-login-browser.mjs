@@ -33,6 +33,8 @@ const identityBoundary = record.identityBoundary = { schemaVersion: "support-ide
 const attachmentJourney = record.attachmentJourney = { schemaVersion: "support-attachment-journey-v1",
   synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
   realCredentialsUsed: false, checks: [], downloads: [], passed: false };
+const draftJourney = record.draftJourney = { schemaVersion: "support-draft-journey-v1", synthetic: true,
+  actualBundledApplication: true, nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], passed: false };
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
@@ -41,6 +43,9 @@ const state = { signInGate: null, overviewGate: null, personalGate: null, totals
 Object.assign(state, { attachmentRegression: false, attachmentListGate: null, attachmentContentGate: null,
   attachmentListStatus: 200, attachmentContentStatus: 200, attachmentEmpty: false, attachmentUnsafe: false,
   intakeGate: null, attachmentRecovered: false });
+Object.assign(state, { draftRegression: false, draftRevision: 0, draftTaskRevoked: false, draftCatalogPending: false,
+  draftTimeStatus: 200, draftTimeReduced: false, draftTimeAvailable: true, draftTimeMutation: "uncertain", draftManualHistory: [] });
+const draftTimePosts = [];
 const intakeReceipts = new Map();
 const fixtureAttachmentBytes = Buffer.from("Synthetic attachment bytes: اردو\n\x00\x01\xff", "utf8");
 const fixtureTaskId = user => user.accountKind === "Client" ? "FIXTURE-" + user.customer + "-TASK" : "FIXTURE-LOGIN-TASK";
@@ -70,7 +75,31 @@ const identity = role => {
     companyName: "Synthetic Company", customer: staff ? "" : "SYNTHETIC-CUSTOMER",
     clientCode, externalTimeTracking: null };
 };
-const baseCatalog = user => state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
+const draftCatalog = user => {
+  const first = { ...fixtureAttachmentTask(user), title: "Synthetic attachment task revision " + state.draftRevision,
+    company: "Company A", projectName: "Synthetic project", deadline: "2026-12-05", application: {id:"fixture-app",name:"Fixture app"},
+    source:"INTERNAL",origin:"INTERNAL",available:!state.draftTaskRevoked,canStart:!state.draftTaskRevoked,ownTimeStatus:"verified",ownTimeSeconds:0 };
+  const second = { ...first, id:"FIXTURE-SECOND-TASK",erpTaskId:"FIXTURE-SECOND-TASK",title:"Other working task",stage:"Working",status:"Working",
+    projectId:"FIXTURE-SECOND-PROJECT",available:true,canStart:true };
+  const incomplete = state.draftCatalogPending || state.draftTaskRevoked;
+  return { schemaVersion:"support-personal-catalog-v1",erpSite:user.erpSite,erpUser:user.erpUser,
+    status:incomplete?"incomplete":"complete",complete:!incomplete,freshness:"fresh",readOnly:incomplete,
+    revision:"draft-fixture-"+state.draftRevision,verifiedAt:new Date().toISOString(),
+    counts:{assignedTasks:2,readableTasks:incomplete?0:2,availableTasks:incomplete?0:2},errors:incomplete?["Synthetic scope verification pending"]:[],notices:[],
+    missingTaskIds:state.draftTaskRevoked?[first.id]:[],missingProjectIds:[],tasks:state.draftCatalogPending?[]:[first,second] };
+};
+const draftOverview = (user, includeOwnTime) => {
+  const mine=draftCatalog(user).tasks;
+  const tasks=user.roles.includes("Admin") ? [...mine,...Array.from({length:82},(_,i)=>({
+    ...fixtureAttachmentTask(user),id:"DRAFT-OLDER-"+i,erpTaskId:"DRAFT-OLDER-"+i,title:"Regular task "+i,company:"Company A",deadline:"2026-12-05"})),
+    {...fixtureAttachmentTask(user),id:"DRAFT-NEEDLE",erpTaskId:"DRAFT-NEEDLE",title:"Older audit needle",company:"Company B",stage:"Working",deadline:"2026-12-05"}] : mine;
+  return {...user,tasks,tickets:[],projects:[{id:"FIXTURE-PROJECT",erpProjectId:"FIXTURE-PROJECT",title:"Synthetic project",company:"Company A",stage:"Open",progress:0,openTasks:2}],
+    companies:[{id:"CO-A",name:"Company A",projectCount:1,totalTasks:84,completedTasks:0,openTasks:83},
+      {id:"CO-B",name:"Company B",projectCount:1,totalTasks:1,completedTasks:0,openTasks:0}],
+    summary:{lastUpdated:new Date().toISOString(),openTickets:0,activeProjects:1,openTasks:tasks.length,blockedItems:0},
+    ...(user.roles.length===1&&user.roles[0]==="Assignee"?personal(user,includeOwnTime):{})};
+};
+const baseCatalog = user => state.draftRegression ? draftCatalog(user) : state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
   erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
   freshness: "fresh", readOnly: false, verifiedAt: new Date().toISOString(), revision: "synthetic-login-revision",
   counts: { assignedTasks: 1, readableTasks: 1, availableTasks: 1 }, errors: [], notices: [],
@@ -92,7 +121,7 @@ const personal = (user, includeOwnTime = true) => {
     ownTimeScopeRevision: digest(JSON.stringify([user.erpSite, user.erpUser, state.workspaceRegression,
       value.tasks.map(task => [task.id, task.status, task.projectId, task.application?.id])])) };
 };
-const overview = (user, includeOwnTime = true) => state.workspaceRegression ? ({ ...workspaceRegressionOverview(user),
+const overview = (user, includeOwnTime = true) => state.draftRegression ? draftOverview(user,includeOwnTime) : state.workspaceRegression ? ({ ...workspaceRegressionOverview(user),
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) }) : ({ ...user, companies: [],
   projects: user.accountKind === "Client" ? [{ id: "PROJECT-" + user.customer, erpProjectId: "PROJECT-" + user.customer,
     title: "Synthetic project " + user.customer, stage: "Open", owner: "Synthetic owner", openTasks: 0, progress: 0 }] : [],
@@ -138,9 +167,12 @@ const server = createServer(async (req, res) => {
       if (state.attachmentRegression) {
         const taskRoute = /^\/api\/support\/tasks\/([^/]+)\/(activity|attachments)(?:\/([^/]+)\/content)?$/.exec(path);
         if (taskRoute && req.method === "GET") {
-          if (decodeURIComponent(taskRoute[1]) !== fixtureTaskId(user)) return send(res, 404, { error: "Synthetic task is outside this account." });
-          if (taskRoute[2] === "activity") return send(res, 200, { task: fixtureAttachmentTask(user), activity: [] });
-          const file = fixtureAttachment(user);
+          const taskId=decodeURIComponent(taskRoute[1]);
+          const task=state.draftRegression ? draftCatalog(user).tasks.find(row=>row.id===taskId&&row.available!==false)
+            : taskId===fixtureTaskId(user) ? fixtureAttachmentTask(user) : null;
+          if (!task) return send(res, 404, { error: "Synthetic task is outside this account." });
+          if (taskRoute[2] === "activity") return send(res, 200, { task, activity: [] });
+          const file = {...fixtureAttachment(user),downloadUrl:"/api/support/tasks/"+encodeURIComponent(taskId)+"/attachments/FIXTURE-FILE/content"};
           if (taskRoute[3]) {
             if (decodeURIComponent(taskRoute[3]) !== file.id) return send(res, 404, { error: "Synthetic file is outside this task." });
             const gate = state.attachmentContentGate, status = state.attachmentContentStatus;
@@ -173,6 +205,30 @@ const server = createServer(async (req, res) => {
           const result=fixtureIntakeResult(user,requestId);return send(res,200,{...result.intake,result});
         }
       }
+      if (state.draftRegression && path === "/api/support/time" && req.method === "GET") {
+        if(state.draftTimeStatus!==200)return send(res,state.draftTimeStatus,{error:"Synthetic time read failed."});
+        const currentCatalog=draftCatalog(user);if(state.draftTimeReduced)currentCatalog.tasks=currentCatalog.tasks.filter(row=>row.id!==fixtureTaskId(user));
+        const now="2026-12-05T08:00:00.000Z";
+        return send(res,200,{erpSite:site,erpUser:user.erpUser,available:state.draftTimeAvailable,externalTimeTracking:null,serverNow:now,
+          active:state.timeActive.map(row=>({...row,erpSite:site,erpUser:user.erpUser,serverNow:now})),history:[],catalog:currentCatalog,
+          activities:(state.draftTimeReduced?["Development"]:["Development","Review"]).map(name=>({name})),
+          multi:{erpSite:site,erpUser:user.erpUser,available:state.draftTimeAvailable,complete:true,manualAvailable:state.draftTimeAvailable,
+            serverNow:now,active:[],history:state.draftManualHistory}});
+      }
+      if(state.draftRegression&&req.method==="POST"&&["/api/support/time","/api/support/time/manual"].includes(path)){
+        let raw="";for await(const bytes of req){raw+=bytes;assert.ok(raw.length<10000);}const body=JSON.parse(raw);
+        draftTimePosts.push({path,body:structuredClone(body)});
+        if(state.draftTimeMutation==="uncertain")return send(res,503,{error:"Synthetic native acknowledgement is unconfirmed."});
+        if(path==="/api/support/time"){
+          const timer={id:"DRAFT-SINGLE-TIMER",mode:"SINGLE",requestId:body.requestId,taskId:body.taskId,
+            status:"running",verified:true,elapsedSeconds:0,saveState:"NOT_REQUESTED",serverNow:"2026-12-05T08:00:00.000Z"};
+          state.timeActive=[timer];return send(res,200,{...timer,erpSite:site,erpUser:user.erpUser});
+        }
+        const result={erpSite:site,erpUser:user.erpUser,id:"DRAFT-MANUAL",mode:"MANUAL",requestId:body.requestId,
+          status:"completed",verified:true,saveState:"VERIFIED",timesheet:"DRAFT-TS-VERIFIED",elapsedSeconds:body.minutes*60,
+          tasks:body.tasks,activity:body.activity,description:body.description,endedAt:body.endedAt,serverNow:"2026-12-05T08:00:00.000Z"};
+        state.draftManualHistory=[result];return send(res,200,result);
+      }
       if (path === "/api/support/overview") {
         if (state.overviewGate) await state.overviewGate.promise;
         if (state.overviewStatus !== 200)
@@ -187,7 +243,7 @@ const server = createServer(async (req, res) => {
         if (includeOwnTime && state.totalsGate) await state.totalsGate.promise;
         return send(res, 200, { ...overview(user, includeOwnTime), ...personal(user, includeOwnTime) });
       }
-      if (state.workspaceRegression && req.method === "GET" && path === "/api/support/commands")
+      if ((state.workspaceRegression || state.draftRegression) && req.method === "GET" && path === "/api/support/commands")
         return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true,
           manualFallback: true, externalTimeTracking: null });
       if (state.workspaceRegression && req.method === "GET" && path.startsWith("/api/support/commands/requests/")) {
@@ -258,7 +314,7 @@ try {
         personalLoading:!!document.querySelector("[data-support-personal-loading]"),
         username:document.querySelector("[data-support-login-form] [name=login]")?.value,
         feedback:document.querySelector("[data-auth-feedback]")?.textContent,
-        stored:!!localStorage.getItem("abit-auth-user"),guestFlashes:window.__loginGuestFlashes||0,
+        stored:(()=>{try{return !!localStorage.getItem("abit-auth-user")}catch{return false}})(),guestFlashes:window.__loginGuestFlashes||0,
         identityRefreshApplied:window.__identityRefreshApplied===true,
         shellText:shell?.textContent?.trim()||"",
         shellControls:shell?[...shell.querySelectorAll("a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)")].filter(visible).length:0,
@@ -655,6 +711,157 @@ try {
     assert.equal(attachmentJourney.checks.length,7);assert.equal(attachmentJourney.downloads.length,3);
     attachmentJourney.passed=true;state.attachmentRegression=false;
 
+    // G3 retains only current-identity drafts; every endpoint and timer below is synthetic.
+    state.draftRegression=true;state.attachmentRegression=true;
+    const draftCheck=(label,detail={})=>draftJourney.checks.push({label,passed:true,...detail});
+    const draftGo=async tab=>{
+      await evaluate(`(()=>{const b=document.querySelector('[data-support-tab="${tab}"]');const d=b.closest("details");if(d)d.open=true;b.click();return true})()`);
+      await wait(value=>value.active.includes(tab),"Draft view "+tab);
+    };
+    const draftRefresh=async()=>{
+      await waitUi(`!document.querySelector("[data-support-personal-loading]")&&!document.querySelector('[data-support-personal-time-loading="true"]')`,"Previous workspace read settled");
+      state.draftRevision++;
+      await evaluate('window.dispatchEvent(new Event("online"));true');
+    };
+    await call("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+    await freshLogin();await submit("fixture-assignee");await wait(value=>value.workspace&&!value.personalLoading,"Draft Assignee login");
+    await openAttachmentTask("Assignee");
+    await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]')`,"Editable task conversation");
+    assert.match(await evaluate(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]').textContent`),/Dec 5, 2026/);
+    assert.doesNotMatch(await evaluate(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]').textContent`),/Dec 4, 2026/);
+    draftCheck("Calendar due dates retain December 5 in a Los Angeles browser");
+    const draftText="Unsent reply <&> Odoo اردو";
+    await evaluate(`(()=>{const e=document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]');e.value=${JSON.stringify(draftText)};e.dispatchEvent(new Event("input",{bubbles:true}));e.focus();e.setSelectionRange(4,9);window.__retainedReply=e;return true})()`);
+    state.draftCatalogPending=true;await draftRefresh();
+    await waitUi(`document.querySelector("[data-support-tasks]").getAttribute("aria-busy")==="true"`,"Temporary scope loading pauses actions");
+    assert.equal(await evaluate(`window.__retainedReply.isConnected&&window.__retainedReply.value===${JSON.stringify(draftText)}`),true);
+    await evaluate(`document.querySelector('[data-task-thread-toggle="FIXTURE-SECOND-TASK"]').click();true`);
+    assert.match(await evaluate(`document.querySelector('[data-task-thread="FIXTURE-SECOND-TASK"]').textContent`),/Verifying task access/);
+    const beforeSecondActivity=count("/api/support/tasks/FIXTURE-SECOND-TASK/activity");
+    state.draftCatalogPending=false;await draftRefresh();
+    await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-SECOND-TASK"] [name="message"]')`,"Open unloaded thread resumes after scope verification");
+    assert.equal(count("/api/support/tasks/FIXTURE-SECOND-TASK/activity"),beforeSecondActivity+1);
+    await evaluate(`(()=>{const q=document.querySelector("[data-premium-search]");q.value="Synthetic attachment";q.dispatchEvent(new Event("input",{bubbles:true}));document.querySelector('[data-task-status="open"]').click();window.__retainedReply.focus();window.__retainedReply.setSelectionRange(4,9);return true})()`);
+    await draftRefresh();
+    await waitUi(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"] h4')?.textContent.includes("revision ${state.draftRevision}")`,"Refreshed task metadata");
+    const retained=await evaluate(`(()=>{const e=document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]');return{same:e===window.__retainedReply,text:e?.value,focused:document.activeElement===e,start:e?.selectionStart,end:e?.selectionEnd,query:document.querySelector("[data-premium-search]").value,open:document.querySelector('[data-task-status="open"]').getAttribute("aria-pressed"),visible:[...document.querySelectorAll("[data-task-card]")].filter(c=>!c.hidden).map(c=>c.dataset.taskCard),files:!!document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [data-task-attachment-download]')}})()`);
+    assert.deepEqual(retained,{same:true,text:draftText,focused:true,start:4,end:9,query:"Synthetic attachment",open:"true",visible:["FIXTURE-LOGIN-TASK"],files:true});
+    draftCheck("Task draft, exact text, focused node, selection, search, status and attachments survive loading and refresh; an opened unloaded thread resumes");
+    state.draftTaskRevoked=true;await draftRefresh();
+    await waitUi(`!document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]')`,"Explicit partial-catalog revocation removes protected thread");
+    assert.equal(await evaluate('window.__retainedReply.isConnected'),false);
+    state.draftTaskRevoked=false;await draftRefresh();
+    await waitUi(`!!document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]')`,"Fresh assignment restored");
+    await evaluate(`document.querySelector('[data-task-thread-toggle="FIXTURE-LOGIN-TASK"]').click();true`);
+    await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]')`,"Restored thread fetched afresh");
+    assert.equal(await evaluate(`document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]').value`),"");
+    draftCheck("Explicit task unavailability clears its draft and thread even when the overall catalog is incomplete");
+
+    await freshLogin();await submit("fixture-admin");await wait(value=>value.workspace&&!value.personalLoading,"Draft Admin login");
+    assert.equal(await evaluate('document.querySelectorAll("[data-admin-task-results] tbody tr").length'),80);
+    await evaluate(`(()=>{for(const [selector,value]of[["[data-admin-company]","Company B"],["[data-admin-status]","Working"]]){const e=document.querySelector(selector);e.value=value;e.dispatchEvent(new Event("change",{bubbles:true}));}const q=document.querySelector("[data-premium-search]");q.value="audit needle";q.dispatchEvent(new Event("input",{bubbles:true}));return true})()`);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("[data-admin-task-results] [data-admin-open-task]")].map(e=>e.dataset.adminOpenTask)'),["DRAFT-NEEDLE"]);
+    await draftRefresh();
+    await waitUi(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"] h4')?.textContent.includes("revision ${state.draftRevision}")`,"Admin source refreshed");
+    const filtered=await evaluate(`({company:document.querySelector("[data-admin-company]").value,status:document.querySelector("[data-admin-status]").value,query:document.querySelector("[data-premium-search]").value,ids:[...document.querySelectorAll("[data-admin-task-results] [data-admin-open-task]")].map(e=>e.dataset.adminOpenTask),count:document.querySelector("[data-admin-task-match-count]").textContent})`);
+    assert.deepEqual(filtered.ids,["DRAFT-NEEDLE"]);assert.equal(filtered.company,"Company B");assert.equal(filtered.status,"Working");assert.equal(filtered.query,"audit needle");assert.match(filtered.count,/Showing 1 matching task/);
+    draftCheck("Admin filters find a matching task beyond the first 80 and retain company, status and search through refresh");
+
+    const speechInit=await call("Page.addScriptToEvaluateOnNewDocument",{source:`window.__draftSpeechAborts=0;Object.defineProperty(window,"SpeechRecognition",{configurable:true,value:class{start(){window.__draftSpeech=this;this.onstart?.()}stop(){this.onend?.()}abort(){this.aborted=true;window.__draftSpeechAborts++}}});`});
+    await call("Page.reload",{ignoreCache:true});
+    await waitUi(`typeof window.__draftSpeechAborts==="number"`,"New document installed the synthetic speech adapter");
+    await wait(value=>value.workspace&&!value.personalLoading,"Assistant speech fixture reload");
+    await draftGo("assistant");await waitUi(`!!document.querySelector('[data-support-command-form] textarea:not(:disabled)')`,"Assistant composer ready");
+    const assistantDraft="Mera unfinished command اردو";
+    await evaluate(`(()=>{const f=document.querySelector("[data-support-command-form]");f.elements.text.value=${JSON.stringify(assistantDraft)};f.elements.text.dispatchEvent(new Event("input",{bubbles:true}));f.elements.language.value="ur-PK";f.elements.language.dispatchEvent(new Event("change",{bubbles:true}));document.querySelector("[data-command-refresh]").click();return true})()`);
+    await waitUi(`!!document.querySelector('[data-support-command-form] textarea:not(:disabled)')`,"Assistant availability refreshed");
+    assert.equal(await evaluate('document.querySelector("[data-support-command-form]").elements.text.value'),assistantDraft);
+    assert.equal(await evaluate('document.querySelector("[data-support-command-form]").elements.language.value'),"ur-PK");
+    draftCheck("Typed Assistant text and language survive availability refresh without an Interpret submission");
+    const beforeSpeechPosts=calls.filter(item=>/\/commands\/(interpret|execute)$/.test(item.path)).length;
+    await evaluate('document.querySelector("[data-command-mic]").click();true');
+    await waitUi(`document.querySelector("[data-command-mic]")?.getAttribute("aria-pressed")==="true"`,"Synthetic speech recording");
+    await draftGo("time");
+    assert.equal(await evaluate('window.__draftSpeech.aborted'),true);
+    await evaluate(`(()=>{const old=window.__draftSpeech;old.onresult?.({resultIndex:0,results:[Object.assign([{transcript:"late abandoned command"}],{isFinal:true})]});old.onend?.();return true})()`);
+    await draftGo("assistant");assert.equal(await evaluate('document.querySelector("[data-support-command-form]").elements.text.value'),assistantDraft);
+    for(const event of["hidden","pagehide"]){
+      await evaluate('document.querySelector("[data-command-mic]").click();true');
+      await evaluate(event==="hidden"?'Object.defineProperty(document,"hidden",{configurable:true,value:true});document.dispatchEvent(new Event("visibilitychange"));delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));true':'window.dispatchEvent(new Event("pagehide"));true');
+      assert.equal(await evaluate('window.__draftSpeech.aborted'),true);
+    }
+    assert.equal(calls.filter(item=>/\/commands\/(interpret|execute)$/.test(item.path)).length,beforeSpeechPosts);
+    await call("Page.removeScriptToEvaluateOnNewDocument",{identifier:speechInit.result.identifier});
+    draftCheck("Leaving Assistant, hiding the page and pagehide abort capture; a late transcript cannot dispatch or overwrite the draft");
+
+    await draftGo("time");await waitUi(`!!document.querySelector('[data-time-manual-save] [name="description"]:not(:disabled)')`,"All time forms ready");
+    await evaluate(String.raw`(()=>{
+      const assign=(selector,entries)=>{const f=document.querySelector(selector);for(const [name,value]of Object.entries(entries)){const e=f.elements[name];if(e.multiple){for(const o of e.options)o.selected=value.includes(o.value)}else e.value=value;e.dispatchEvent(new Event("input",{bubbles:true}));}return f;};
+      assign("[data-time-start]",{taskId:"FIXTURE-LOGIN-TASK",activity:"Review",description:"Retain single draft"});
+      assign("[data-time-shared-start]",{taskIds:["FIXTURE-LOGIN-TASK","FIXTURE-SECOND-TASK"],"weight:FIXTURE-LOGIN-TASK":"0",activity:"Review",description:"Retain shared draft"});
+      assign("[data-time-independent-start]",{taskId:"FIXTURE-SECOND-TASK",activity:"Review",description:"Retain independent draft"});
+      assign("[data-time-manual-save]",{taskIds:["FIXTURE-LOGIN-TASK"],"weight:FIXTURE-LOGIN-TASK":"",activity:"Review",minutes:"0",endedAt:"2026-12-04T12:34",description:"Retain manual Dubai draft"});
+      return true;
+    })()`);
+    const readDrafts=()=>evaluate(String.raw`(()=>{const result={};for(const [selector,kind]of[["[data-time-start]","single"],["[data-time-shared-start]","shared"],["[data-time-independent-start]","independent"],["[data-time-manual-save]","manual"]]){const f=document.querySelector(selector);result[kind]={description:f.elements.description.value,activity:f.elements.activity.value,taskId:f.elements.taskId?.value,tasks:f.elements.taskIds?[...f.elements.taskIds.selectedOptions].map(o=>o.value):undefined,weight:f.elements["weight:FIXTURE-LOGIN-TASK"]?.value,minutes:f.elements.minutes?.value,endedAt:f.elements.endedAt?.value};}return result})()`);
+    const rawDrafts=await readDrafts(),beforeDraftWrites=draftTimePosts.length;
+    state.draftTimeStatus=500;await evaluate('document.querySelector("[data-time-refresh]").click();true');
+    await waitUi(`document.querySelector("[data-time-operation-feedback]")?.textContent.includes("Synthetic time read failed")`,"Foreground failure retained");
+    assert.deepEqual(await readDrafts(),rawDrafts);
+    state.draftTimeStatus=200;state.draftTimeReduced=true;await evaluate('document.querySelector("[data-time-refresh]").click();true');
+    await waitUi(`!document.querySelector('[data-time-start] [name="taskId"] option[value="FIXTURE-LOGIN-TASK"]')`,"Catalog option removal applied");
+    assert.equal(await evaluate('document.querySelector("[data-time-manual-save]").elements.endedAt.value'),"2026-12-04T12:34");
+    state.draftTimeReduced=false;await evaluate('document.querySelector("[data-time-refresh]").click();true');
+    await waitUi(`document.querySelector('[data-time-start] [name="taskId"]').value==="FIXTURE-LOGIN-TASK"&&document.querySelector('[data-time-start] [name="activity"]').value==="Review"`,"Retained choices restored when eligible again");
+    assert.deepEqual(await readDrafts(),rawDrafts);
+    state.draftTimeAvailable=false;await evaluate('document.querySelector("[data-time-refresh]").click();true');
+    await waitUi(`document.querySelector('[data-time-manual-save] [name="description"]').disabled&&document.querySelector("[data-time-operation-feedback]")?.textContent.includes("Time tracking is not available")&&!document.querySelector("[data-time-refresh]").disabled`,"Unavailable time disables draft actions");
+    assert.deepEqual(await readDrafts(),rawDrafts);
+    state.draftTimeAvailable=true;await evaluate('document.querySelector("[data-time-refresh]").click();true');
+    await waitUi(`!document.querySelector('[data-time-manual-save] [name="description"]').disabled`,"Time availability restored");
+    assert.deepEqual(await readDrafts(),rawDrafts);assert.equal(draftTimePosts.length,beforeDraftWrites);
+    draftCheck("Foreground errors, full catalog rebuilds, removed/returned choices and availability preserve all raw drafts without submitting time");
+
+    state.draftTimeMutation="uncertain";
+    await evaluate('document.querySelector("[data-time-start]").requestSubmit();true');
+    await waitUi(`(()=>{const f=document.querySelector("[data-time-start]");return f.elements.description.disabled&&f.querySelector("button").textContent==="Retry same Start"&&!f.querySelector("button").disabled})()`,"Uncertain single Start exposes exact retry");
+    const singlePost=draftTimePosts.at(-1);assert.equal(singlePost.path,"/api/support/time");
+    state.draftTimeMutation="verified";await evaluate('document.querySelector("[data-time-start]").requestSubmit();true');
+    await waitUi(`document.querySelector("[data-time-operation-feedback]")?.textContent.includes("Timer started")`,"Retained Single Start verified");
+    assert.deepEqual(draftTimePosts.at(-1),singlePost);assert.equal(draftTimePosts.length,beforeDraftWrites+2);
+    assert.equal(await evaluate('document.querySelector("[data-time-start]").elements.description.value'),"");
+    assert.equal(await evaluate('document.querySelector("[data-time-shared-start]").elements.description.value'),rawDrafts.shared.description);
+    draftCheck("An uncertain Single Start retries its exact captured ID and payload through disabled fields, clearing only its verified form");
+    await evaluate(`(()=>{const f=document.querySelector("[data-time-manual-save]");for(const [name,value]of[["minutes","15"],["weight:FIXTURE-LOGIN-TASK","2"]]){f.elements[name].value=value;f.elements[name].dispatchEvent(new Event("input",{bubbles:true}));}return true})()`);
+    state.draftTimeMutation="uncertain";await evaluate('document.querySelector("[data-time-manual-save]").requestSubmit();true');
+    await waitUi(`!!document.querySelector('[data-time-multi-retry="MANUAL"]:not(:disabled)')`,"Manual pending retry control appears");
+    const manualPost=draftTimePosts.at(-1);assert.equal(manualPost.path,"/api/support/time/manual");
+    assert.equal(await evaluate('document.querySelector("[data-time-manual-save]").elements.endedAt.value'),"2026-12-04T12:34");
+    state.draftTimeMutation="verified";await evaluate(`document.querySelector('[data-time-multi-retry="MANUAL"]').click();true`);
+    await waitUi(`!document.querySelector('[data-time-multi-retry="MANUAL"]')&&document.querySelector('[data-time-manual-save] [name="description"]').value===""`,"Verified manual completion removes retry and clears only its draft");
+    assert.deepEqual(draftTimePosts.at(-1),manualPost);assert.equal(draftTimePosts.length,beforeDraftWrites+4);
+    assert.equal(await evaluate('document.querySelector("[data-time-shared-start]").elements.description.value'),rawDrafts.shared.description);
+    draftCheck("Manual uncertainty preserves Dubai input and exposes a working original-request retry; verified completion removes it without clearing another draft");
+
+    await freshLogin();
+    const storageInit=await call("Page.addScriptToEvaluateOnNewDocument",{source:'Object.defineProperty(window,"localStorage",{configurable:true,get(){throw new DOMException("Synthetic storage blocked","SecurityError")}});'});
+    const blockedTarget=baseUrl+"/?fixture-case=blocked-storage#support-portal";
+    await call("Page.navigate",{url:blockedTarget});await wait(value=>value.href===blockedTarget&&value.form,"Blocked storage still renders login");
+    await submit("fixture-admin");await wait(value=>value.workspace,"Tab-only session with blocked storage");
+    await waitUi(`(()=>{const e=document.querySelector("[data-support-storage-notice]");return e&&!e.hidden&&e.textContent.includes("this tab only")})()`,"Honest persistence notice");
+    await evaluate('document.querySelector("[data-theme-toggle]").click();true');
+    const beforeBlockedLogout=count("/api/support/logout");await clickLogout();
+    await wait(value=>value.form&&value.feedback?.includes("server session has ended"),"Blocked storage still revokes the server session");
+    assert.equal(count("/api/support/logout"),beforeBlockedLogout+1);
+    await call("Page.removeScriptToEvaluateOnNewDocument",{identifier:storageInit.result.identifier});
+    const restoredStorageTarget=baseUrl+"/?fixture-case=storage-restored#support-portal";
+    await call("Page.navigate",{url:restoredStorageTarget});
+    await wait(value=>value.href===restoredStorageTarget&&value.form&&value.state==="signed-out","Normal storage environment restored");
+    draftCheck("Blocked browser storage cannot crash login/theme; verified tab-only access is labelled and logout still revokes its server session");
+    await call("Emulation.setTimezoneOverride",{timezoneId:"Asia/Dubai"});
+    assert.equal(draftJourney.checks.length,10);draftJourney.passed=true;
+    state.draftRegression=false;state.attachmentRegression=false;state.timeActive=[];state.draftManualHistory=[];
+
     // Deliberately exceed the soft deadline separately from the controlled <=5s dashboard case.
     await freshLogin(); state.signInGate = barrier(); state.overviewGate = barrier();
     const beforeSlowSignIn = count("/api/signin"), beforeSlowOverview = count("/api/support/overview");
@@ -712,5 +919,5 @@ try {
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, synthetic: true }));
 }

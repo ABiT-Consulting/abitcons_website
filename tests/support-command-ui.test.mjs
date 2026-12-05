@@ -431,3 +431,16 @@ test("authorization errors skip automatic lookup and late failure lookups cannot
   gate.resolve(notExecuted(f,receipt.requestId));await running;
   assert.equal(f.controller.getState().receipt,null);assert.equal(f.controller.getState().notExecuted,null);assert.equal(f.results.length,0);
 });
+
+test("Assistant typing updates current state without repainting and survives language/availability changes",async()=>{
+  const f=fixture();await f.ready();const changes=f.changes.length;
+  assert.equal(f.controller.setText("Mera unfinished request اردو", "text", {notify:false}),true);
+  assert.equal(f.controller.setRecoveryText("saved-request-draft"),true);assert.equal(f.changes.length,changes);
+  f.controller.language("ur-PK");await f.controller.load();
+  const state=f.controller.getState();assert.equal(state.text,"Mera unfinished request اردو");assert.equal(state.language,"ur-PK");
+  assert.equal(state.recoveryRequestId,"saved-request-draft");assert.match(renderSupportCommands(state),/Mera unfinished request اردو/);
+  assert.equal(f.calls.filter(call=>call.options?.method==="POST").length,0);
+  await f.controller.interpret();assert.equal(f.controller.setText("must not rewrite pending", "text", {notify:false}),false);
+  assert.equal(f.controller.setRecoveryText("other-request"),false);
+  f.controller.setIdentity(identity(false,OTHER),"new-session");assert.equal(f.controller.getState().text,"");assert.equal(f.controller.getState().recoveryRequestId,"");
+});
