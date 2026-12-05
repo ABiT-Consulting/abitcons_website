@@ -1,0 +1,122 @@
+/* Personal Assignee views. Values come from the current native assignment catalog. */
+html.support-host .is-assignee-dashboard > .support-view-heading,
+html.support-host .is-assignee-dashboard > .support-dashboard-metrics,
+html.support-host .is-assignee-dashboard > .support-list-block { display: none !important; }
+
+html.support-host .support-assignee-dashboard { min-width: 0; }
+html.support-host .support-staff-screen .support-assignee {
+  display: grid; gap: 22px; min-width: 0;
+}
+html.support-host .support-staff-screen .support-assignee-scope {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px;
+  font-size: .76rem; color: var(--sp-muted, #61728d);
+}
+html.support-host .support-assignee-scope > span:last-child { margin-left: auto; }
+html.support-host .support-assignee-scope .sp-icon { width: 17px; height: 17px; color: var(--sp-accent, #2569e8); }
+html.support-host .support-assignee-metrics {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; min-width: 0;
+}
+html.support-host .support-assignee-metric {
+  display: flex; gap: 15px; align-items: flex-start; min-width: 0;
+  padding: 22px 20px; border: 1px solid var(--sp-line, #e2e8f2); border-radius: 14px;
+  background: var(--sp-card, #fff); box-shadow: var(--sp-shadow, 0 4px 24px #1a325d0e);
+}
+html.support-host .support-assignee-metric > div { display: grid; gap: 8px; min-width: 0; }
+html.support-host .support-staff-screen .support-assignee-metric p { font-size: .76rem; font-weight: 650; }
+html.support-host .support-assignee-metric strong { color: var(--sp-ink, #12223d); font-size: clamp(1.65rem, 2.7vw, 2.2rem); line-height: 1.08; font-variant-numeric: tabular-nums; }
+html.support-host .support-assignee-metric small { font-size: .7rem; color: var(--sp-muted, #61728d); line-height: 1.5; }
+html.support-host .support-assignee-metric__icon,
+html.support-host .support-assignee-time__icon {
+  flex: 0 0 42px; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px;
+  color: var(--sp-state-working-fg, #235da7); background: var(--sp-state-working-bg, #e8f1ff);
+}
+html.support-host .support-assignee-metric--red .support-assignee-metric__icon { color: var(--sp-state-open-fg, #b8283c); background: var(--sp-state-open-bg, #ffeef0); }
+html.support-host .support-assignee-metric--green .support-assignee-metric__icon { color: var(--sp-state-completed-fg, #14764f); background: var(--sp-state-completed-bg, #e2f8ed); }
+html.support-host .support-assignee-grid {
+  display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); gap: 22px; min-width: 0; align-items: start;
+}
+html.support-host .support-assignee-grid > .sp-panel { height: 100%; align-content: start; }
+html.support-host .support-staff-screen .support-assignee :where(.support-assignee-focus, .support-assignee-status-list, .support-assignee-project-list) {
+  list-style: none; padding: 0; margin: 0; min-width: 0;
+}
+html.support-host .support-assignee-focus { display: grid; }
+html.support-host .support-assignee-focus > li {
+  display: flex; justify-content: space-between; gap: 14px; padding: 18px 0; border-top: 1px solid var(--sp-line, #e2e8f2);
+}
+html.support-host .support-assignee-focus > li:first-child { padding-top: 0; border-top: 0; }
+html.support-host .support-assignee-focus > li:last-child { padding-bottom: 0; }
+html.support-host .support-assignee-focus__task { display: grid; gap: 7px; min-width: 0; align-content: start; }
+html.support-host .support-assignee-focus .sp-task-link {
+  display: grid; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent;
+  text-align: left; font: inherit; color: var(--sp-accent, #2569e8); cursor: pointer; overflow-wrap: anywhere;
+}
+html.support-host .support-assignee-focus .sp-task-link strong { font-size: .88rem; line-height: 1.5; }
+html.support-host .support-assignee-focus .sp-task-link small { font-size: .68rem; color: var(--sp-muted, #61728d); }
+html.support-host .support-assignee-focus .sp-task-link:disabled { cursor: not-allowed; color: var(--sp-muted, #61728d); }
+html.support-host .support-staff-screen .support-assignee-focus__task > p { font-size: .75rem; }
+html.support-host .support-assignee-focus__meta {
+  display: flex; flex: 0 0 150px; flex-wrap: wrap; gap: 7px; justify-content: flex-end; align-content: start;
+}
+html.support-host .support-assignee-focus__meta > small { width: 100%; font-size: .7rem; color: var(--sp-muted, #61728d); text-align: right; }
+html.support-host .support-assignee-priority {
+  display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--sp-line, #e2e8f2); border-radius: 7px;
+  color: var(--sp-muted, #61728d); background: var(--sp-wash, #f0f5fe); font-size: .68rem; line-height: 1.4; font-weight: 650;
+}
+html.support-host .support-assignee-priority.is-high { color: var(--sp-state-blocked-fg, #855500); background: var(--sp-state-blocked-bg, #fff4db); }
+html.support-host .support-assignee :where(.is-overdue, small.is-overdue) { color: var(--sp-state-open-fg, #b8283c); font-weight: 650; }
+html.support-host .support-assignee-status-list { display: grid; gap: 18px; }
+html.support-host .support-assignee-status-list li { display: grid; gap: 9px; }
+html.support-host .support-assignee-status-list li > div { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+html.support-host .support-assignee-status-list strong { font-size: .9rem; font-variant-numeric: tabular-nums; }
+html.support-host .support-assignee-status-list strong small { font-size: .7rem; color: var(--sp-muted, #61728d); font-weight: 400; }
+html.support-host .support-assignee-status-track { display: block; height: 7px; border-radius: 99px; overflow: hidden; background: var(--sp-wash, #f0f5fe); }
+html.support-host .support-assignee-status-track i { display: block; height: 100%; border-radius: inherit; background: var(--sp-accent, #2569e8); }
+html.support-host .support-assignee-status-track .is-completed { background: #14a879; }
+html.support-host .support-assignee-status-track .is-blocked { background: #c89224; }
+html.support-host .support-assignee-status-track :is(.is-cancelled, .is-unknown) { background: #778aa8; }
+html.support-host .support-assignee-time { display: flex; align-items: center; gap: 17px; min-width: 0; }
+html.support-host .support-assignee-time > div { min-width: 0; display: grid; gap: 7px; }
+html.support-host .support-assignee-time strong { font-size: clamp(1.4rem, 2vw, 1.8rem); line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+html.support-host .support-staff-screen .support-assignee-time p,
+html.support-host .support-staff-screen .support-assignee-time-message,
+html.support-host .support-staff-screen .support-assignee-time-footer p { font-size: .76rem; }
+html.support-host .support-assignee-time-footer { padding-top: 17px; border-top: 1px solid var(--sp-line, #e2e8f2); display: grid; gap: 15px; }
+html.support-host .support-assignee-time-message[hidden] { display: none !important; }
+html.support-host .support-assignee-project-list { display: grid; gap: 0; }
+html.support-host .support-assignee-project-list > li { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; padding: 14px 0; border-top: 1px solid var(--sp-line, #e2e8f2); }
+html.support-host .support-assignee-project-list > li:first-child { border-top: 0; padding-top: 0; }
+html.support-host .support-assignee-project-list > li:last-child { padding-bottom: 0; }
+html.support-host .support-assignee-project-list li > div { display: grid; gap: 5px; min-width: 0; }
+html.support-host .support-assignee-project-list strong { font-size: .82rem; overflow-wrap: anywhere; }
+html.support-host .support-assignee-project-list :is(small, li > span) { font-size: .71rem; color: var(--sp-muted, #61728d); }
+html.support-host .support-assignee-project-list li > span { flex: 0 0 auto; }
+html.support-host .support-staff-screen[data-support-staff-screen] .support-assignee-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+html.support-host .support-assignee-task-table .sp-task-link strong { display: block; white-space: normal; overflow-wrap: anywhere; }
+html.support-host .support-assignee-task-table td:first-child { min-width: 220px; }
+html.support-host .support-assignee-task-table td:nth-child(2) { min-width: 160px; overflow-wrap: anywhere; }
+html.support-host .support-assignee-task-table td:last-child { min-width: 150px; font-variant-numeric: tabular-nums; }
+html.support-host .support-assignee .sp-scroll:focus-visible { outline: 3px solid var(--sp-accent, #2569e8); outline-offset: 3px; }
+html.support-host .support-staff-screen[data-support-staff-screen] .support-assignee-project-table tbody th { background: transparent; font-size: .8rem; white-space: normal; color: var(--sp-ink, #12223d); min-width: 190px; overflow-wrap: anywhere; }
+html.support-host .support-assignee-project-table tbody th small { display: block; margin-top: 5px; font-size: .68rem; color: var(--sp-muted, #61728d); font-weight: 400; }
+html.support-host .support-assignee-project-table td { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1200px) {
+  html.support-host .support-assignee-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html.support-host .support-assignee-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  html.support-host .support-staff-screen .support-assignee { gap: 18px; }
+  html.support-host .support-assignee-metrics { gap: 10px; }
+  html.support-host .support-assignee-metric { padding: 16px 13px; gap: 11px; flex-direction: column; }
+  html.support-host .support-assignee-metric__icon { width: 32px; height: 32px; flex-basis: 32px; border-radius: 9px; }
+  html.support-host .support-assignee-metric__icon .sp-icon { width: 17px; height: 17px; }
+  html.support-host .support-assignee-scope > span:last-child { flex-basis: 100%; margin-left: 29px; font-size: .7rem; }
+  html.support-host .support-assignee-focus > li { flex-direction: column; gap: 12px; }
+  html.support-host .support-assignee-focus__meta { flex-basis: auto; justify-content: flex-start; align-items: center; }
+  html.support-host .support-assignee-focus__meta > small { width: auto; text-align: left; }
+  html.support-host .support-staff-screen[data-support-staff-screen] .support-assignee-filters { grid-template-columns: minmax(0, 1fr); }
+  html.support-host .support-assignee-project-list > li { flex-wrap: wrap; gap: 7px; }
+  html.support-host .support-assignee-project-list li > span { flex-basis: 100%; }
+  html.support-host .support-assignee-time__icon { flex-basis: 36px; width: 36px; height: 36px; }
+  html.support-host .support-assignee-time { gap: 12px; }
+}

@@ -1,0 +1,163 @@
+{
+  "capturedAtUtc": "2026-12-02T10:19:16.192657+00:00",
+  "project": "PROJ-0189",
+  "sourceCommit": "6cb80b169ad4b668ff6923edfb8203492b4d460f",
+  "tasks": [
+    {
+      "package": "W01",
+      "task": "TASK-2026-06500",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "c4ptq4tbsm",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W02",
+      "task": "TASK-2026-04651",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7g2c8dpprt",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W03",
+      "task": "TASK-2026-06501",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7m2e6tee28",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W04",
+      "task": "TASK-2026-06502",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7nt40vne8e",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W05",
+      "task": "TASK-2026-06503",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7pedrqeuib",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W06",
+      "task": "TASK-2026-04668",
+      "status": "Overdue",
+      "status_readback_verified": true,
+      "progress_note": "odfa266dmr",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true,
+      "previousVerifiedCheckpoint": {
+        "status": "Pending Review",
+        "progress_note": "7qbp9nap9s"
+      }
+    },
+    {
+      "package": "W07",
+      "task": "TASK-2026-06504",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "b2p5ng7pvv",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W08",
+      "task": "TASK-2026-06505",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7qintbh96d",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W09",
+      "task": "TASK-2026-06506",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7rf7f9q3eq",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W10",
+      "task": "TASK-2026-06507",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "b4vvoc14cp",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W11",
+      "task": "TASK-2026-06508",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "5d5g024bem",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W12",
+      "task": "TASK-2026-06509",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "b56tqad3es",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W13",
+      "task": "TASK-2026-06510",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "m1s6b3ecuv",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W14",
+      "task": "TASK-2026-06511",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "7tlef9e09t",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W15",
+      "task": "TASK-2026-06512",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "lmgu2g3m45",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    },
+    {
+      "package": "W16",
+      "task": "TASK-2026-06513",
+      "status": "Pending Review",
+      "status_readback_verified": true,
+      "progress_note": "m2f59c3qg2",
+      "note_readback_verified": true,
+      "description_dates_assignments_preserved": true
+    }
+  ],
+  "erpUpdatePending": false,
+  "assignment": "rumanahmadpk123@gmail.com",
+  "fullAcceptanceCompleted": 0,
+  "totalTasksVerified": 16,
+  "currentStatusCounts": {
+    "Pending Review": 15,
+    "Overdue": 1
+  }
+}

@@ -40,10 +40,6 @@
     <meta name="theme-color" content="#060c14" media="(prefers-color-scheme: dark)" />
     <meta name="google-site-verification" content="OpCvAiXxuxiNsGi_Xb6Bfnpyi-OneGnFzHKLvQfNrR8" />
     <meta name="facebook-domain-verification" content="uokpu2p9tb066x6qegjyfjnefpzp38" />
-    <link rel="icon" href="/assets/favicon-32.png" sizes="32x32" media="(prefers-color-scheme: light)" />
-    <link rel="icon" href="/assets/favicon-dark-32.png" sizes="32x32" media="(prefers-color-scheme: dark)" />
-    <link rel="icon" href="/assets/favicon-192.png" sizes="192x192" media="(prefers-color-scheme: light)" />
-    <link rel="icon" href="/assets/favicon-dark-192.png" sizes="192x192" media="(prefers-color-scheme: dark)" />
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -51,6 +47,15 @@
       href="https://fonts.googleapis.com/css2?family=Archivo:wght@300;400;500;600&family=Sora:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // A stored token selects only the loading shell; access still requires server verification.
+      try {
+        const saved = JSON.parse(localStorage.getItem("abit-auth-user") || "null");
+        if (typeof saved?.sessionToken === "string" && saved.sessionToken) {
+          document.documentElement.dataset.supportAuthBootstrap = "checking";
+        }
+      } catch {}
+    </script>
     <link rel="stylesheet" href="/src/style.css" />
     <link rel="stylesheet" href="/src/support-dashboard-ui.css" />
     <script type="application/ld+json">
@@ -171,6 +176,8 @@
       }
     </script>
     <script type="module" src="/src/main.js"></script>
+      <link rel="icon" type="image/png" sizes="32x32" href="/assets/abit-care-favicon-32.png?v=20261106" />
+      <script defer src="/assets/abit-care-brand.js?v=20261106"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -295,7 +302,6 @@
               <div class="hero-photo-showcase__frame">
                 <img
                   class="hero-photo-showcase__image"
-                  src="https://www.nasa.gov/wp-content/uploads/2023/03/pillars_of_creation.jpg?w=3840"
                   alt="Hubble photograph of the Pillars of Creation in the Eagle Nebula"
                   loading="eager"
                   decoding="async"
@@ -1024,7 +1030,54 @@
             </p>
           </div>
 
-          <div class="support-shell support-shell--guest" data-support-signed-out data-reveal>
+          <div class="support-auth-pending" data-support-auth-pending role="status" aria-live="polite" hidden>
+            <div class="support-auth-status">
+              <div class="support-auth-status__copy">
+                <p class="eyebrow">Secure sign-in</p>
+                <h3 data-support-auth-title tabindex="-1">Loading your dashboard</h3>
+                <p data-support-auth-message>Verifying your access and loading your dashboard.</p>
+              </div>
+              <div class="support-auth-actions">
+                <button type="button" class="btn primary" data-support-auth-retry hidden>Retry loading workspace</button>
+                <button type="button" class="support-link-button" data-support-auth-signout>Use another account</button>
+              </div>
+            </div>
+            <div class="support-auth-shell" data-support-auth-shell data-support-auth-skeleton aria-hidden="true">
+              <div class="support-auth-shell__sidebar">
+                <div class="support-auth-shell__brand">
+                  <span class="support-auth-shape support-auth-shape--circle"></span>
+                  <span class="support-auth-shape support-auth-shape--brand"></span>
+                </div>
+                <div class="support-auth-shell__rail">
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                  <span class="support-auth-shape"></span>
+                </div>
+              </div>
+              <div class="support-auth-shell__workspace">
+                <div class="support-auth-shell__heading">
+                  <span class="support-auth-shape support-auth-shape--heading"></span>
+                  <span class="support-auth-shape support-auth-shape--subtitle"></span>
+                </div>
+                <div class="support-auth-shell__cards">
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                  <div class="support-auth-shell__card"><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--value"></span></div>
+                </div>
+                <div class="support-auth-shell__list">
+                  <span class="support-auth-shape support-auth-shape--list-title"></span>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                  <div class="support-auth-shell__row"><span class="support-auth-shape support-auth-shape--circle"></span><span class="support-auth-shape"></span><span class="support-auth-shape support-auth-shape--badge"></span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="support-shell support-shell--guest" data-support-signed-out>
             <aside class="support-panel support-summary-panel">
               <div>
                 <p class="eyebrow">Secure access</p>
@@ -1044,6 +1097,7 @@
             </aside>
 
             <div class="support-panel support-login-panel">
+              <h2 class="support-login-heading">Welcome back</h2>
               <p class="support-alert" data-auth-status aria-live="polite">
                 Not signed in.
               </p>
@@ -1069,7 +1123,7 @@
             </div>
           </div>
 
-          <div class="support-shell support-app-shell" data-support-signed-in data-reveal hidden>
+          <div class="support-shell support-app-shell" data-support-signed-in hidden>
             <aside class="support-panel support-app-sidebar">
               <div class="support-app-identity">
                 <p class="eyebrow">Customer workspace</p>
@@ -1373,7 +1427,7 @@
           <iframe
             title="SBODESK demo video"
             loading="lazy"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
             allowfullscreen
             data-video-modal-iframe
           ></iframe>

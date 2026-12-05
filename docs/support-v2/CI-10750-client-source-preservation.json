@@ -1,0 +1,34 @@
+{
+  "capturedAtUtc": "2026-12-02T09:55:19.256418+00:00",
+  "baselineCommit": "b434c039a8370ee84b30469ef15da805610b8bea",
+  "candidateCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+  "checks": [
+    {
+      "path": "index.html",
+      "unchanged": true,
+      "sha256": "cfc7a0e85298e64a8c4bee463d71e833fc606fafe348f200185646d99b7e8081",
+      "bytes": 74626
+    },
+    {
+      "path": "src/style.css",
+      "unchanged": true,
+      "sha256": "56396de28b82b34d5bbd6173598824e51536172ab36835e0f8075d8d704ea658",
+      "bytes": 82650
+    },
+    {
+      "path": "src/support-dashboard-ui.css",
+      "unchanged": true,
+      "sha256": "00dabea8bb554a1c1ae431e0acc7452a4e2487e138b0045e532a4c8a9b605c7d",
+      "bytes": 39993
+    },
+    {
+      "path": "src/support-dashboard-ui.js",
+      "section": "renderSupportClientDashboard",
+      "unchanged": true,
+      "sha256": "19b586278331970217c598ca03b38497cb13d408ae96527684e60c6b84919e16",
+      "bytes": 4050
+    }
+  ],
+  "authenticatedClientWorkflowAcceptance": false,
+  "interpretation": "Source preservation only; session/tenant regression still needs authenticated installed Client evidence."
+}

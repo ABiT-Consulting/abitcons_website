@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "environment": "DEV",
+  "reviewed": false,
+  "applicationId": "ai.abit.supportportal.dev",
+  "origin": "",
+  "startPath": "/#support-portal",
+  "externalOrigins": []
+}

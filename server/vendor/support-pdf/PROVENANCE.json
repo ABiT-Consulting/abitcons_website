@@ -1,0 +1,99 @@
+{
+  "purpose": "Pinned offline Unicode/Urdu report rendering; existing DevPulse pdf-lib remains unchanged",
+  "capturedUtc": "2026-12-02",
+  "runtimeNetwork": false,
+  "fontInput": "Only these bundled pinned TrueType files; no user-uploaded fonts or remote font URLs",
+  "files": [
+    {
+      "file": "fontkit.cjs",
+      "sha256": "d60739f02b41b636ee0cc2fb79ba589958144f9240e585dbc19e6a3b08d82825",
+      "bytes": 1506282,
+      "source": "https://registry.npmjs.org/@pdf-lib/fontkit/-/fontkit-1.1.1.tgz#package/dist/fontkit.umd.js",
+      "license": "MIT",
+      "changes": "none",
+      "package": "@pdf-lib/fontkit",
+      "version": "1.1.1",
+      "tarballIntegrity": "sha512-KjMd7grNapIWS/Dm0gvfHEilSyAmeLvrEGVcqLGi0VYebuqqzTbgF29efCx7tvx+IEbG3zQciRSWl3GkUSvjZg=="
+    },
+    {
+      "file": "bidi.cjs",
+      "sha256": "5b58433ed951be70376bee55cb9a98cdce788e00cd2fa5f881cbcb1dcad03102",
+      "bytes": 45563,
+      "source": "https://registry.npmjs.org/bidi-js/-/bidi-js-1.0.3.tgz#package/dist/bidi.js",
+      "license": "MIT",
+      "changes": "none",
+      "package": "bidi-js",
+      "version": "1.0.3",
+      "tarballIntegrity": "sha512-RKshQI1R3YQ+n9YJz2QQ147P66ELpa1FQEg20Dk8oW9t2KgLbpDLLp9aGZ7y8WHSshDknG0bknqGw5/tyCs5tw=="
+    },
+    {
+      "file": "BIDI-LICENSE.md",
+      "sha256": "49d4d143fed599deb502a0fe6e02f49832f87e9a3a4cd0502e469596d50faa6d",
+      "bytes": 1071,
+      "source": "https://registry.npmjs.org/bidi-js/-/bidi-js-1.0.3.tgz#package/LICENSE.txt",
+      "license": "MIT",
+      "changes": "none"
+    },
+    {
+      "file": "NotoSans-Regular.ttf",
+      "sha256": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+      "bytes": 569208,
+      "source": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSans/NotoSans-Regular.ttf",
+      "license": "OFL-1.1",
+      "changes": "none",
+      "revision": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+    },
+    {
+      "file": "NotoSans-Bold.ttf",
+      "sha256": "c976e4b1b99edc88775377fcc21692ca4bfa46b6d6ca6522bfda505b28ff9d6a",
+      "bytes": 575740,
+      "source": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSans/NotoSans-Bold.ttf",
+      "license": "OFL-1.1",
+      "changes": "none",
+      "revision": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+    },
+    {
+      "file": "NotoNaskhArabic-Regular.ttf",
+      "sha256": "2f4b88e6ee50fa82c617e2d1d4ba18281cb1c6cd71c3af3ec64970c23995db4b",
+      "bytes": 178388,
+      "source": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Regular.ttf",
+      "license": "OFL-1.1",
+      "changes": "none",
+      "revision": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+    },
+    {
+      "file": "NotoNaskhArabic-Bold.ttf",
+      "sha256": "7432f2350487d9f784b47a24526d9fc48f2712bb6c2ff602898b104b0c26ee80",
+      "bytes": 184164,
+      "source": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Bold.ttf",
+      "license": "OFL-1.1",
+      "changes": "none",
+      "revision": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+    },
+    {
+      "file": "NOTO-LICENSE.md",
+      "sha256": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb",
+      "bytes": 4377,
+      "source": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/LICENSE",
+      "license": "OFL-1.1",
+      "changes": "none",
+      "revision": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+    },
+    {
+      "file": "FONTKIT-README.md",
+      "sha256": "7315fcc54511f5ffc906969c39333f93cd47f5217ab014fe45acff14bd5ec4c0",
+      "bytes": 16875,
+      "source": "https://raw.githubusercontent.com/Hopding/fontkit/72b8e42bd6a398d496a63a6d483eabeed43861fb/README.md",
+      "license": "MIT",
+      "changes": "none"
+    },
+    {
+      "file": "FONTKIT-LICENSE.md",
+      "sha256": "1dc2d2d4b8d878842e906147b00cc50a93d9f892ffb6990c4bc30438c00df5be",
+      "bytes": 1716,
+      "source": "https://registry.npmjs.org/@pdf-lib/fontkit/1.1.1 and pinned FONTKIT-README.md",
+      "license": "MIT",
+      "changes": "Attribution and standard MIT grant; upstream declaration retained separately"
+    }
+  ]
+}

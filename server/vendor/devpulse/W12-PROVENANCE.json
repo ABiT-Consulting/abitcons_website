@@ -1,0 +1,40 @@
+{
+  "reference": "Existing DevPulse report period/interval helpers and locally hosted pdf-lib1.17.1 bundle",
+  "captured_utc": "2026-12-02",
+  "modules": [
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/team-time-report.mjs",
+      "file": "team-time-report.mjs",
+      "sha256": "aed9d8d216dfd608942c4c04de2b8eec043c0470c2eeddbd1343f3d31aae0037",
+      "changes": "none"
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/public/pdf-lib.min.js",
+      "file": "pdf-lib.cjs",
+      "sha256": "0f9a5cad07941f0826586c94e089d89b918c46e5c17cf2d5a3c6f666e3bc694f",
+      "changes": "none; CommonJS filename for the existing UMD PDF library"
+    }
+  ],
+  "voice_reference": [
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/chatgpt-voice-agent.mjs",
+      "sha256": "2ca8374cefcca68f992adbbe2be2632c1a14089191d0c2e2a004b1d8bfb7aa3a",
+      "reuse": "Existing local relay account/stream contract and one-JSON-fence parsing; separate Support context/schema in support-report-intents.js; original remains unchanged."
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/speech-transcription.mjs",
+      "sha256": "d76366e193368ab9d5626897ec6795f3a1e97c771032fd2c26cc5be63a2835ad",
+      "reuse": "Read-only reference for approved speech adapter; existing offline Python, language/audio/rate boundaries; runtime adapter acceptance pending."
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/public/speech-fallback.js",
+      "sha256": "1dc5d77c3699233f0c4cb055f9696aa1fd6193ef8c45c1f9fc7099417ef9d7b9",
+      "reuse": "Existing MediaRecorder two-tap microphone reference; actual Support device acceptance pending."
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/public/voice-agent-ui.js",
+      "sha256": "824fc4960047c444a09c31097ee8546b4451d07502614f47eee4b3dc22fdec3c",
+      "reuse": "Read-only voice progress/manual fallback reference; original application unchanged."
+    }
+  ]
+}

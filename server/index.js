@@ -1,10 +1,30 @@
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { readDevPulseLegacyReadConfiguration } from "./support-devpulse-legacy-read.js";
+import { createSupportDevRuntimeLifecycle } from "./support-dev-runtime-lifecycle.js";
+import { readSupportDevRuntime } from "./support-dev-runtime.js";
+import { readSupportProductionRuntime } from "./support-production-runtime.js";
+import { createExternalDevPulseFactory, EXTERNAL_DEVPULSE_MODE } from "./support-external-devpulse.js";
+import { supportDevPulseTransitionResponse } from "./support-devpulse-transition.js";
+import { parseSupportRequestUrl, readSupportJsonBody, serveSupportStatic, supportPublicBuildInfo,
+  supportPublicHttpsRedirect, supportSigninCredentials } from "./support-http-boundary.js";
+import { readSupportClientDevScopeConfiguration } from "./support-client-dev-scope.js";
+import { readSupportClientIntakeConfiguration } from "./support-client-intake-adapter.js";
+import { configuredSupportAssignmentHistory } from "./support-assignment-history-config.js";
+import { configuredSupportAssignmentOutcomes } from "./support-assignment-outcome-config.js";
+import { configuredSupportMessagingFactory } from "./support-messaging-config.js";
+import { readSupportSpeechConfiguration } from "./support-speech.js";
+import { readSupportPlatformConfiguration } from "./support-platform-config.js";
+import { configuredSupportRelayFactory } from "./support-relay-config.js";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createErpSupportService } from "./erp-support.js";
+import { readSupportAssignmentContract } from "./support-assignment-config.js";
+import { configuredDevPulseFactory } from "./support-devpulse-config.js";
+import { supportPersonalReadOptions } from "./support-assignment-catalog.js";
+import { createSupportV2Routes, supportWorkspaceErrorFields } from "./support-v2-routes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, "..");
@@ -38,21 +58,130 @@ const loadEnvFile = (envPath) => {
 const loadEnvironment = () => {
   loadEnvFile(resolve(rootDir, ".env"));
 
+  if (process.env.ERPNEXT_SUPPORT_ENV_PATH) {
+    loadEnvFile(resolve(process.env.ERPNEXT_SUPPORT_ENV_PATH));
+  }
   if (process.env.ODOO_ENV_PATH) {
     loadEnvFile(resolve(process.env.ODOO_ENV_PATH));
   }
 };
 
 loadEnvironment();
+const productionRuntime = readSupportProductionRuntime({ rootDir });
+const devRuntime = productionRuntime ? null : readSupportDevRuntime({ rootDir });
+const supportRuntime = productionRuntime || devRuntime;
+const expectedEnvironment = productionRuntime ? "PRODUCTION" : "DEV";
+let runtimeLifecycle = null;
 
-const erpSupport = createErpSupportService({ rootDir });
-const port = Number(process.env.PORT || 3000);
+// A reviewed release can select only these private references, never arbitrary
+// process options or another application's environment.
+const referenceKeys = new Set(["environmentFile", "timerConfigurationFile", "assignmentContractFile",
+  "clientScopeFile", "clientIntakeConfigurationFile", "assignmentHistoryConfigurationFile", "assignmentOutcomeConfigurationFile",
+  "messagingConfigurationFile", "relayConfigurationFile", "platformConfigurationFile",
+  "speechConfigurationFile", "legacyTimeReadConfigurationFile", "enrollmentsFile",
+  "visibilityManifestFile", "pwaArtifactRoot", "platformDownloadsManifestFile", "platformDownloadsRoot"]);
+const runtimeReferences = productionRuntime?.configurationReferences || {};
+for (const [key, value] of Object.entries(runtimeReferences)) {
+  if (!referenceKeys.has(key) || typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
+    throw Object.assign(new Error("Unknown or noncanonical production configuration reference."),
+      { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+}
+const externalTimeMode = productionRuntime?.timerIntegration.mode === EXTERNAL_DEVPULSE_MODE;
+if (productionRuntime && ["environmentFile", "assignmentContractFile",
+    ...(externalTimeMode ? [] : ["timerConfigurationFile"])].some(key => !runtimeReferences[key]))
+  throw Object.assign(new Error("Production requires its reviewed environment, assignment and selected time integration references."),
+    { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+const reference = (key, fallback = undefined) => runtimeReferences[key] ||
+  (productionRuntime ? key === "pwaArtifactRoot" ? resolve(rootDir, "platforms/support-dev/pwa/dist") : "" : fallback);
+if (runtimeReferences.environmentFile) {
+  const path = runtimeReferences.environmentFile, stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(path) !== path ||
+      (stat.mode & 0o077) !== 0 || stat.size > 65536 ||
+      typeof process.getuid !== "function" || stat.uid !== process.getuid())
+    throw Object.assign(new Error("Production environment must be an owned private regular file."),
+      { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+  const allowed = new Set(["ERPNEXT_SUPPORT_URL", "ERPNEXT_SUPPORT_API_KEY", "ERPNEXT_SUPPORT_API_SECRET",
+    "ERPNEXT_URL", "ERPNEXT_API_KEY", "ERPNEXT_API_SECRET",
+    "SUPPORT_INTERNAL_CREATE_ENABLED", "SUPPORT_ASSIGNMENT_WRITES_ENABLED", "SESSION_TTL_HOURS", "SUPPORT_SESSION_TTL_HOURS"]);
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text || text.startsWith("#")) continue;
+    const separator = text.indexOf("="), key = text.slice(0, separator).trim();
+    if (separator < 1 || !allowed.has(key))
+      throw Object.assign(new Error("Production environment contains an unapproved setting."),
+        { code: "SUPPORT_PRODUCTION_REFERENCE_INVALID", status: 503 });
+    const value = text.slice(separator + 1).trim().replace(/^[\'"]|[\'"]$/g, "");
+    if (process.env[key] !== undefined && process.env[key] !== value)
+      throw Object.assign(new Error("A preloaded environment setting conflicts with the reviewed production reference."),
+        { code: "SUPPORT_PRODUCTION_ENV_CONFLICT", status: 503 });
+  }
+  loadEnvFile(path);
+}
+if (productionRuntime) {
+  const effectiveSite = String(process.env.ERPNEXT_SUPPORT_URL || process.env.ERPNEXT_URL || "").trim().replace(/\/$/, "");
+  if (effectiveSite !== productionRuntime.erpSite)
+    throw Object.assign(new Error("The effective ERP site differs from the reviewed production target."),
+      { code: "SUPPORT_PRODUCTION_ERP_REQUIRED", status: 503 });
+  productionRuntime.initializeState();
+}
+if (supportRuntime) {
+  process.env.SQLITE_PATH = supportRuntime.applicationDbPath;
+  process.env.SUPPORT_SESSION_DB = supportRuntime.sessionDbPath;
+}
+if (productionRuntime) {
+  process.env.SUPPORT_ENROLLMENTS_FILE = runtimeReferences.enrollmentsFile || "";
+  process.env.SUPPORT_LEGACY_VISIBILITY_REVIEW_FILE = runtimeReferences.visibilityManifestFile || "";
+}
+const timerFactory = externalTimeMode
+  ? createExternalDevPulseFactory(productionRuntime.timerIntegration, {
+    runtimeIdentity: productionRuntime.runtimeIdentity, assertCurrent: productionRuntime.assertCurrent })
+  : devRuntime?.publicIdentity.mode === "READ_ONLY_PREVIEW" ? null :
+  configuredDevPulseFactory(reference("timerConfigurationFile"), {
+    environment: expectedEnvironment, runtimeIdentity: supportRuntime?.runtimeIdentity,
+    ...(supportRuntime ? { requiredOwnershipMode: productionRuntime ? "PRODUCTION_HANDOFF" : "ISOLATED_DEV",
+      runtimeExpiresAtMs: supportRuntime.expiresAtMs } : {}),
+  });
+const assignmentContract = readSupportAssignmentContract(reference("assignmentContractFile"), { expectedEnvironment });
+if (productionRuntime && (!timerFactory || !assignmentContract))
+  throw Object.assign(new Error("Production requires its reviewed time integration and native assignment references."),
+    { code: "SUPPORT_PRODUCTION_INTEGRATION_REQUIRED", status: 503 });
+const erpSupport = createErpSupportService({
+  rootDir, timerFactory, assignmentContract,
+  legacyTimeProvenanceConfiguration: readDevPulseLegacyReadConfiguration(reference("legacyTimeReadConfigurationFile")),
+  nativeMutationRuntimeIdentity: supportRuntime?.runtimeIdentity || null,
+  runtimePublicOrigin: productionRuntime?.publicOrigin || null,
+  assertNativeMutationAdmission: supportRuntime ? event => {
+    if (Date.now() >= supportRuntime.expiresAtMs) runtimeLifecycle?.stop("EXPIRY");
+    supportRuntime.assertNativeMutationAdmission({ ...event, stopping: runtimeLifecycle?.stopping === true });
+  } : null,
+  clientScopeConfiguration: readSupportClientDevScopeConfiguration(reference("clientScopeFile")),
+  clientIntakeConfiguration: readSupportClientIntakeConfiguration(reference("clientIntakeConfigurationFile")),
+  historicalAssignmentsFactory: configuredSupportAssignmentHistory(reference("assignmentHistoryConfigurationFile"), { expectedEnvironment }),
+  assignmentOutcomesFactory: configuredSupportAssignmentOutcomes(reference("assignmentOutcomeConfigurationFile"), { expectedEnvironment }),
+  messagingFactory: configuredSupportMessagingFactory(reference("messagingConfigurationFile")),
+  relayFactory: configuredSupportRelayFactory(reference("relayConfigurationFile"), { expectedEnvironment }),
+  platformConfiguration: readSupportPlatformConfiguration(reference("platformConfigurationFile"), {
+    expectedEnvironment, expectedOrigin: productionRuntime?.publicOrigin || null,
+    applicationId: supportRuntime?.runtimeIdentity.applicationId || null,
+  }),
+  platformAssetRoot: reference("pwaArtifactRoot", process.env.SUPPORT_PWA_ARTIFACT_DIR ||
+    process.env.SUPPORT_DEV_PWA_ARTIFACT_DIR || resolve(rootDir, "platforms/support-dev/pwa/dist")),
+  platformDownloadsManifestFile: reference("platformDownloadsManifestFile", process.env.SUPPORT_PLATFORM_DOWNLOADS_MANIFEST_FILE || null),
+  platformDownloadsRoot: reference("platformDownloadsRoot", process.env.SUPPORT_PLATFORM_DOWNLOADS_ROOT || null),
+  speechConfiguration: readSupportSpeechConfiguration(reference("speechConfigurationFile"), { expectedEnvironment }),
+});
+if ((productionRuntime || devRuntime?.publicIdentity.mode === "NATIVE_DEV") &&
+    (erpSupport.enabled !== true || productionRuntime && erpSupport.erpSite !== productionRuntime.erpSite))
+  throw Object.assign(new Error("The native runtime requires its exact ERP service; alternate backend fallback is disabled."),
+    { code: productionRuntime ? "SUPPORT_PRODUCTION_ERP_REQUIRED" : "SUPPORT_DEV_ERP_REQUIRED", status: 503 });
+const port = supportRuntime?.port || Number(process.env.PORT || 3000);
 const publicDir = resolve(rootDir, "dist");
 const dbPath = resolve(rootDir, process.env.SQLITE_PATH || "data/abitcons.sqlite");
 
 mkdirSync(dirname(dbPath), { recursive: true });
 
 const db = new DatabaseSync(dbPath);
+if (supportRuntime) chmodSync(dbPath, 0o600);
 db.exec(`
   PRAGMA foreign_keys = ON;
 
@@ -345,33 +474,7 @@ const requireAuthenticatedUser = (request, response) => {
   return user;
 };
 
-const readJsonBody = (request) =>
-  new Promise((resolveJson, reject) => {
-    let raw = "";
-
-    request.on("data", (chunk) => {
-      raw += chunk;
-      if (raw.length > 1_000_000) {
-        reject(new Error("Request body is too large."));
-        request.destroy();
-      }
-    });
-
-    request.on("end", () => {
-      if (!raw) {
-        resolveJson({});
-        return;
-      }
-
-      try {
-        resolveJson(JSON.parse(raw));
-      } catch {
-        reject(new Error("Request body must be valid JSON."));
-      }
-    });
-
-    request.on("error", reject);
-  });
+const readJsonBody = readSupportJsonBody;
 
 const sendJson = (response, status, payload) => {
   response.writeHead(status, {
@@ -1134,13 +1237,7 @@ const handleRegister = async (request, response) => {
 
 const handleSignin = async (request, response) => {
   const body = await readJsonBody(request);
-  const login = trim(body?.login ?? body?.username ?? body?.email);
-  const password = typeof body?.password === "string" ? body.password : "";
-
-  if (!login || !password) {
-    sendJson(response, 422, { error: "Username and password are required." });
-    return;
-  }
+  const { login, password } = supportSigninCredentials(body);
 
   if (erpSupport.enabled) {
     try {
@@ -1149,6 +1246,7 @@ const handleSignin = async (request, response) => {
     } catch (error) {
       sendJson(response, error.status || 502, {
         error: error instanceof Error ? error.message : "Invalid ERP username or password.",
+        ...supportWorkspaceErrorFields(error),
       });
     }
     return;
@@ -1231,13 +1329,14 @@ const handleSocialAuth = async (request, response) => {
   sendJson(response, created ? 201 : 200, { user: toPublicUser(user, sessionToken) });
 };
 
-const handleSupportOverview = async (request, response) => {
+const handleSupportOverview = async (request, response, requestUrl) => {
   if (erpSupport.enabled) {
     try {
-      sendJson(response, 200, await erpSupport.overview(request));
+      sendJson(response, 200, await erpSupport.overview(request, supportPersonalReadOptions(requestUrl)));
     } catch (error) {
       sendJson(response, error.status || 500, {
         error: error instanceof Error ? error.message : "ERP support overview could not be loaded.",
+        ...supportWorkspaceErrorFields(error),
       });
     }
     return;
@@ -1247,26 +1346,6 @@ const handleSupportOverview = async (request, response) => {
   if (!user) return;
   const overview = await fetchSupportOverview(user);
   sendJson(response, 200, overview);
-};
-
-const handleSupportTicketCreate = async (request, response) => {
-  const body = await readJsonBody(request);
-
-  if (erpSupport.enabled) {
-    try {
-      sendJson(response, 201, await erpSupport.createTask(request, body));
-    } catch (error) {
-      sendJson(response, error.status || 500, {
-        error: error instanceof Error ? error.message : "ERP support task could not be created.",
-      });
-    }
-    return;
-  }
-
-  const user = requireAuthenticatedUser(request, response);
-  if (!user) return;
-  const ticket = await createSupportTicket(user, body);
-  sendJson(response, 201, { ticket });
 };
 
 const handleSupportTaskActivity = async (request, response, taskId) => {
@@ -1319,54 +1398,64 @@ const handleSupportForgotPassword = async (request, response) => {
   sendJson(response, 200, { message: supportRecoveryMessage });
 };
 
-const serveStatic = (request, response, requestUrl) => {
-  if (!["GET", "HEAD"].includes(request.method || "")) {
-    response.writeHead(405, { Allow: "GET, HEAD" });
-    response.end();
-    return;
-  }
+const serveStatic = (request, response, requestUrl) => serveSupportStatic(request, response, requestUrl, {
+  publicDir, mimeTypes,
+  renderIndex: supportRuntime ? html => supportRuntime.renderIndex(html) : null,
+});
 
-  let pathname = decodeURIComponent(requestUrl.pathname);
-  if (pathname === "/") {
-    pathname = "/index.html";
-  }
-
-  let filePath = resolve(publicDir, `.${pathname}`);
-  if (!filePath.startsWith(publicDir)) {
-    response.writeHead(403);
-    response.end("Forbidden");
-    return;
-  }
-
-  if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-    filePath = join(publicDir, "index.html");
-  }
-
-  if (!existsSync(filePath)) {
-    response.writeHead(404);
-    response.end("Build output not found. Run npm run build first.");
-    return;
-  }
-
-  const extension = extname(filePath);
-  response.writeHead(200, {
-    "Content-Type": mimeTypes[extension] || "application/octet-stream",
-  });
-
-  if (request.method === "HEAD") {
-    response.end();
-    return;
-  }
-
-  createReadStream(filePath).pipe(response);
-};
+const supportV2Routes = createSupportV2Routes({ service: erpSupport, sendJson });
 
 const server = createServer(async (request, response) => {
-  const requestUrl = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
-
+  if (runtimeLifecycle && !runtimeLifecycle.beginRequest()) {
+    sendJson(response, 503, { error: "The Support runtime is stopping or expired.",
+      code: productionRuntime ? "SUPPORT_PRODUCTION_ADMISSION_CLOSED" : "SUPPORT_DEV_RUNTIME_STOPPING" });
+    return;
+  }
   try {
+    const requestUrl = parseSupportRequestUrl(request);
+    const transition = supportDevPulseTransitionResponse(request, {
+      enabled: productionRuntime?.timerIntegration.mode === "PRODUCTION_HANDOFF" &&
+        productionRuntime.timerIntegration.ownsTimerWriter === true,
+      publicOrigin: productionRuntime?.publicOrigin,
+    });
+    if (transition) {
+      productionRuntime.assertCurrent();
+      response.writeHead(transition.status, transition.headers);
+      response.end(transition.body);
+      request.resume();
+      return;
+    }
+    const devRestriction = supportRuntime?.checkRequest(request, requestUrl.pathname);
+    if (devRestriction) {
+      const redirect = productionRuntime && supportPublicHttpsRedirect(request, requestUrl, {
+        publicOrigin: productionRuntime.publicOrigin, port: productionRuntime.port, restriction: devRestriction,
+      });
+      if (redirect) {
+        // checkRequest has already verified the current runtime. This response
+        // performs no API dispatch or native mutation and preserves its denials.
+        response.writeHead(redirect.status, redirect.headers);
+        response.end();
+        return;
+      }
+      sendJson(response, devRestriction.status, { error: devRestriction.error, code: devRestriction.code });
+      return;
+    }
+    if (devRuntime && requestUrl.pathname === "/api/support/dev-runtime" && request.method === "GET") {
+      sendJson(response, 200, devRuntime.publicIdentity);
+      return;
+    }
     if (requestUrl.pathname === "/api/health" && request.method === "GET") {
-      sendJson(response, 200, { ok: true });
+      sendJson(response, 200, { ok: true, ...(productionRuntime ? { runtime: productionRuntime.publicIdentity } : {}) });
+      return;
+    }
+    if (requestUrl.pathname === "/build-info.json" && ["GET", "HEAD"].includes(request.method)) {
+      const metadata = supportPublicBuildInfo(supportRuntime?.publicIdentity);
+      const body = JSON.stringify(metadata || { error: "Build metadata is not available." });
+      response.writeHead(metadata ? 200 : 404, {
+        "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", "Content-Length": Buffer.byteLength(body),
+      });
+      response.end(request.method === "HEAD" ? undefined : body);
       return;
     }
 
@@ -1380,15 +1469,33 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (requestUrl.pathname === "/api/support/logout" && request.method === "POST") {
+      if (erpSupport.enabled) {
+        sendJson(response, 200, await erpSupport.logout(request));
+      } else {
+        const token = /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization || ""))?.[1] || "";
+        if (!token) {
+          sendJson(response, 401, { error: "A Support session is required.", code: "SUPPORT_SESSION_REQUIRED" });
+        } else {
+          db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+          sendJson(response, 200, { loggedOut: true });
+        }
+      }
+      request.resume();
+      return;
+    }
+
     if (requestUrl.pathname === "/api/social-auth" && request.method === "POST") {
       await handleSocialAuth(request, response);
       return;
     }
 
     if (requestUrl.pathname === "/api/support/overview" && request.method === "GET") {
-      await handleSupportOverview(request, response);
+      await handleSupportOverview(request, response, requestUrl);
       return;
     }
+
+    if (await supportV2Routes(request, response, requestUrl)) return;
 
     const notifyMatch = requestUrl.pathname.match(/^\/api\/support\/admin\/tasks\/([^/]+)\/notify$/);
     if (notifyMatch && request.method === "POST") {
@@ -1419,12 +1526,7 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    if (requestUrl.pathname === "/api/support/tickets" && request.method === "POST") {
-      await handleSupportTicketCreate(request, response);
-      return;
-    }
-
-    if (requestUrl.pathname.startsWith("/api/")) {
+    if (requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/")) {
       sendJson(response, 404, { error: "API route not found." });
       return;
     }
@@ -1432,11 +1534,39 @@ const server = createServer(async (request, response) => {
     serveStatic(request, response, requestUrl);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected server error.";
-    sendJson(response, error.status || 500, { error: message });
+    sendJson(response, error.status || 500, { error: message,
+      ...(/^SUPPORT_(REQUEST|SIGNIN|STATIC)_/.test(error?.code || "") ? { code: error.code } : {}),
+    });
+  } finally {
+    runtimeLifecycle?.endRequest();
   }
 });
 
-server.listen(port, () => {
-  console.log(`ABiT server running at http://localhost:${port}`);
-  console.log(`SQLite database: ${dbPath}`);
+server.listen(port, supportRuntime?.bindHost, () => {
+  console.log(`ABiT server running at http://${supportRuntime?.bindHost || "localhost"}:${port}`);
+  if (supportRuntime) console.log((productionRuntime ? "SUPPORT_PRODUCTION_RUNTIME " : "SUPPORT_DEV_RUNTIME ") +
+    JSON.stringify(supportRuntime.publicIdentity));
+  else console.log(`SQLite database: ${dbPath}`);
+  if (supportRuntime && supportRuntime.publicIdentity.mode !== "READ_ONLY_PREVIEW" && erpSupport.enabled) {
+    try {
+      const worker = erpSupport.createMessagingWorker({
+        beginWork: () => runtimeLifecycle?.beginRequest() === true,
+        endWork: () => runtimeLifecycle?.endRequest(),
+      });
+      worker?.start();
+    } catch (error) {
+      console.error("SUPPORT_MESSAGING_WORKER_UNAVAILABLE " + (error?.code || "CONFIGURATION_REQUIRED"));
+      runtimeLifecycle?.stop("WORKER_CONFIGURATION");
+    }
+  }
 });
+if (supportRuntime) {
+  const label = productionRuntime ? "SUPPORT_PRODUCTION" : "SUPPORT_DEV";
+  runtimeLifecycle = createSupportDevRuntimeLifecycle({ runtime: supportRuntime, service: erpSupport, server,
+    closeStores: () => { erpSupport.close?.(); db.close(); },
+    onClosed: receipt => { console.log(label + "_SHUTDOWN " + JSON.stringify(receipt)); process.exit(0); },
+    onBlocked: receipt => console.error(label + "_SHUTDOWN_BLOCKED " + JSON.stringify(receipt)) });
+  process.once("SIGTERM", () => runtimeLifecycle.stop("SHUTDOWN"));
+  process.once("SIGINT", () => runtimeLifecycle.stop("SHUTDOWN"));
+  runtimeLifecycle.start();
+}
