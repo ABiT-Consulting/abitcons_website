@@ -83,7 +83,7 @@ export function decodeSupportPathname(pathname, { recursive = true } = {}) {
 // Defense in depth: bundled server sources are never public static content,
 // even when a reverse proxy or caller reaches the static handler directly.
 export function isSupportPrivatePath(pathname) {
-  if (/^\\/api(?:\\/|$)/i.test(pathname)) return true;
+  if (typeof pathname === "string" && (pathname.toLowerCase() === "/api" || pathname.toLowerCase().startsWith("/api/"))) return true;
   const path = decodeSupportPathname(pathname);
   const segments = path.toLowerCase().split("/").filter(Boolean);
   return segments.some(segment => segment.startsWith(".")) ||
@@ -126,7 +126,7 @@ export function supportPublicHttpsRedirect(request, requestUrl, {
       (forwardedHost || host) !== origin.host || (host !== origin.host && !localHost) ||
       (request.headers?.origin && request.headers.origin !== publicOrigin) ||
       (request.headers?.["sec-fetch-site"] === "cross-site" && !isSupportPublicNavigation(request, requestUrl.pathname))) return null;
-  if (/^\\/api(?:\\/|$)/i.test(requestUrl.pathname)) return null;
+  if (requestUrl.pathname.toLowerCase() === "/api" || requestUrl.pathname.toLowerCase().startsWith("/api/")) return null;
   const pathname = decodeSupportPathname(requestUrl.pathname);
   if (pathname === "/api" || pathname.startsWith("/api/")) return null;
   return {

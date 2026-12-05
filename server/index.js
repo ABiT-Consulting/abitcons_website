@@ -1500,7 +1500,7 @@ const server = createServer(async (request, response) => {
       if (erpSupport.enabled) {
         sendJson(response, 200, await erpSupport.logout(request));
       } else {
-        const token = /^Bearer\\s+(\\S+)$/i.exec(String(request.headers.authorization || ""))?.[1] || "";
+        const token = /^Bearer\s+(\S+)$/i.exec(String(request.headers.authorization || ""))?.[1] || "";
         if (!token) {
           sendJson(response, 401, { error: "A Support session is required.", code: "SUPPORT_SESSION_REQUIRED" });
         } else {
