@@ -11,9 +11,11 @@ parameters:
     values:
       - readiness
       - rollbackRehearsal
+      - schemaRecoveryRehearsal
       - activateProduction
       - upgradeProduction
       - statePreservingUpgrade
+      - statePreservingRecovery
       - internalTimeUpgrade
       - menuDownloadsUpgrade
       - verifyMenuDownloads
@@ -52,16 +54,18 @@ jobs:
             const rehearsal = process.env.SUPPORT_RELEASE_OPERATION === 'rollbackRehearsal';
             const internalTime = process.env.SUPPORT_RELEASE_OPERATION === 'internalTimeUpgrade';
             const menuDownloads = ['menuDownloadsUpgrade', 'verifyMenuDownloads'].includes(process.env.SUPPORT_RELEASE_OPERATION);
-            const statePreserving = process.env.SUPPORT_RELEASE_OPERATION === 'statePreservingUpgrade';
-            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime || menuDownloads || statePreserving;
+            const recovery = process.env.SUPPORT_RELEASE_OPERATION === 'statePreservingRecovery';
+            const schemaRecovery = process.env.SUPPORT_RELEASE_OPERATION === 'schemaRecoveryRehearsal';
+            const statePreserving = process.env.SUPPORT_RELEASE_OPERATION === 'statePreservingUpgrade' || recovery;
+            const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime || menuDownloads || statePreserving || schemaRecovery;
             let upgradePlan;
             if (upgrade) {
-              const path = statePreserving ? '/opt/abit-support/control/state-preserving-upgrade-plan.json' : menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : internalTime ? '/opt/abit-support/control/internal-time-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
+              const path = schemaRecovery ? '/opt/abit-support/control/schema-recovery-plan.json' : recovery ? '/opt/abit-support/control/state-preserving-recovery-plan.json' : statePreserving ? '/opt/abit-support/control/state-preserving-upgrade-plan.json' : menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : internalTime ? '/opt/abit-support/control/internal-time-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
               const st = fs.lstatSync(path);
               assert.ok(st.isFile() && !st.isSymbolicLink() && st.nlink === 1 && st.size <= 65536);
               assert.equal(fs.realpathSync(path), path); assert.equal(st.uid, 0); assert.equal(st.mode & 0o022, 0);
               upgradePlan = JSON.parse(fs.readFileSync(path, 'utf8'));
-              assert.equal(upgradePlan.purpose, statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : internalTime ? 'SUPPORT_INTERNAL_TIME_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
+              assert.equal(upgradePlan.purpose, schemaRecovery ? 'SUPPORT_SCHEMA_RECOVERY_DISPATCH' : recovery ? 'SUPPORT_STATE_PRESERVING_RECOVERY' : statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : internalTime ? 'SUPPORT_INTERNAL_TIME_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
               assert.equal(upgradePlan.approved, true);
               assert.match(upgradePlan.sourceRevision, /^[a-f0-9]{40}$/);
               assert.ok(Number.isInteger(upgradePlan.buildId) && Number.isInteger(upgradePlan.artifactId));
@@ -210,6 +214,96 @@ jobs:
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 
+      - ${{ if eq(parameters.operation, 'schemaRecoveryRehearsal') }}:
+        - task: Bash@3
+          displayName: Rehearse schema migration and compatible recovery on sealed backup copies
+          inputs:
+            targetType: inline
+            script: |
+              set -euo pipefail
+              umask 077
+              /usr/local/bin/node --input-type=module <<'NODE'
+              import assert from 'node:assert/strict';
+              import fs from 'node:fs';
+              import { createHash } from 'node:crypto';
+              import { execFileSync } from 'node:child_process';
+              const unit = 'abit-support-release-rehearsal.service';
+              const dispatchPath = '/opt/abit-support/control/schema-recovery-plan.json';
+              const receiptPath = '/run/abit-support-release/schema-recovery-result.json';
+              const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+              function sealed(path, directory = false) {
+                const st = fs.lstatSync(path);
+                assert.equal(fs.realpathSync(path), path); assert.equal(st.uid, 0);
+                assert.equal(st.mode & 0o022, 0); assert.equal(st.isSymbolicLink(), false);
+                assert.equal(directory ? st.isDirectory() : st.isFile(), true);
+                if (!directory) assert.ok(st.nlink === 1 && st.size > 0 && st.size <= 1048576);
+              }
+              sealed(dispatchPath);
+              const dispatch = JSON.parse(fs.readFileSync(dispatchPath, 'utf8'));
+              const now = Date.now();
+              // BEGIN SCHEMA_RECOVERY_DISPATCH_GATE
+              assert.equal(dispatch.version, 1); assert.equal(dispatch.purpose, 'SUPPORT_SCHEMA_RECOVERY_DISPATCH');
+              assert.equal(dispatch.approved, true);
+              assert.equal(dispatch.sourceRevision, '93cac57f515b4b337e340f167b21b0a6b23d24e3');
+              assert.equal(dispatch.buildId, 11003); assert.equal(dispatch.artifactId, 6248);
+              assert.equal(dispatch.artifactDigest, '13799cf92b14b283971bf190b3f37604045719c7226d8b8139ed0ed9c9382148');
+              assert.equal(dispatch.privatePlanPath, '/opt/abit-support/evidence/support-schema-recovery-plan-11003-93cac57f.json');
+              assert.equal(dispatch.helperPath, '/opt/abit-support/control/support-schema-recovery-rehearsal.mjs');
+              assert.equal(dispatch.controllerDropInPath, '/etc/systemd/system/abit-support-release-rehearsal.service.d/30-schema-recovery.conf');
+              for (const key of ['privatePlanSha256','helperSha256','controllerUnitSha256','controllerDropInSha256'])
+                assert.match(dispatch[key], /^[a-f0-9]{64}$/);
+              const prepared = Date.parse(dispatch.preparedAt), expires = Date.parse(dispatch.expiresAt);
+              assert.ok(Number.isFinite(prepared) && Number.isFinite(expires) && prepared <= now && expires > now &&
+                expires > prepared && expires - prepared <= 86400000);
+              // END SCHEMA_RECOVERY_DISPATCH_GATE
+              for (const [path, expected] of [
+                ['/etc/systemd/system/' + unit, dispatch.controllerUnitSha256],
+                [dispatch.controllerDropInPath, dispatch.controllerDropInSha256]
+              ]) { sealed(path); assert.equal(hash(fs.readFileSync(path)), expected); }
+              sealed(dispatch.helperPath);
+              assert.equal(hash(fs.readFileSync(dispatch.helperPath)), dispatch.helperSha256);
+              const dropIn = fs.readFileSync(dispatch.controllerDropInPath, 'utf8');
+              const expectedExec = 'ExecStart=/usr/local/bin/node ' + dispatch.helperPath + ' --plan ' +
+                dispatch.privatePlanPath + ' --expected-plan-sha256 ' + dispatch.privatePlanSha256;
+              assert.equal(dropIn.split('\n').filter(line => line.startsWith('ExecStart=') && line !== 'ExecStart=').join('\n'), expectedExec);
+              const properties = () => Object.fromEntries(execFileSync('/usr/bin/systemctl',
+                ['show', unit, '--property=ActiveState,SubState,Result,ExecMainStatus,NeedDaemonReload,ExecStart'],
+                { encoding: 'utf8', timeout: 10000 }).trim().split('\n').map(line => {
+                  const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)];
+                }));
+              const loadedAction = properties();
+              // BEGIN FIXED_SCHEMA_ACTION_GATE
+              assert.equal(loadedAction.ActiveState, 'inactive', 'The completed action must be reset by the release owner');
+              assert.equal(loadedAction.NeedDaemonReload, 'no', 'The sealed unit must be loaded before dispatch');
+              assert.equal((loadedAction.ExecStart.match(/argv\[\]=/g) || []).length, 1);
+              assert.equal(loadedAction.ExecStart.match(/argv\[\]=(.*?) ;/s)?.[1], expectedExec.slice('ExecStart='.length));
+              assert.equal(loadedAction.ExecStart.match(/^\{ path=(.*?) ;/)?.[1], '/usr/local/bin/node');
+              // END FIXED_SCHEMA_ACTION_GATE
+              const dispatchSha256 = hash(fs.readFileSync(dispatchPath));
+              execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
+                { encoding: 'utf8', timeout: 630000, stdio: ['ignore', 'pipe', 'pipe'] });
+              assert.equal(hash(fs.readFileSync(dispatchPath)), dispatchSha256, 'Sealed dispatch changed during execution');
+              const props = properties();
+              assert.equal(props.ActiveState, 'active'); assert.equal(props.SubState, 'exited');
+              assert.equal(props.Result, 'success'); assert.equal(props.ExecMainStatus, '0');
+              sealed('/run/abit-support-release', true); sealed(receiptPath);
+              const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+              // BEGIN SCHEMA_RECOVERY_RECEIPT_GATE
+              assert.equal(receipt.version, 1); assert.equal(receipt.purpose, 'SUPPORT_SCHEMA_RECOVERY_REHEARSAL');
+              assert.equal(receipt.verified, true); assert.equal(receipt.boundary, 'OFFLINE_SEALED_BACKUPS');
+              for (const key of ['sourceRevision','buildId','artifactDigest']) assert.equal(receipt[key], dispatch[key]);
+              assert.equal(receipt.privatePlanSha256, dispatch.privatePlanSha256);
+              assert.equal(receipt.receiptPath, '/opt/abit-support/evidence/support-schema-recovery-rehearsal-11003-93cac57f.json');
+              assert.equal(receipt.workflowMigrationEvidencePath, '/opt/abit-support/evidence/support-workflow-migration-11003-93cac57f.json');
+              for (const key of ['receiptSha256','rehearsalSha256','workflowMigrationEvidenceSha256'])
+                assert.match(receipt[key], /^[a-f0-9]{64}$/);
+              assert.equal(receipt.nativeWrites, 0); assert.equal(receipt.servicesChanged, 0);
+              assert.equal(receipt.originalBackupsUnchanged, true); assert.equal(receipt.ownerDatabaseOpened, false);
+              assert.equal(receipt.productionActivationReady, false);
+              // END SCHEMA_RECOVERY_RECEIPT_GATE
+              console.log(JSON.stringify({ ...receipt, dispatchSha256 }, null, 2));
+              NODE
+
       - ${{ if eq(parameters.operation, 'activateProduction') }}:
         - task: Bash@3
           displayName: Activate the exact root-sealed Support production release
@@ -265,7 +359,7 @@ jobs:
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 
-      - ${{ if or(eq(parameters.operation, 'upgradeProduction'), eq(parameters.operation, 'menuDownloadsUpgrade'), eq(parameters.operation, 'statePreservingUpgrade')) }}:
+      - ${{ if or(eq(parameters.operation, 'upgradeProduction'), eq(parameters.operation, 'menuDownloadsUpgrade'), eq(parameters.operation, 'statePreservingUpgrade'), eq(parameters.operation, 'statePreservingRecovery')) }}:
         - task: Bash@3
           displayName: Upgrade the existing Support release while preserving live state
           inputs:
@@ -280,8 +374,9 @@ jobs:
               import { execFileSync } from 'node:child_process';
               const unit = 'abit-support-release-production.service';
               const menuDownloads = '${{ parameters.operation }}' === 'menuDownloadsUpgrade';
-              const statePreserving = '${{ parameters.operation }}' === 'statePreservingUpgrade';
-              const planPath = statePreserving ? '/opt/abit-support/control/state-preserving-upgrade-plan.json' : menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
+              const recovery = '${{ parameters.operation }}' === 'statePreservingRecovery';
+              const statePreserving = '${{ parameters.operation }}' === 'statePreservingUpgrade' || recovery;
+              const planPath = recovery ? '/opt/abit-support/control/state-preserving-recovery-plan.json' : statePreserving ? '/opt/abit-support/control/state-preserving-upgrade-plan.json' : menuDownloads ? '/opt/abit-support/control/menu-downloads-upgrade-plan.json' : '/opt/abit-support/control/upgrade-plan.json';
               const hash = bytes => createHash('sha256').update(bytes).digest('hex');
               function sealed(path, directory = false) {
                 const st = fs.lstatSync(path);
@@ -292,7 +387,7 @@ jobs:
               }
               sealed(planPath);
               const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
-              assert.equal(plan.purpose, statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE'); assert.equal(plan.approved, true);
+              assert.equal(plan.purpose, recovery ? 'SUPPORT_STATE_PRESERVING_RECOVERY' : statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE'); assert.equal(plan.approved, true);
               assert.match(plan.sourceRevision, /^[a-f0-9]{40}$/);
               assert.equal(plan.controllerDropInPath, '/etc/systemd/system/' + unit + '.d/20-upgrade.conf');
               assert.equal(plan.upgradeHelperPath, statePreserving ? '/opt/abit-support/control/support-state-preserving-upgrade.mjs' : menuDownloads ? '/opt/abit-support/control/support-upgrade-menu-downloads-20261203.mjs' : '/opt/abit-support/control/support-upgrade-production-20261203.mjs');
@@ -302,6 +397,22 @@ jobs:
               ]) { sealed(path); assert.equal(hash(fs.readFileSync(path)), expected); }
               // The private root helper verifies its own pinned bytes; the agent cannot read private configuration/state.
               sealed(plan.upgradeHelperPath); assert.match(plan.upgradeHelperSha256, /^[a-f0-9]{64}$/);
+              const actionDropIn = fs.readFileSync(plan.controllerDropInPath, 'utf8');
+              const actionProperties = Object.fromEntries(execFileSync('/usr/bin/systemctl',
+                ['show', unit, '--property=ActiveState,NeedDaemonReload,ExecStart'],
+                { encoding: 'utf8', timeout: 10000 }).trim().split('\n').map(line => {
+                  const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)];
+                }));
+              // BEGIN FIXED_PRODUCTION_ACTION_GATE
+              assert.equal(actionProperties.ActiveState, 'inactive', 'The completed action must be reset by the release owner');
+              assert.equal(actionProperties.NeedDaemonReload, 'no', 'The sealed unit must be loaded before dispatch');
+              const expectedCommand = '/usr/local/bin/node ' + plan.upgradeHelperPath + (recovery ? ' recover' : '');
+              const actualCommands = actionDropIn.split('\n').filter(line => line.startsWith('ExecStart=') && line !== 'ExecStart=');
+              assert.deepEqual(actualCommands, ['ExecStart=' + expectedCommand]);
+              assert.equal((actionProperties.ExecStart.match(/argv\[\]=/g) || []).length, 1);
+              assert.equal(actionProperties.ExecStart.match(/argv\[\]=(.*?) ;/s)?.[1], expectedCommand);
+              assert.equal(actionProperties.ExecStart.match(/^\{ path=(.*?) ;/)?.[1], '/usr/local/bin/node');
+              // END FIXED_PRODUCTION_ACTION_GATE
               const planSha256 = hash(fs.readFileSync(planPath));
               execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
                 { encoding: 'utf8', timeout: (menuDownloads || statePreserving) ? 630000 : 330000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -313,13 +424,81 @@ jobs:
                 }));
               assert.equal(properties.ActiveState, 'active'); assert.equal(properties.SubState, 'exited');
               assert.equal(properties.Result, 'success'); assert.equal(properties.ExecMainStatus, '0');
-              const receiptPath = statePreserving ? '/run/abit-support-release/state-preserving-upgrade-result.json' : menuDownloads ? '/run/abit-support-release/menu-downloads-upgrade-result.json' : '/run/abit-support-release/upgrade-result.json';
+              const receiptPath = recovery ? '/run/abit-support-release/state-preserving-recovery-result.json' : statePreserving ? '/run/abit-support-release/state-preserving-upgrade-result.json' : menuDownloads ? '/run/abit-support-release/menu-downloads-upgrade-result.json' : '/run/abit-support-release/upgrade-result.json';
               sealed('/run/abit-support-release', true); sealed(receiptPath);
               const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-              assert.equal(receipt.evidenceKind, statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
+              assert.equal(receipt.evidenceKind, recovery ? 'SUPPORT_STATE_PRESERVING_RECOVERY' : statePreserving ? 'SUPPORT_STATE_PRESERVING_UPGRADE' : menuDownloads ? 'SUPPORT_MENU_DOWNLOADS_UPGRADE' : 'SUPPORT_PRODUCTION_UPGRADE');
               for (const key of ['sourceRevision','buildId','artifactId','artifactDigest','releaseId']) assert.equal(receipt[key], plan[key]);
               for (const key of ['backendIdentityVerified','persistentStateIdentityVerified','transportVerified','publicOriginVerified','productionVerified']) assert.equal(receipt[key], true);
-              for (const key of ['stateReimported','applicationsReseeded','capabilitiesExpanded']) assert.equal(receipt[key], false);
+              for (const key of ['stateReimported','applicationsReseeded']) assert.equal(receipt[key], false);
+              // BEGIN SCOPED_OPERATION_RECEIPT_GATE
+              if (statePreserving && Object.hasOwn(plan, 'taskStatusOperationAmendment')) {
+                const amendment = plan.taskStatusOperationAmendment;
+                const isRecovery = plan.purpose === 'SUPPORT_STATE_PRESERVING_RECOVERY';
+                assert.equal(amendment.version, 1);
+                assert.equal(amendment.purpose, isRecovery ? 'SUPPORT_TASK_STATUS_OPERATION_REMOVAL' : 'SUPPORT_TASK_STATUS_OPERATION_ADDITION');
+                assert.equal(amendment.operation, 'TASK_STATUS_UPDATE');
+                assert.equal(amendment.erpSite, 'https://erp.abit.ai');
+                assert.ok(Number.isSafeInteger(amendment.approvedProjectCount) && amendment.approvedProjectCount > 0);
+                for (const key of ['approvedProjectsSha256','previousOperationsSha256','nextOperationsSha256'])
+                  assert.match(amendment[key], /^[a-f0-9]{64}$/);
+                assert.equal(receipt.capabilitiesExpanded, !isRecovery);
+                assert.deepEqual(receipt.allowedOperationAdditions, isRecovery ? [] : ['TASK_STATUS_UPDATE']);
+                assert.deepEqual(receipt.allowedOperationRemovals, isRecovery ? ['TASK_STATUS_UPDATE'] : []);
+              } else {
+                assert.equal(receipt.capabilitiesExpanded, false);
+                assert.deepEqual(receipt.allowedOperationAdditions ?? [], []);
+                assert.deepEqual(receipt.allowedOperationRemovals ?? [], []);
+              }
+              if (statePreserving && Object.hasOwn(plan, 'workflowMigration')) {
+                const proof = receipt.workflowMigration;
+                assert.equal(plan.workflowMigration.version, 1);
+                assert.equal(plan.workflowMigration.purpose, 'SUPPORT_WORKFLOW_SCHEMA_MIGRATION');
+                assert.match(plan.workflowMigration.evidenceSha256, /^[a-f0-9]{64}$/);
+                assert.equal(proof?.verified, true);
+                assert.equal(proof.store, 'SUPPORT_SESSION_DB');
+                assert.equal(proof.operation, plan.purpose === 'SUPPORT_STATE_PRESERVING_RECOVERY' ? 'RECOVERY' : 'UPGRADE');
+                assert.equal(proof.evidenceSha256, plan.workflowMigration.evidenceSha256);
+                assert.ok([1,2].includes(proof.beforeVersion)); assert.equal(proof.afterVersion, 2);
+                assert.equal(proof.nativeOperations, 0); assert.equal(proof.existingRecordsPreserved, true);
+                assert.equal(receipt.workflowStatePreserved, true); assert.equal(receipt.applicationStatePreserved, true);
+              }
+              if (statePreserving && plan.purpose === 'SUPPORT_STATE_PRESERVING_RECOVERY') {
+                const proof = receipt.recovery;
+                assert.equal(receipt.stage, 'LIVE_STATE_PRESERVING_RECOVERY_VERIFIED');
+                assert.equal(proof?.verified, true);
+                for (const key of ['sourceRevision','buildId','artifactDigest']) assert.equal(proof[key], plan[key]);
+                for (const key of ['initialState','observedBackend','observedBackendUnitSha256','originalPlanSha256',
+                  'originalReceiptSha256','installationReceiptSha256','reconciliationSha256'])
+                  assert.equal(proof[key], plan.recovery[key]);
+                assert.equal(proof.databaseRestore, false); assert.equal(proof.nativeReplay, false);
+                assert.equal(proof.postCutoverStateMustBePreserved, true);
+              }
+              if (statePreserving && (plan.publicationReferenceAmendment || plan.publicationPreservation)) {
+                const proof = receipt.nativePublication;
+                const changed = Boolean(plan.publicationReferenceAmendment);
+                const bound = changed ? plan.publicationReferenceAmendment.next : plan.publicationPreservation;
+                assert.equal(proof?.sourceRevision, '93cac57f515b4b337e340f167b21b0a6b23d24e3');
+                assert.equal(proof.buildId, 11003); assert.equal(proof.changed, changed);
+                assert.equal(proof.receiptSha256, bound.receiptSha256);
+                const amendment = plan.publicationReferenceAmendment || plan.publicationPreservation;
+                assert.equal(proof.configurationSha256, amendment.configurationSha256);
+                assert.equal(proof.manifestSha256, amendment.manifestSha256);
+                assert.equal(proof.version, '1.0.1'); assert.equal(proof.androidVersionCode, 2);
+                assert.equal(proof.assetCount, 12); assert.equal(proof.installerCount, 4);
+                assert.equal(proof.nativeDeviceAcceptance, false); assert.equal(proof.installedWorkflowVerified, false);
+                if (changed) {
+                  assert.equal(proof.previousReceiptSha256, plan.publicationReferenceAmendment.previous.receiptSha256);
+                  assert.equal(proof.previousSourceRevision, '9bf407aa7d2ebb33e1d583a6d289cd665ae56954');
+                  assert.equal(proof.previousBuildId, 10897); assert.equal(proof.previousImmutablePublicationPreserved, true);
+                } else assert.equal(proof.explicitRecoveryPreservation, true);
+                const compatibility = proof.backendCompatibility;
+                assert.equal(compatibility?.verified, true); assert.equal(compatibility.readOnly, true);
+                for (const key of ['sourceRevision','buildId','artifactDigest']) assert.equal(compatibility[key], plan[key]);
+                assert.equal(compatibility.publicAssets, 6); assert.equal(compatibility.downloadEntries, 4);
+                assert.equal(compatibility.staffAuthorizationInvoked, false); assert.equal(compatibility.nativeWrites, 0);
+              }
+              // END SCOPED_OPERATION_RECEIPT_GATE
               assert.equal(receipt.ownsTimerWriter, menuDownloads || statePreserving);
               // BEGIN SAME_LEDGER_WORK_RECEIPT_GATE
               if (menuDownloads || statePreserving) {

@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { createClientIntakeWorkflow, CLIENT_INTAKE_FILE_GUARDS } from "../server/support-client-intake.js";
 import { SUPPORT_TASK_STATUS_SCHEMA_SQL } from "../server/support-task-status.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -5,8 +7,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { verifySupportTimesheet } from "../server/support-time-writer.js";
-import { validateClientIntakeRecoveryReceipt } from "../scripts/support-v2-migration.mjs";
-import { supportUpgradeClientIntakeRecoveryInput, probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportWhatsAppReferenceAmendment, validateSupportWhatsAppPausedSettings, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
+import { validateClientIntakeRecoveryReceipt, captureCandidateSnapshot } from "../scripts/support-v2-migration.mjs";
+import { validateSupportPublicationReferenceAmendment, validateSupportPublicationPreservation,
+ validateSupportTaskStatusOperationAmendment, supportReleaseValueSha256, validateSupportWorkflowMigrationEvidence,
+ assertSupportWorkflowSnapshot, captureSupportApplicationSnapshot, validateStatePreservingRecoveryPlan,
+ validateSupportStatePreservingRecoveryEvidence, supportUpgradeClientIntakeRecoveryInput, probeSupportPublicPackage, supportPublicManifestExpectation, validateStatePreservingUpgradePlan, validateSupportAssistantReferenceAmendment, validateSupportWhatsAppReferenceAmendment, validateSupportWhatsAppPausedSettings, validateSupportStoppedSavedPrecisionException, supportStoppedSaveRowSha256 } from "../scripts/support-state-preserving-upgrade.mjs";
 
 const NOW = Date.parse("2026-12-04T10:00:00.000Z");
 const SOURCE = "a".repeat(40), PRIOR = "b".repeat(40), PUBLICATION = "c".repeat(40);
@@ -33,6 +38,8 @@ function plan() {
     preservedPublication: { sourceRevision: PUBLICATION, buildId: 11000 },
     publicationPath: "/opt/abit-support/evidence/support-apps-publication-11000-cccccccc.json",
     appRoot: "/opt/abit-support/releases/apps-11000-cccccccc",
+    workflowMigration: { version: 1, purpose: "SUPPORT_WORKFLOW_SCHEMA_MIGRATION",
+      evidencePath: "/opt/abit-support/evidence/support-workflow-migration-12002-aaaaaaaa.json", evidenceSha256: HASH },
     ledger: { path: "/var/lib/abit-support-time/timelog.sqlite", initializeOwnerLock: false, fenceReceiptSha256: HASH },
     prior: {
       sourceRevision: PRIOR, buildId: 12001,
@@ -708,7 +715,7 @@ function pythonLedgerGates(cases) {
   const source = readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs", import.meta.url), "utf8");
   const mark = "const LEDGER_PROOF=String.raw" + String.fromCharCode(96);
   const python = source.slice(source.indexOf(mark) + mark.length, source.indexOf("\ntry:main()", source.indexOf(mark)));
-  const harness = "\npayload=json.loads(sys.stdin.read())\noutputs=[]\nfor c in payload:\n try:\n  if c['kind']=='rows':value=settled_state_gate(c['table'],c['column'],set(c['allowed']),c['rows'],c.get('exception'))\n  elif c['kind']=='shutdown':value=shutdown_work_gate(c['receipt'],c.get('exception'))\n  elif c['kind']=='preservation':same_work(c['before'],c['after']);value=True\n  elif c['kind']=='messaging':value=paused_messaging_row(c['row'],c['expected'])\n  else:raise RuntimeError('TEST_CASE_INVALID')\n  outputs.append({'ok':True,'value':value})\n except Exception as e:outputs.append({'ok':False,'code':str(e)})\nprint(json.dumps(outputs))\n";
+  const harness = "\npayload=json.loads(sys.stdin.read())\noutputs=[]\nfor c in payload:\n try:\n  if c['kind']=='rows':value=settled_state_gate(c['table'],c['column'],set(c['allowed']),c['rows'],c.get('exception'))\n  elif c['kind']=='shutdown':value=shutdown_work_gate(c['receipt'],c.get('exception'))\n  elif c['kind']=='preservation':same_work(c['before'],c['after']);value=True\n  elif c['kind']=='messaging':value=paused_messaging_row(c['row'],c['expected'])\n  elif c['kind']=='recoveryShutdown':value=recovery_shutdown_gate(c['data'],c['quiescence'],c['reconciliation'],c['plan'],c['runtimeId'])\n  else:raise RuntimeError('TEST_CASE_INVALID')\n  outputs.append({'ok':True,'value':value})\n except Exception as e:outputs.append({'ok':False,'code':str(e)})\nprint(json.dumps(outputs))\n";
   return JSON.parse(execFileSync("python3", ["-c", python + harness], {
     input: JSON.stringify(cases), encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] }));
 }
@@ -1359,4 +1366,522 @@ test("release status preservation permits only verified pre-feature absence to e
   assert.equal(result[2].ok,true);
   assert.equal(result[3].code,"STATUS_EVIDENCE_CHANGED_DURING_UPGRADE");
   assert.ok(result.every(row=>row.unchanged));
+});
+
+
+function operationFixture({removal=false}={}) {
+  const f=assistantFixture();
+  delete f.upgrade.assistantReferenceAmendment;delete f.review.assistantReferenceAmendment;
+  delete f.newer.configurationReferences.relayConfigurationFile;
+  f.old.nativeScope.allowedOperations=["INTERNAL_TASK_CREATE","ASSIGN_ADD","DRAFT_TIME_CREATE"];
+  if(removal){f.upgrade.purpose="SUPPORT_STATE_PRESERVING_RECOVERY";
+    f.upgrade.recovery={observedBackendUnitSha256:HASH};f.old.nativeScope.allowedOperations.push("TASK_STATUS_UPDATE");}
+  f.newer.nativeScope.allowedOperations=removal?f.old.nativeScope.allowedOperations.filter(x=>x!=="TASK_STATUS_UPDATE"):
+    [...f.old.nativeScope.allowedOperations,"TASK_STATUS_UPDATE"];
+  f.upgrade.taskStatusOperationAmendment={version:1,
+    purpose:removal?"SUPPORT_TASK_STATUS_OPERATION_REMOVAL":"SUPPORT_TASK_STATUS_OPERATION_ADDITION",
+    operation:"TASK_STATUS_UPDATE",erpSite:"https://erp.abit.ai",
+    approvedProjectsSha256:supportReleaseValueSha256(f.old.nativeScope.approvedProjects),
+    approvedProjectCount:f.old.nativeScope.approvedProjects.length,
+    previousOperationsSha256:supportReleaseValueSha256(f.old.nativeScope.allowedOperations),
+    nextOperationsSha256:supportReleaseValueSha256(f.newer.nativeScope.allowedOperations)};
+  f.review.taskStatusOperationAmendment=structuredClone(f.upgrade.taskStatusOperationAmendment);
+  Object.assign(f.review,{capabilitiesExpanded:!removal,allowedOperationAdditions:removal?[]:["TASK_STATUS_UPDATE"],
+    allowedOperationRemovals:removal?["TASK_STATUS_UPDATE"]:[]});
+  return f;
+}
+test("release operation amendment admits exactly Task status and truthfully records its capability expansion",()=>{
+  const f=operationFixture(),original=structuredClone({upgrade:f.upgrade,review:f.review,old:f.old,newer:f.newer});
+  const result=validateSupportTaskStatusOperationAmendment(f);
+  assert.equal(result.capabilitiesExpanded,true);assert.deepEqual(result.allowedOperationAdditions,["TASK_STATUS_UPDATE"]);
+  assert.deepEqual(result.allowedOperationRemovals,[]);assert.equal(Object.isFrozen(result),true);
+  assert.deepEqual({upgrade:f.upgrade,review:f.review,old:f.old,newer:f.newer},original);
+});
+test("release operation amendment denies extra grants removals duplicates scope changes and untruthful reviews",()=>{
+  const changes=[
+    f=>f.newer.nativeScope.allowedOperations.push("UNREVIEWED_OPERATION"),
+    f=>f.newer.nativeScope.allowedOperations.shift(),
+    f=>f.newer.nativeScope.allowedOperations.push("TASK_STATUS_UPDATE"),
+    f=>f.newer.nativeScope.approvedProjects.push({projectId:"FOREIGN",company:"Foreign"}),
+    f=>{f.newer.nativeScope.approvedProjects[0].company="Foreign";},
+    f=>{f.newer.nativeScope.erpSite="https://other.test";},
+    f=>{f.newer.runtimeId="different";},
+    f=>{f.newer.stateRoot="/tmp/replaced";},
+    f=>{f.newer.host.user="root";},
+    f=>{f.newer.configurationReferences.rolePolicyFile="/tmp/unreviewed";},
+    f=>{f.review.capabilitiesExpanded=false;},
+    f=>{f.review.allowedOperationAdditions=[];},
+    f=>{f.review.allowedOperationRemovals=["ASSIGN_ADD"];},
+    f=>{f.review.taskStatusOperationAmendment.approvedProjectsSha256="f".repeat(64);},
+    f=>{f.upgrade.assistantReferenceAmendment={};},
+    f=>{f.upgrade.messagingReferenceAmendment={};},
+  ];
+  for(const change of changes){const f=operationFixture();change(f);assert.throws(()=>validateSupportTaskStatusOperationAmendment(f));}
+});
+test("only explicit compatible recovery may remove Task status and retain every earlier operation",()=>{
+  const f=operationFixture({removal:true}),result=validateSupportTaskStatusOperationAmendment(f);
+  assert.equal(result.capabilitiesExpanded,false);assert.deepEqual(result.allowedOperationAdditions,[]);
+  assert.deepEqual(result.allowedOperationRemovals,["TASK_STATUS_UPDATE"]);
+  for(const change of [
+    f=>{f.upgrade.purpose="SUPPORT_STATE_PRESERVING_UPGRADE";},
+    f=>{f.newer.nativeScope.allowedOperations.pop();},
+    f=>{f.newer.nativeScope.allowedOperations.push("OTHER");},
+    f=>{f.review.capabilitiesExpanded=true;},
+  ]){const changed=operationFixture({removal:true});change(changed);assert.throws(()=>validateSupportTaskStatusOperationAmendment(changed));}
+});
+
+const RELEASE_SITE="https://erp.abit.ai";
+const noNative=()=>{throw Error("Synthetic release fixture must not dispatch native work");};
+function releaseWorkflowFixture({schemaVersion=1,statusPresent=false}={}){
+  const db=new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE preserved_history(id TEXT PRIMARY KEY,payload TEXT NOT NULL); INSERT INTO preserved_history VALUES('existing','private fixture bytes');");
+  const initialize=()=>createClientIntakeWorkflow({db,erpSite:RELEASE_SITE,
+    providers:{validate:noNative,createTask:noNative,verifyTask:noNative,commitTicket:noNative}});
+  initialize();
+  if(schemaVersion===1){db.exec("DROP TRIGGER support_client_file_identity_immutable; UPDATE support_client_intake_schema SET version=1;");
+    db.exec(CLIENT_INTAKE_FILE_GUARDS[1]);}
+  if(statusPresent)db.exec(SUPPORT_TASK_STATUS_SCHEMA_SQL);
+  const before=captureCandidateSnapshot(db,{erpSite:RELEASE_SITE,atMs:NOW});
+  initialize();if(!statusPresent)db.exec(SUPPORT_TASK_STATUS_SCHEMA_SQL);
+  const options={erpSite:RELEASE_SITE,atMs:NOW,baselineColumns:Object.fromEntries(before.tables.map(table=>[table.name,table.columns]))};
+  const capture=()=>captureCandidateSnapshot(db,options),after=capture();
+  const upgrade=plan();upgrade.expectedState={files:{"sessions.sqlite":{device:"1",inode:"22",uid:999}}};
+  const compatibility=syntheticUpgradeRecoveryReceipt();compatibility.beforeVersion=schemaVersion;
+  compatibility.priorSourceReopenCompatible=schemaVersion===2;compatibility.priorRefusalPreservesState=schemaVersion===1?true:null;
+  const old={artifactDigest:HASH},newer={deployment:{rollback:{clientIntakeSchemaCompatibility:compatibility}}};
+  const review={approved:true,sourceRevision:SOURCE,buildId:upgrade.buildId,artifactId:upgrade.artifactId,
+    workflowMigration:structuredClone(upgrade.workflowMigration)};
+  const evidence={version:1,purpose:"SUPPORT_WORKFLOW_SCHEMA_REHEARSAL",operation:"UPGRADE",verified:true,
+    erpSite:RELEASE_SITE,store:"SUPPORT_SESSION_DB",atMs:NOW,
+    source:{identity:structuredClone(upgrade.expectedState.files["sessions.sqlite"]),backupSha256:HASH},
+    prior:{sourceRevision:PRIOR,buildId:upgrade.prior.buildId,artifactDigest:HASH},
+    candidate:{sourceRevision:SOURCE,buildId:upgrade.buildId,artifactDigest:HASH},
+    recoveryArtifact:{sourceRevision:SOURCE,buildId:upgrade.buildId,artifactDigest:HASH},
+    before,after,reopened:structuredClone(after),recovery:structuredClone(after),
+    priorReopen:{compatible:schemaVersion===2,refusedWithoutChange:schemaVersion===1},
+    sourceUnchanged:true,integrityVerified:true,nativeOperations:0,runtimeChanges:0};
+  return {db,upgrade,review,evidence,old,newer,capture,
+    recapture(){const value=capture();evidence.after=value;evidence.reopened=structuredClone(value);evidence.recovery=structuredClone(value);}};
+}
+test("release migration gate admits the actual zero-file schema1 upgrade and exact empty status initialization",()=>{
+  const f=releaseWorkflowFixture();try{
+    const before=JSON.stringify(f.evidence),value=validateSupportWorkflowMigrationEvidence(f);
+    assert.equal(value.eligibleFileCount,0);assert.equal(value.beforeVersion,1);assert.equal(value.afterVersion,2);
+    assert.deepEqual(value.addedTables,["support_task_status_audit","support_task_status_requests","support_task_status_tasks"]);
+    assert.equal(value.existingRecordsPreserved,true);assert.equal(value.nativeOperations,0);
+    assert.equal(JSON.stringify(f.evidence),before);assert.equal(assertSupportWorkflowSnapshot(f.capture(),f.evidence.after),true);
+    assert.doesNotMatch(JSON.stringify(value),/private fixture bytes/);
+  }finally{f.db.close();}
+});
+test("release migration gate rejects any unrelated old row column schema or new-object change despite valid snapshot hashes",()=>{
+  const cases=[
+    ["UPDATE preserved_history SET payload='changed'","WORKFLOW_EXISTING_ROWS_CHANGED"],
+    ["ALTER TABLE preserved_history ADD COLUMN extra TEXT","WORKFLOW_COLUMNS_CHANGED"],
+    ["CREATE TABLE unrelated_release_table(id TEXT)","WORKFLOW_NEW_TABLE_NOT_EMPTY"],
+    ["CREATE INDEX unrelated_release_index ON preserved_history(payload)","WORKFLOW_UNREVIEWED_NEW_SCHEMA"],
+    ["DROP TABLE preserved_history","WORKFLOW_TABLE_REMOVED"],
+    ["INSERT INTO support_task_status_tasks VALUES('https://erp.abit.ai','TASK-1',0,NULL,NULL)","WORKFLOW_NEW_TABLE_NOT_EMPTY"],
+    ["DROP TRIGGER support_task_status_terminal_immutable","WORKFLOW_UNREVIEWED_NEW_SCHEMA"],
+  ];
+  for(const [sql,code]of cases){const f=releaseWorkflowFixture();try{
+    f.db.exec(sql);f.recapture();assert.throws(()=>validateSupportWorkflowMigrationEvidence(f),{code});
+  }finally{f.db.close();}}
+});
+test("release workflow evidence binds exact store inode site builds schema recovery and both reopen proofs",()=>{
+  const changes=[
+    f=>{f.evidence.operation="RECOVERY";},
+    f=>{f.evidence.source.identity.inode="other";},
+    f=>{f.evidence.store="SQLITE_PATH";},
+    f=>{f.evidence.candidate.buildId++;},
+    f=>{f.evidence.prior.sourceRevision=SOURCE;},
+    f=>{f.evidence.recoveryArtifact.artifactDigest="e".repeat(64);},
+    f=>{f.evidence.priorReopen.refusedWithoutChange=false;},
+    f=>{f.evidence.nativeOperations=1;},
+    f=>{f.evidence.runtimeChanges=1;},
+    f=>{f.evidence.sourceUnchanged=false;},
+    f=>{f.evidence.reopened.digest="e".repeat(64);},
+    f=>{f.evidence.recovery.tables[0].count++;},
+    f=>{f.review.workflowMigration.evidenceSha256="e".repeat(64);},
+  ];
+  for(const change of changes){const f=releaseWorkflowFixture();try{change(f);
+    assert.throws(()=>validateSupportWorkflowMigrationEvidence(f));}finally{f.db.close();}}
+});
+test("schema2 recovery preserves post-cutover history and refuses migration or pending payload deletion",()=>{
+  const f=releaseWorkflowFixture({schemaVersion:2,statusPresent:true});try{
+    f.upgrade.purpose="SUPPORT_STATE_PRESERVING_RECOVERY";f.evidence.operation="RECOVERY";
+    assert.equal(validateSupportWorkflowMigrationEvidence(f).operation,"RECOVERY");
+    f.db.exec("INSERT INTO preserved_history VALUES('post-cutover','retain this new record')");
+    f.recapture();assert.throws(()=>validateSupportWorkflowMigrationEvidence(f),{code:"WORKFLOW_EXISTING_ROWS_CHANGED"});
+  }finally{f.db.close();}
+});
+test("legacy application snapshot reads authentication sessions without timer assumptions or emitting rows",()=>{
+  const db=new DatabaseSync(":memory:");
+  try{
+    db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id INTEGER,token TEXT); INSERT INTO sessions VALUES('auth',7,'secret fixture token');");
+    db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;");
+    const value=captureSupportApplicationSnapshot(db);
+    assert.equal(value.rows,1);assert.equal(value.tables[0].name,"sessions");assert.equal(value.businessRowsEmitted,false);
+    assert.doesNotMatch(JSON.stringify(value),/secret fixture token/);assert.deepEqual(captureSupportApplicationSnapshot(db),value);
+    assert.throws(()=>db.exec("DELETE FROM sessions"),/readonly|read-only/i);
+  }finally{db.close();}
+});
+
+
+const RECOVERY_SOURCE="e".repeat(40),RECOVERY_HASH="f".repeat(64);
+function recoveryFixture({state="ACTIVE",observed="CANDIDATE",shutdownMode="CURRENT_RELEASE"}={}){
+  const originalPlan=plan();
+  originalPlan.proposedBackendUnitSha256="2".repeat(64);originalPlan.prior.backendUnitSha256="1".repeat(64);
+  originalPlan.prior.configSha256="3".repeat(64);
+  originalPlan.expectedState={stateId:"support-production-primary-20261203",files:{
+    "portal.sqlite":{device:"1",inode:"21",uid:999},"sessions.sqlite":{device:"1",inode:"22",uid:999},
+    ".support-production-state.json":{device:"1",inode:"23",uid:999,sha256:HASH}}};
+  const approved={sourceRevision:RECOVERY_SOURCE,buildId:11999,artifactDigest:RECOVERY_HASH,
+    supportedSchemaVersions:[2],reopenVerified:true,testEvidenceSha256:HASH};
+  const compatibility=syntheticUpgradeRecoveryReceipt();compatibility.recoveryArtifact=approved;
+  const originalConfiguration={sourceRevision:SOURCE,artifactDigest:HASH,releaseId:originalPlan.releaseId,
+    deployment:{rollback:{clientIntakeSchemaCompatibility:compatibility}}};
+  const originalRollbackReview={clientIntakeSchemaCompatibility:structuredClone(compatibility)};
+  const upgrade=plan();
+  Object.assign(upgrade,{purpose:"SUPPORT_STATE_PRESERVING_RECOVERY",sourceRevision:RECOVERY_SOURCE,
+    buildId:11999,artifactId:6999,artifactDigest:RECOVERY_HASH,releaseRoot:"/opt/abit-support/releases/build-11999-eeeeeeee",
+    releaseId:"support-prod-20261204-eeeeeeee",configPath:"/opt/abit-support/configuration/support-production-runtime-eeeeeeee.json",
+    clientScopePath:"/opt/abit-support/configuration/support-client-scope-eeeeeeee.json",
+    timerConfigurationPath:"/opt/abit-support/configuration/support-devpulse-timer-eeeeeeee.json",
+    validationPath:"/opt/abit-support/evidence/final-validation-11999.json",
+    reviewPath:"/opt/abit-support/evidence/support-state-preserving-recovery-review-11999-eeeeeeee.json",
+    rollbackReviewPath:"/opt/abit-support/evidence/support-state-preserving-recovery-rollback-review-11999-eeeeeeee.json",
+    expectedState:structuredClone(originalPlan.expectedState),ledger:structuredClone(originalPlan.ledger)});
+  upgrade.workflowMigration.evidencePath="/opt/abit-support/evidence/support-workflow-migration-11999-eeeeeeee.json";
+  upgrade.preservedPublication={sourceRevision:"93cac57f515b4b337e340f167b21b0a6b23d24e3",buildId:11003};
+  upgrade.publicationPath="/opt/abit-support/evidence/support-apps-publication-11003-93cac57f.json";
+  upgrade.appRoot="/opt/abit-support/releases/apps-11003-93cac57f";
+  upgrade.publicationPreservation={version:1,purpose:"SUPPORT_NATIVE_PWA_PUBLICATION_PRESERVATION",
+    ...upgrade.preservedPublication,receiptPath:upgrade.publicationPath,receiptSha256:HASH,
+    configurationSha256:"eb095324e829f9014b6560b98ceaf22c81cb0b9ccc99eebffaf3cf793abf7e02",manifestSha256:HASH,
+    backend:{sourceRevision:RECOVERY_SOURCE,buildId:11999,artifactDigest:RECOVERY_HASH}};
+  upgrade.prior={sourceRevision:SOURCE,buildId:originalPlan.buildId,releaseRoot:originalPlan.releaseRoot,
+    releaseId:originalPlan.releaseId,configPath:originalPlan.configPath,configSha256:originalPlan.configSha256,
+    backendUnitSha256:originalPlan.proposedBackendUnitSha256,transportUnitSha256:HASH,retirementUnitSha256:HASH};
+  upgrade.recovery={version:1,purpose:"SUPPORT_SCHEMA_COMPATIBLE_RECOVERY",
+    originalPlanPath:"/opt/abit-support/control/state-preserving-upgrade-plan.json",originalPlanSha256:HASH,
+    originalReceiptPath:"/opt/abit-support/evidence/production-state-preserving-upgrade-12002-aaaaaaaa.json",originalReceiptSha256:HASH,
+    installationReceiptPath:"/opt/abit-support/evidence/support-install-10000000-0000-4000-8000-000000000001.json",
+    installationReceiptSha256:HASH,observedBackend:observed,
+    observedBackendUnitSha256:observed==="CANDIDATE"?originalPlan.proposedBackendUnitSha256:originalPlan.prior.backendUnitSha256,
+    initialState:state,reconciliationPath:"/opt/abit-support/evidence/support-state-preserving-recovery-reconciliation-11999-eeeeeeee.json",
+    reconciliationSha256:HASH};
+  const shutdown={mode:shutdownMode,auditId:"exact-shutdown",sha256:HASH,ledgerPreservationSha256:HASH,observedAtMs:NOW-2000,
+    sourceRevision:shutdownMode==="ORIGINAL_PRESTART"?PRIOR:SOURCE};
+  const originalReceipt={...Object.fromEntries(["sourceRevision","buildId","artifactId","artifactDigest","configSha256","releaseId"]
+      .map(key=>[key,originalPlan[key]])),planSha256:HASH,
+    installationReceiptPath:upgrade.recovery.installationReceiptPath,
+    stage:shutdownMode==="ORIGINAL_PRESTART"?"RECONCILIATION_REQUIRED":"LIVE_STATE_PRESERVING_UPGRADE_VERIFIED",
+    failedStage:"UPGRADING_SAME_LEDGER_SOURCE",clientIntakeSchemaRecovery:{recoveryArtifact:structuredClone(approved)},
+    workflowBefore:{digest:HASH},applicationBefore:{digest:HASH},transportVerified:shutdownMode!=="ORIGINAL_PRESTART",
+    productionVerified:shutdownMode!=="ORIGINAL_PRESTART",
+    stoppedProof:{verified:true,zeroWork:true,shutdownQuiescenceVerified:true,shutdownQuiescence:{auditId:shutdown.auditId,
+      sha256:HASH,observedAtMs:shutdown.observedAtMs},ledger:{preservationSha256:HASH}}};
+  const installationReceipt={sourceRevision:SOURCE,artifactDigest:HASH,releaseId:originalPlan.releaseId,
+    configurationSha256:HASH,newUnitSha256:originalPlan.proposedBackendUnitSha256,
+    previousUnitSha256:originalPlan.prior.backendUnitSha256,businessDataRestored:false};
+  const reconciliation={version:1,purpose:"SUPPORT_STATE_PRESERVING_RECOVERY_RECONCILIATION",approved:true,
+    capturedAt:new Date(NOW-1000).toISOString(),expiresAt:new Date(NOW+600000).toISOString(),
+    originalReceiptSha256:HASH,installationReceiptSha256:HASH,initialState:state,
+    observedBackendUnitSha256:upgrade.recovery.observedBackendUnitSha256,
+    observedConfigurationSha256:observed==="CANDIDATE"?originalPlan.configSha256:originalPlan.prior.configSha256,
+    databaseRestore:false,nativeReplay:false,unresolvedNativeOutcomes:0,activeUserTime:0,pendingTaskStatusRequests:0,activeTaskStatusFences:0,
+    candidate:{sourceRevision:RECOVERY_SOURCE,buildId:11999,artifactDigest:RECOVERY_HASH},
+    failedCandidate:{sourceRevision:SOURCE,buildId:originalPlan.buildId,artifactDigest:HASH},
+    shutdown:state==="ACTIVE"?null:shutdown,bootId:"10000000-0000-4000-8000-000000000002",
+    inactiveEnterTimestampMonotonic:"123456789"};
+  const review={approved:true,recoveryApproved:true,sourceRevision:RECOVERY_SOURCE,buildId:11999,artifactId:6999,
+    recovery:structuredClone(upgrade.recovery),publicationPreservation:structuredClone(upgrade.publicationPreservation)};
+  return {upgrade,review,originalPlan,originalReceipt,installationReceipt,reconciliation,originalConfiguration,originalRollbackReview};
+}
+test("compatible recovery is a separate fixed-purpose lower-build path while ordinary upgrades remain monotonic",()=>{
+  const f=recoveryFixture(),original=structuredClone(f);
+  assert.throws(()=>validateStatePreservingUpgradePlan(f.upgrade,NOW),{code:"UPGRADE_PLAN_INVALID"});
+  assert.equal(validateStatePreservingRecoveryPlan(f.upgrade,NOW).buildId,11999);
+  const result=validateSupportStatePreservingRecoveryEvidence(f,NOW);
+  assert.equal(result.verified,true);assert.equal(result.databaseRestore,false);assert.equal(result.nativeReplay,false);
+  assert.equal(result.postCutoverStateMustBePreserved,true);assert.deepEqual(f,original);
+  const ordinary=plan();ordinary.buildId=11999;
+  assert.throws(()=>validateStatePreservingUpgradePlan(ordinary,NOW),{code:"UPGRADE_IDENTITIES_INVALID"});
+});
+test("compatible recovery cannot select an arbitrary older artifact or substitute its original review receipt",()=>{
+  const changes=[
+    f=>{f.originalConfiguration.deployment.rollback.clientIntakeSchemaCompatibility.recoveryArtifact.sourceRevision="f".repeat(40);},
+    f=>{f.originalConfiguration.deployment.rollback.clientIntakeSchemaCompatibility.recoveryArtifact.artifactDigest="a".repeat(64);},
+    f=>{f.originalConfiguration.deployment.rollback.clientIntakeSchemaCompatibility.recoveryArtifact.supportedSchemaVersions=[1];},
+    f=>{f.originalConfiguration.deployment.rollback.clientIntakeSchemaCompatibility.recoveryArtifact.reopenVerified=false;},
+    f=>{f.originalReceipt.planSha256="a".repeat(64);},
+    f=>{f.originalReceipt.sourceRevision=PRIOR;},
+    f=>{f.originalReceipt.stoppedProof.zeroWork=false;},
+    f=>{f.installationReceipt.newUnitSha256="a".repeat(64);},
+    f=>{f.installationReceipt.previousUnitSha256="a".repeat(64);},
+    f=>{f.installationReceipt.businessDataRestored=true;},
+    f=>{f.review.recoveryApproved=false;},
+    f=>{f.review.recovery.originalReceiptSha256="a".repeat(64);},
+    f=>{f.upgrade.expectedState.files["sessions.sqlite"].inode="replacement";},
+    f=>{f.upgrade.ledger.path="/tmp/copy.sqlite";},
+  ];
+  for(const change of changes){const f=recoveryFixture();change(f);
+    assert.throws(()=>validateSupportStatePreservingRecoveryEvidence(f,NOW));}
+});
+test("recovery refuses stale or uncertain reconciliation and never admits status fences active time replay or restore",()=>{
+  for(const change of [
+    f=>{f.reconciliation.expiresAt=new Date(NOW).toISOString();},
+    f=>{f.reconciliation.capturedAt=new Date(NOW+1).toISOString();},
+    f=>{f.reconciliation.expiresAt=new Date(NOW+901000).toISOString();},
+    f=>{f.reconciliation.databaseRestore=true;},
+    f=>{f.reconciliation.nativeReplay=true;},
+    f=>{f.reconciliation.unresolvedNativeOutcomes=1;},
+    f=>{f.reconciliation.activeUserTime=1;},
+    f=>{f.reconciliation.pendingTaskStatusRequests=1;},
+    f=>{f.reconciliation.activeTaskStatusFences=1;},
+    f=>{f.reconciliation.observedBackendUnitSha256="f".repeat(64);},
+  ]){const f=recoveryFixture();change(f);assert.throws(()=>validateSupportStatePreservingRecoveryEvidence(f,NOW));}
+});
+test("reviewed stopped outage recovery binds the observed candidate or restored old unit without restarting old code",()=>{
+  for(const observed of ["CANDIDATE","RESTORED_PRIOR"]){
+    const f=recoveryFixture({state:"STOPPED",observed});
+    const result=validateSupportStatePreservingRecoveryEvidence(f,NOW);
+    assert.equal(result.initialState,"STOPPED");assert.equal(result.observedBackend,observed);
+    assert.equal(result.observedBackendUnitSha256,f.reconciliation.observedBackendUnitSha256);
+    const changed=structuredClone(f);delete changed.reconciliation.inactiveEnterTimestampMonotonic;
+    assert.throws(()=>validateSupportStatePreservingRecoveryEvidence(changed,NOW),{code:"RECOVERY_STOPPED_IDENTITY_REQUIRED"});
+  }
+  const activeOld=recoveryFixture({state:"ACTIVE",observed:"RESTORED_PRIOR"});
+  assert.throws(()=>validateStatePreservingRecoveryPlan(activeOld.upgrade,NOW),{code:"RECOVERY_REVIEW_REQUIRED"});
+});
+test("failed startup can use the original shutdown only before ingress restoration and with exact retained migration evidence",()=>{
+  const f=recoveryFixture({state:"STOPPED",observed:"RESTORED_PRIOR",shutdownMode:"ORIGINAL_PRESTART"});
+  assert.equal(validateSupportStatePreservingRecoveryEvidence(f,NOW).verified,true);
+  for(const change of [
+    f=>{f.originalReceipt.failedStage="RESTORING_EXISTING_PUBLIC_TRANSPORTS";},
+    f=>{f.originalReceipt.transportVerified=true;},
+    f=>{f.originalReceipt.productionVerified=true;},
+    f=>{f.originalReceipt.unchangedPriorIngressRestored=true;},
+    f=>{delete f.originalReceipt.applicationBefore;},
+    f=>{delete f.originalReceipt.workflowBefore;},
+    f=>{f.reconciliation.shutdown.sha256="f".repeat(64);},
+    f=>{f.reconciliation.shutdown.sourceRevision=SOURCE;},
+    f=>{f.reconciliation.shutdown.ledgerPreservationSha256="f".repeat(64);},
+  ]){const changed=recoveryFixture({state:"STOPPED",observed:"RESTORED_PRIOR",shutdownMode:"ORIGINAL_PRESTART"});change(changed);
+    assert.throws(()=>validateSupportStatePreservingRecoveryEvidence(changed,NOW));}
+});
+test("recovery plan cannot accept arbitrary paths implicit downgrade flags or combined authority activations",()=>{
+  for(const change of [
+    value=>{value.recovery.originalPlanPath="/tmp/plan.json";},
+    value=>{value.recovery.originalReceiptPath="/tmp/receipt.json";},
+    value=>{value.recovery.installationReceiptPath="/tmp/install.json";},
+    value=>{value.recovery.reconciliationPath="/tmp/proof.json";},
+    value=>{value.recovery.allowAnyOlderBuild=true;},
+    value=>{value.assistantReferenceAmendment={};},
+    value=>{value.messagingReferenceAmendment={};},
+    value=>{value.stoppedSavedPrecisionException={};},
+    value=>{value.reviewPath="/opt/abit-support/evidence/support-state-preserving-review-11999-eeeeeeee.json";},
+  ]){const f=recoveryFixture();change(f.upgrade);assert.throws(()=>validateStatePreservingRecoveryPlan(f.upgrade,NOW));}
+});
+test("production entrypoints preserve fixed plan selection exact CLI and workflow verification before public reopening",()=>{
+  const source=readFileSync(new URL("../scripts/support-state-preserving-upgrade.mjs",import.meta.url),"utf8");
+  assert.match(source,/process\.argv\.length===3&&process\.argv\[2\]==="recover"/);
+  assert.match(source,/activePlanPath=recoveryMode\?RECOVERY_PLAN:PLAN/);
+  assert.match(source,/state-preserving-recovery-plan\.json/);
+  const main=source.slice(source.indexOf("async function main(){"));
+  assert.ok(main.indexOf("validateSupportStatePreservingRecoveryPlan")<main.indexOf('ctl("stop",TRANSPORT'));
+  assert.ok(main.indexOf("assertSupportWorkflowSnapshot(result.workflowBefore")<main.indexOf("applySupportBackendInstall(installPlan"));
+  assert.ok(main.indexOf("assertSupportWorkflowSnapshot(result.workflowAfter")<main.indexOf('ctl("start",TRANSPORT'));
+  assert.ok(main.indexOf("APPLICATION_ROWS_OR_SCHEMA_CHANGED")<main.indexOf('ctl("start",TRANSPORT'));
+});
+
+
+test("strict release migration accepts only proven verified-byte clearing and retains unresolved attachment payloads",async()=>{
+  const f=releaseWorkflowFixture();
+  try{
+    const attachments=["verified retained fixture","uncertain retained fixture"].map((text,index)=>
+      ({fileName:"release-"+index+".txt",contentType:"text/plain",contentBase64:Buffer.from(text).toString("base64")}));
+    const input={requestId:"11c1f906-e743-4d38-a0c5-7fdf35898211",subject:"Synthetic release retention",
+      message:"Private release fixture",projectId:"PROJECT-RETENTION",attachments};
+    const workflow=createClientIntakeWorkflow({db:f.db,erpSite:RELEASE_SITE,clock:()=>NOW,providers:{
+      validate:()=>({customer:"Synthetic Customer",company:"Synthetic Company",projectId:input.projectId,projectTitle:"Synthetic"}),
+      createTask:()=>({taskId:"TASK-RETENTION"}),
+      verifyTask:(_ctx,value)=>({verified:true,taskId:value.taskId,projectId:value.projectId,subject:value.payload.subject,
+        status:"Open",modified:new Date(NOW).toISOString()}),
+      commitTicket:()=>({verified:true}),
+      uploadAttachment:(_ctx,value)=>({verified:true,fileId:"FILE-"+value.index,taskId:value.taskId,hash:value.hash}),
+    }});
+    await workflow.execute({erpSite:RELEASE_SITE,erpUser:"fixture@site.test"},input);
+    f.db.exec("DROP TRIGGER support_client_file_identity_immutable");
+    for(let index=0;index<attachments.length;index++)f.db.prepare(
+      "UPDATE support_client_intake_files SET content_base64=?,state=? WHERE request_id=? AND file_index=?")
+      .run(attachments[index].contentBase64,index?"UNCERTAIN":"VERIFIED",input.requestId,index);
+    f.db.exec(CLIENT_INTAKE_FILE_GUARDS[1]);f.db.exec("UPDATE support_client_intake_schema SET version=1");
+    f.evidence.before=f.capture();
+    createClientIntakeWorkflow({db:f.db,erpSite:RELEASE_SITE,
+      providers:{validate:noNative,createTask:noNative,verifyTask:noNative,commitTicket:noNative}});
+    f.recapture();
+    assert.equal(validateSupportWorkflowMigrationEvidence(f).eligibleFileCount,1);
+    const rows=f.db.prepare("SELECT content_base64 FROM support_client_intake_files ORDER BY file_index").all();
+    assert.equal(rows[0].content_base64,"");assert.equal(rows[1].content_base64,attachments[1].contentBase64);
+    f.db.exec("DROP TRIGGER support_client_file_identity_immutable");
+    f.db.prepare("UPDATE support_client_intake_files SET content_base64='' WHERE file_index=1").run();
+    f.db.exec(CLIENT_INTAKE_FILE_GUARDS[2]);f.recapture();
+    assert.throws(()=>validateSupportWorkflowMigrationEvidence(f),{code:"WORKFLOW_EXISTING_ROWS_CHANGED"});
+  }finally{f.db.close();}
+});
+function recoveryShutdownCase(){
+  const receipt={verified:true,admissionClosed:true,available:true,nativeWrites:0,remainingRunning:0,reason:"SHUTDOWN",
+    environment:"PRODUCTION",ownershipMode:"PRODUCTION_HANDOFF",erpSite:RELEASE_SITE,ledgerId:"ledger",writerId:"writer",
+    runtimeId:"runtime",sourceRevision:SOURCE,observedAtMs:NOW,pausedSingleIds:[],pausedSharedIds:[],unchangedUnsettledIds:[]};
+  return {kind:"recoveryShutdown",data:{zeroActiveWork:true,zeroWork:true,deferredReconciliation:null,preservationSha256:HASH},
+    quiescence:[{auditId:"shutdown",sha256:HASH,receipt}],
+    reconciliation:{shutdown:{mode:"CURRENT_RELEASE",auditId:"shutdown",sha256:HASH,ledgerPreservationSha256:HASH,
+      sourceRevision:SOURCE,observedAtMs:NOW}},
+    plan:{ledger:{ledgerId:"ledger",writerId:"writer"}},runtimeId:"runtime"};
+}
+test("actual stopped-recovery ledger gate requires the latest exact zero-work shutdown and current post-cutover row hashes",()=>{
+  const original=recoveryShutdownCase(),cases=[original];
+  const changes=[
+    value=>{value.data.preservationSha256="f".repeat(64);},
+    value=>{value.data.zeroWork=false;},
+    value=>{value.data.deferredReconciliation={unknown:true};},
+    value=>{value.quiescence[0].sha256="f".repeat(64);},
+    value=>{value.quiescence[0].receipt.admissionClosed=false;},
+    value=>{value.quiescence[0].receipt.nativeWrites=1;},
+    value=>{value.quiescence[0].receipt.pausedSingleIds=["retained-running-time"];},
+    value=>{value.quiescence[0].receipt.unchangedUnsettledIds=["unknown-save"];},
+    value=>{value.quiescence[0].receipt.erpSite="https://foreign.test";},
+    value=>{value.quiescence[0].receipt.sourceRevision=PRIOR;},
+    value=>{value.quiescence.push({...structuredClone(value.quiescence[0]),auditId:"later",
+      receipt:{...value.quiescence[0].receipt,observedAtMs:NOW+1}});},
+  ];
+  for(const change of changes){const value=recoveryShutdownCase();change(value);cases.push(value);}
+  const results=pythonLedgerGates(cases);
+  assert.equal(results[0].ok,true);assert.deepEqual(results[0].value.pausedSingleIds,[]);
+  assert.ok(results.slice(1).every(value=>value.ok===false));
+  assert.deepEqual(results.slice(1).map(value=>value.code),[
+    "RECOVERY_POSTCUTOVER_LEDGER_CHANGED","RECOVERY_POSTCUTOVER_LEDGER_CHANGED","RECOVERY_POSTCUTOVER_LEDGER_CHANGED",
+    "RECOVERY_SHUTDOWN_RECEIPT_CHANGED","RECOVERY_SHUTDOWN_NOT_VERIFIED","RECOVERY_SHUTDOWN_NOT_VERIFIED",
+    "SHUTDOWN_PAUSED_OR_UNSETTLED_WORK","SHUTDOWN_UNREVIEWED_UNSETTLED_WORK","RECOVERY_SHUTDOWN_SCOPE_CHANGED",
+    "RECOVERY_SHUTDOWN_SCOPE_CHANGED","RECOVERY_SHUTDOWN_NOT_LATEST",
+  ]);
+});
+
+
+const PUB_SOURCE="93cac57f515b4b337e340f167b21b0a6b23d24e3",PUB_OLD="9bf407aa7d2ebb33e1d583a6d289cd665ae56954";
+const PUB_CONFIG_SHA="eb095324e829f9014b6560b98ceaf22c81cb0b9ccc99eebffaf3cf793abf7e02";
+const pubRefs=(build,source)=>({platformConfigurationFile:"/opt/abit-support/configuration/support-platform-"+source.slice(0,8)+".json",
+  pwaArtifactRoot:"/opt/abit-support/releases/apps-"+build+"-"+source.slice(0,8),
+  platformDownloadsManifestFile:"/opt/abit-support/configuration/support-app-downloads-"+source.slice(0,8)+".json",
+  platformDownloadsRoot:"/opt/abit-support/releases/apps-"+build+"-"+source.slice(0,8)});
+function publicationFixture(){
+  const f=operationFixture(),u=f.upgrade,oldRefs=pubRefs(10897,PUB_OLD),newRefs=pubRefs(11003,PUB_SOURCE);
+  Object.assign(u,{sourceRevision:PUB_SOURCE,buildId:11003,releaseRoot:"/opt/abit-support/releases/build-11003-93cac57f",
+    releaseId:"support-prod-20261205-93cac57f",configPath:"/opt/abit-support/configuration/support-production-runtime-93cac57f.json",
+    clientScopePath:"/opt/abit-support/configuration/support-client-scope-93cac57f.json",
+    timerConfigurationPath:"/opt/abit-support/configuration/support-devpulse-timer-93cac57f.json",
+    validationPath:"/opt/abit-support/evidence/final-validation-11003.json",
+    reviewPath:"/opt/abit-support/evidence/support-state-preserving-review-11003-93cac57f.json",
+    rollbackReviewPath:"/opt/abit-support/evidence/support-state-preserving-rollback-review-11003-93cac57f.json",
+    preservedPublication:{sourceRevision:PUB_SOURCE,buildId:11003},
+    publicationPath:"/opt/abit-support/evidence/support-apps-publication-11003-93cac57f.json",appRoot:newRefs.pwaArtifactRoot});
+  Object.assign(u.prior,{sourceRevision:"5ccb5ece927480a80cb292e9864f605b5bd7554e",buildId:10976,
+    releaseRoot:"/opt/abit-support/releases/build-10976-5ccb5ece",releaseId:"support-prod-20261205-5ccb5ece",
+    configPath:"/opt/abit-support/configuration/support-production-runtime-5ccb5ece.json"});
+  u.workflowMigration.evidencePath="/opt/abit-support/evidence/support-workflow-migration-11003-93cac57f.json";
+  Object.assign(f.old,{sourceRevision:u.prior.sourceRevision,releaseId:u.prior.releaseId});
+  Object.assign(f.newer,{sourceRevision:PUB_SOURCE,releaseId:u.releaseId});
+  Object.assign(f.old.configurationReferences,oldRefs);
+  Object.assign(f.newer.configurationReferences,newRefs,{clientScopeFile:u.clientScopePath,timerConfigurationFile:u.timerConfigurationPath});
+  Object.assign(f.review,{sourceRevision:PUB_SOURCE,buildId:11003,publicationReviewAccepted:true,unchangedPackageReviewAccepted:false});
+  const approvalPath="/opt/abit-support/evidence/support-apps-publication-review-11003-93cac57f.json";
+  u.publicationReferenceAmendment={version:1,purpose:"SUPPORT_NATIVE_PWA_PUBLICATION_REFERENCE",
+    previous:{sourceRevision:PUB_OLD,buildId:10897,
+      receiptPath:"/opt/abit-support/evidence/support-apps-publication-10897-9bf407aa.json",
+      receiptSha256:"45d283ca317109afad65a0e71afad1f18df3fdc210855e63a14b35daf8aebc49",references:oldRefs},
+    next:{sourceRevision:PUB_SOURCE,buildId:11003,receiptPath:u.publicationPath,receiptSha256:HASH,references:newRefs},
+    configurationSha256:PUB_CONFIG_SHA,manifestSha256:HASH,approvalPath,approvalSha256:HASH};
+  f.review.publicationReferenceAmendment=structuredClone(u.publicationReferenceAmendment);
+  const signer="8d1ca1fba722035eb172d59e8c9643184357a83ee58b4634b3532d4536a849cb";
+  const packages=[["android","ABiT-Support-1.0.1-android.apk","support-android-internal",6252],
+    ["windows-x64","ABiT-Support-1.0.1-x64.exe","support-windows-internal",6253],
+    ["mac-arm64","ABiT-Support-1.0.1-arm64.zip","support-macos-internal",6251],
+    ["mac-x64","ABiT-Support-1.0.1-x64.zip","support-macos-internal",6251]];
+  const pwa=["manifest.webmanifest","bootstrap.js","sw.js","icon-192.png","icon-512.png","unconfigured.html","configuration.json","build-profile.json"];
+  const asset=(fileName,artifactName,artifactId)=>({fileName,bytes:4,sha256:HASH,artifactName,artifactId,member:artifactName+"/"+fileName});
+  const catalog={schemaVersion:1,environment:"PRODUCTION",applicationId:"ai.abit.supportportal",origin:"https://support.abit.ai",
+    reviewed:true,reviewId:"synthetic-publication",reviewedBy:"synthetic-reviewer",entries:packages.map(([id,fileName])=>
+      ({id,fileName,version:"1.0.1",bytes:4,sha256:HASH,buildId:11003,sourceRevision:PUB_SOURCE,
+        configurationSha256:PUB_CONFIG_SHA,packageKind:"release",notarized:false,
+        signing:id==="android"?"signed":"unsigned-internal",signerSha256:id==="android"?signer:null}))};
+  const paths={assetRoot:newRefs.pwaArtifactRoot,manifestFile:newRefs.platformDownloadsManifestFile,
+    configurationFile:newRefs.platformConfigurationFile,receipt:u.publicationPath};
+  f.nextPublication={schemaVersion:1,purpose:"SUPPORT_NATIVE_PWA_PUBLICATION_11003",sourceRevision:PUB_SOURCE,
+    buildId:11003,androidBuildId:11003,version:"1.0.1",androidVersionCode:2,
+    applicationId:"ai.abit.supportportal",origin:"https://support.abit.ai",configurationSha256:PUB_CONFIG_SHA,manifestSha256:HASH,
+    copiedFilesVerified:true,applicationActivated:false,installedWorkflowVerified:false,deviceAcceptance:"pending",
+    nativeBusinessWrites:0,servicesChanged:false,allPlatformDefinitionId:194,signerSha256:signer,paths,catalog,
+    assets:[...pwa.map(name=>asset(name,"support-pwa-internal",6249)),...packages.map(([,name,artifact,id])=>asset(name,artifact,id))],
+    archiveEvidence:[
+      ["support-pwa-internal",6249,69909,"5fcbf795eecad460d4a1cb7a44eda434cee4294f8fdbeb55a4dd8015f867d952"],
+      ["support-macos-internal",6251,252574276,"c72e9bf22e78000b1b5d3f28b2a5615cdc099f174a742188e5c03e7f5748fbcf"],
+      ["support-android-internal",6252,976340,"c5de6af1959eb493fd5bfcdbb345b022398dc885408d47483930114480b7890b"],
+      ["support-windows-internal",6253,120995309,"2e170803331474fc9cd406c202bdaad4a0b6b3881cc312fa0c6298d7c9104096"],
+    ].map(([name,artifactId,bytes,sha256])=>({name,artifactId,bytes,sha256})),
+    nativeEngineProof:{electronVersion:"45.6.1",windows:"synthetic-engine-verified",macos:"synthetic-engine-verified",
+      savesPerPlatform:3,denialsPerPlatform:2},approvalPath,approvalSha256:HASH,reviewSha256:HASH,helperSha256:HASH,
+    publishedAtUtc:new Date(NOW).toISOString()};
+  f.previousPublication={sourceRevision:PUB_OLD,buildId:10897,copiedFilesVerified:true,applicationActivated:false,
+    paths:{assetRoot:oldRefs.pwaArtifactRoot}};
+  f.configuration={schemaVersion:1,environment:"PRODUCTION",reviewed:true,applicationId:"ai.abit.supportportal",
+    origin:"https://support.abit.ai",startPath:"/#support-portal",externalOrigins:["https://erp.abit.ai"]};
+  f.manifest=structuredClone(catalog);
+  f.approval={approved:true,purpose:"SUPPORT_NATIVE_PWA_PUBLICATION_11003",sourceRevision:PUB_SOURCE,buildId:11003,
+    reviewSha256:HASH,helperSha256:HASH,activateRuntime:false,nativeBusinessWritesAllowed:false,paths,
+    preparedAt:new Date(NOW-1000).toISOString(),expiresAt:new Date(NOW+3600000).toISOString()};
+  return f;
+}
+test("publication amendment binds exact10897 to11003 four-reference change and truthful changed-package review",()=>{
+  const f=publicationFixture(),before=structuredClone({upgrade:f.upgrade,review:f.review,old:f.old,newer:f.newer});
+  assert.equal(validateStatePreservingUpgradePlan(f.upgrade,NOW).buildId,11003);
+  const value=validateSupportPublicationReferenceAmendment(f);
+  assert.equal(value.changed,true);assert.equal(value.previousBuildId,10897);assert.equal(value.buildId,11003);
+  assert.equal(value.assetCount,12);assert.equal(value.installerCount,4);assert.equal(value.nativeDeviceAcceptance,false);
+  assert.deepEqual({upgrade:f.upgrade,review:f.review,old:f.old,newer:f.newer},before);
+  assert.deepEqual(validateSupportTaskStatusOperationAmendment(f).allowedOperationAdditions,["TASK_STATUS_UPDATE"]);
+});
+test("publication composition cannot change other native scopes refs authority or claim unchanged assets or device acceptance",()=>{
+  for(const change of [
+    f=>{f.review.unchangedPackageReviewAccepted=true;},f=>{f.review.publicationReviewAccepted=false;},
+    f=>{f.newer.nativeScope.approvedProjects[0].company="foreign";},
+    f=>{f.newer.nativeScope.allowedOperations.push("OTHER");},
+    f=>{f.newer.configurationReferences.rolePolicyFile="/tmp/unreviewed";},
+    f=>{f.upgrade.publicationReferenceAmendment.previous.receiptSha256=HASH;},
+    f=>{f.newer.configurationReferences.platformDownloadsRoot="/tmp/unreviewed";},
+    f=>{f.configuration.externalOrigins.push("https://foreign.test");},
+    f=>{f.nextPublication.archiveEvidence[0].sha256=HASH;},
+    f=>{f.nextPublication.assets[0].fileName="native-smoke.json";},
+    f=>{f.nextPublication.assets.pop();},
+    f=>{f.nextPublication.catalog.entries[0].sourceRevision=PUB_OLD;},
+    f=>{f.nextPublication.deviceAcceptance="verified";},
+    f=>{f.nextPublication.applicationActivated=true;},
+    f=>{f.nextPublication.nativeBusinessWrites=1;},
+    f=>{f.approval.activateRuntime=true;},
+  ]){const f=publicationFixture();change(f);assert.throws(()=>validateSupportPublicationReferenceAmendment(f));}
+});
+test("recovery explicitly preserves11003 publication and exact backend identity without reverting to10897",()=>{
+  const p=publicationFixture(),r=recoveryFixture();
+  r.old=p.newer;r.newer=structuredClone(p.newer);
+  r.review.publicationPreservation=structuredClone(r.upgrade.publicationPreservation);
+  const input={...r,publication:p.nextPublication,configuration:p.configuration,manifest:p.manifest,approval:p.approval};
+  const value=validateSupportPublicationPreservation(input);
+  assert.equal(value.changed,false);assert.equal(value.explicitRecoveryPreservation,true);
+  assert.equal(value.backend.sourceRevision,RECOVERY_SOURCE);assert.equal(value.buildId,11003);
+  for(const change of [
+    f=>{delete f.upgrade.publicationPreservation;},
+    f=>{f.review.publicationPreservation.backend.sourceRevision=SOURCE;},
+    f=>{f.newer.configurationReferences.platformDownloadsRoot=pubRefs(10897,PUB_OLD).platformDownloadsRoot;},
+    f=>{f.publication.version="1.0.0";},
+  ]){const changed=structuredClone(input);change(changed);assert.throws(()=>validateSupportPublicationPreservation(changed));}
 });
