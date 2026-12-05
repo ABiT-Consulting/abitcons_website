@@ -501,6 +501,15 @@ html.support-host .support-login-panel .support-password-recovery-link:focus-vis
   outline-offset:2px;
 }
 
+/* Task files belong to the shared Client/Staff conversation, including narrow screens. */
+html.support-host .support-task-attachments{margin:0 0 18px;padding:14px;border:1px solid var(--sp-line);border-radius:10px;min-width:0}
+html.support-host .support-task-attachments ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+html.support-host .support-task-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+html.support-host .support-task-attachments li>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+html.support-host .support-task-attachments small{color:var(--sp-muted)}
+html.support-host .support-task-attachments button{min-height:40px;flex-shrink:0}
+html.support-host .support-task-attachments [role="alert"]{color:var(--sp-red)}
+
 /* Verified Staff layout: contain intrinsic task widths without hiding content. */
 html.support-host #support-portal[data-support-staff="true"] :where(.support-view,.support-list,.support-item,.support-task-thread,.support-thread-reply) {
   min-width: 0;
@@ -580,12 +589,3 @@ html.support-host:not(.support-authenticated) #support-portal [data-support-sign
   padding: 10px 4px;
   border-radius: 5px;
 }
-
-/* Task files belong to the shared Client/Staff conversation, including narrow screens. */
-html.support-host .support-task-attachments{margin:0 0 18px;padding:14px;border:1px solid var(--sp-line);border-radius:10px;min-width:0}
-html.support-host .support-task-attachments ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-html.support-host .support-task-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
-html.support-host .support-task-attachments li>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
-html.support-host .support-task-attachments small{color:var(--sp-muted)}
-html.support-host .support-task-attachments button{min-height:40px;flex-shrink:0}
-html.support-host .support-task-attachments [role="alert"]{color:var(--sp-red)}
