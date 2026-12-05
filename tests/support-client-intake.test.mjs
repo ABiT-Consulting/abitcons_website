@@ -803,7 +803,8 @@ test("the pinned schema1 source migrates all proven legacy bytes and safely refu
   assert.ok(beforeFiles.every(row => row.content_base64.length > 0));
   const upgraded = f.reopen();
   assert.equal(upgraded.schemaVersion, 2);
-  assert.deepEqual(intakeFiles(f), beforeFiles.map(row => ({ ...row, content_base64: "" })));
+  assert.deepEqual(intakeFiles(f), beforeFiles.map(row =>
+    Object.assign(Object.create(Object.getPrototypeOf(row)), row, { content_base64: "" })));
   assert.deepEqual(f.db.prepare("SELECT * FROM support_client_intake_audit ORDER BY id").all(), beforeAudit);
   const migrated = completeStoreState(f.db);
   assert.throws(() => factory({ db: f.db, erpSite: SITE, providers: f.providers, clock: () => f.state.now }), { status: 503 });
@@ -907,6 +908,7 @@ test("keyset migration clears every eligible request while preserving a pending 
   }
   const before = intakeFiles(f);
   f.reopen();
-  assert.deepEqual(intakeFiles(f), before.map(row => row.state === "VERIFIED" ? { ...row, content_base64: "" } : row));
+  assert.deepEqual(intakeFiles(f), before.map(row => row.state === "VERIFIED"
+    ? Object.assign(Object.create(Object.getPrototypeOf(row)), row, { content_base64: "" }) : row));
   assert.equal(intakeFiles(f).filter(row => row.content_base64 !== "").length, 1);
 });
