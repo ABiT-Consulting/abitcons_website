@@ -764,6 +764,7 @@ if (supportPortal) {
   const taskThreadRequests = new Map();
   const taskReplyDrafts = new Map();
   let taskScopeReady = false;
+  let taskScopeFocus = null;
   let authFeedbackGeneration = 0;
   let signOutPending = null;
   const projectSelect = supportPortal.querySelector("[data-support-project-select]");
@@ -2039,6 +2040,12 @@ if (supportPortal) {
       version: (previous?.version || 0) + (previous?.text === text ? 0 : 1) });
   };
   const setTaskScopeReady = ready => {
+    if (!ready && taskScopeReady) {
+      const focused = document.activeElement;
+      if (tasksList?.contains(focused) && focused.matches("[data-task-reply-form] textarea"))
+        taskScopeFocus = { element: focused, generation: clientDraftGeneration,
+          selection: [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] };
+    }
     taskScopeReady = Boolean(ready);
     for (const control of tasksList?.querySelectorAll("button,input,select,textarea") || []) {
       if (control.hasAttribute("data-task-thread-toggle")) continue;
@@ -2056,6 +2063,14 @@ if (supportPortal) {
       }
     }
     if (tasksList) tasksList.setAttribute("aria-busy", String(!taskScopeReady));
+    if (taskScopeReady && taskScopeFocus) {
+      const saved = taskScopeFocus; taskScopeFocus = null;
+      if (saved.generation === clientDraftGeneration && saved.element.isConnected && !saved.element.disabled &&
+          activeSupportTabName === "tasks" && !saved.element.closest("[data-task-card]")?.hidden &&
+          (document.activeElement === document.body || document.activeElement === saved.element)) {
+        saved.element.focus({ preventScroll: true }); saved.element.setSelectionRange(...saved.selection);
+      }
+    }
   };
   const renderTaskThread = (container, data, replyNotice = "") => {
     if (!container) return;
@@ -2401,7 +2416,7 @@ if (supportPortal) {
         item.classList.toggle("is-active", active);
         item.setAttribute("aria-pressed", active ? "true" : "false");
       });
-      renderTasks(supportTasks);
+      applyTaskVisibility();
     });
   });
 
@@ -2771,7 +2786,7 @@ if (supportPortal) {
     clientDraftGeneration++;
     for (const cancellation of supportDownloadControllers) cancellation.abort();
     supportDownloadControllers.clear();
-    closeTaskThreadRequests(); taskReplyDrafts.clear(); taskScopeReady = false;
+    closeTaskThreadRequests(); taskReplyDrafts.clear(); taskScopeReady = false; taskScopeFocus = null;
     attachmentRecoveryRender++; attachmentRecoveryReferences = []; attachmentRecoveryBusy.clear();
     attachmentRecoveryPanel.hidden = true; attachmentRecoveryPanel.replaceChildren();
     clientTicketSubmitting = false;
@@ -3011,7 +3026,13 @@ if (supportPortal) {
     renderAdminPersonal(result.overview, { tasks: personalTasks,
       error: personalTaskError || supportMyTasksNotice(result.myTasks), loading: false,
       actionable: !personalTaskError && supportTaskCatalogActionable(supportMyTaskCatalog(result.myTasks)) });
-    // Background catalog completion must not activate a tab or rerender Time/forms.
+    if (hasFreshAssigneeAccess()) {
+      const taskCatalog = supportMyTaskCatalog(result.myTasks);
+      renderTasks(personalTasks, { loading: Boolean(personalTaskError) || !supportTaskCatalogActionable(taskCatalog),
+        authoritative: taskCatalog?.complete === true });
+    }
+    // Reconcile only the Assignee conversation list. Admin all-task scope still comes from overview;
+    // background personal completion must not activate a tab or rerender Time/forms.
   };
 
   const handleWorkspaceFailure = (error, context, silent) => {

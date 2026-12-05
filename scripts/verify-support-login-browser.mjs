@@ -77,7 +77,7 @@ const identity = role => {
 };
 const draftCatalog = user => {
   const first = { ...fixtureAttachmentTask(user), title: "Synthetic attachment task revision " + state.draftRevision,
-    company: "Company A", projectName: "Synthetic project", deadline: "2026-12-05", application: {id:"fixture-app",name:"Fixture app"},
+    company: "Company A", projectName: "Synthetic project", deadline: "2026-12-05", updatedAt: "2026-12-05T01:00:00Z", application: {id:"fixture-app",name:"Fixture app"},
     source:"INTERNAL",origin:"INTERNAL",available:!state.draftTaskRevoked,canStart:!state.draftTaskRevoked,ownTimeStatus:"verified",ownTimeSeconds:0 };
   const second = { ...first, id:"FIXTURE-SECOND-TASK",erpTaskId:"FIXTURE-SECOND-TASK",title:"Other working task",stage:"Working",status:"Working",
     projectId:"FIXTURE-SECOND-PROJECT",available:true,canStart:true };
@@ -97,7 +97,8 @@ const draftOverview = (user, includeOwnTime) => {
     companies:[{id:"CO-A",name:"Company A",projectCount:1,totalTasks:84,completedTasks:0,openTasks:83},
       {id:"CO-B",name:"Company B",projectCount:1,totalTasks:1,completedTasks:0,openTasks:0}],
     summary:{lastUpdated:new Date().toISOString(),openTickets:0,activeProjects:1,openTasks:tasks.length,blockedItems:0},
-    ...(user.roles.length===1&&user.roles[0]==="Assignee"?personal(user,includeOwnTime):{})};
+    // Deliberately omit reusable personal-catalog proof: exercise the progressive /my-tasks completion.
+    };
 };
 const baseCatalog = user => state.draftRegression ? draftCatalog(user) : state.workspaceRegression ? workspaceRegressionCatalog(user) : ({ schemaVersion: "support-personal-catalog-v1",
   erpSite: user.erpSite, erpUser: user.erpUser, status: "complete", complete: true,
@@ -727,19 +728,24 @@ try {
     await freshLogin();await submit("fixture-assignee");await wait(value=>value.workspace&&!value.personalLoading,"Draft Assignee login");
     await openAttachmentTask("Assignee");
     await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]')`,"Editable task conversation");
-    assert.match(await evaluate(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]').textContent`),/Dec 5, 2026/);
-    assert.doesNotMatch(await evaluate(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]').textContent`),/Dec 4, 2026/);
-    draftCheck("Calendar due dates retain December 5 in a Los Angeles browser");
+    const dateFields=await evaluate(`(()=>{const card=document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"]');return{due:[...card.querySelectorAll(".support-meta .support-pill")].find(e=>e.textContent.startsWith("Expected due:"))?.textContent,updated:card.querySelector(".support-task-card__footer").textContent}})()`);
+    assert.equal(dateFields.due,"Expected due: Dec 5, 2026");
+    assert.match(dateFields.updated,/Updated Dec 4, 2026/);
+    draftCheck("Calendar due dates retain December 5 while timestamp fields correctly show December 4 in a Los Angeles browser");
     const draftText="Unsent reply <&> Odoo اردو";
     await evaluate(`(()=>{const e=document.querySelector('[data-task-thread="FIXTURE-LOGIN-TASK"] [name="message"]');e.value=${JSON.stringify(draftText)};e.dispatchEvent(new Event("input",{bubbles:true}));e.focus();e.setSelectionRange(4,9);window.__retainedReply=e;return true})()`);
     state.draftCatalogPending=true;await draftRefresh();
     await waitUi(`document.querySelector("[data-support-tasks]").getAttribute("aria-busy")==="true"`,"Temporary scope loading pauses actions");
+    await evaluate(`document.querySelector('[data-task-status="all"]').click();true`);
+    assert.equal(await evaluate(`document.querySelector("[data-support-tasks]").getAttribute("aria-busy")==="true"&&window.__retainedReply.disabled`),true,"Changing the status filter cannot unlock pending scope");
     assert.equal(await evaluate(`window.__retainedReply.isConnected&&window.__retainedReply.value===${JSON.stringify(draftText)}`),true);
     await evaluate(`document.querySelector('[data-task-thread-toggle="FIXTURE-SECOND-TASK"]').click();true`);
     assert.match(await evaluate(`document.querySelector('[data-task-thread="FIXTURE-SECOND-TASK"]').textContent`),/Verifying task access/);
     const beforeSecondActivity=count("/api/support/tasks/FIXTURE-SECOND-TASK/activity");
+    const beforePersonalCatalog=calls.filter(item=>item.path==="/api/support/my-tasks"&&item.query==="?include_time=0").length;
     state.draftCatalogPending=false;await draftRefresh();
-    await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-SECOND-TASK"] [name="message"]')`,"Open unloaded thread resumes after scope verification");
+    await waitUi(`!!document.querySelector('[data-task-thread="FIXTURE-SECOND-TASK"] [name="message"]')&&!window.__retainedReply.disabled&&document.querySelector("[data-support-tasks]").getAttribute("aria-busy")==="false"`,"Progressive personal catalog restores scope and resumes the open unloaded thread");
+    assert.equal(calls.filter(item=>item.path==="/api/support/my-tasks"&&item.query==="?include_time=0").length,beforePersonalCatalog+1);
     assert.equal(count("/api/support/tasks/FIXTURE-SECOND-TASK/activity"),beforeSecondActivity+1);
     await evaluate(`(()=>{const q=document.querySelector("[data-premium-search]");q.value="Synthetic attachment";q.dispatchEvent(new Event("input",{bubbles:true}));document.querySelector('[data-task-status="open"]').click();window.__retainedReply.focus();window.__retainedReply.setSelectionRange(4,9);return true})()`);
     await draftRefresh();
@@ -765,7 +771,9 @@ try {
     await waitUi(`document.querySelector('[data-task-card="FIXTURE-LOGIN-TASK"] h4')?.textContent.includes("revision ${state.draftRevision}")`,"Admin source refreshed");
     const filtered=await evaluate(`({company:document.querySelector("[data-admin-company]").value,status:document.querySelector("[data-admin-status]").value,query:document.querySelector("[data-premium-search]").value,ids:[...document.querySelectorAll("[data-admin-task-results] [data-admin-open-task]")].map(e=>e.dataset.adminOpenTask),count:document.querySelector("[data-admin-task-match-count]").textContent})`);
     assert.deepEqual(filtered.ids,["DRAFT-NEEDLE"]);assert.equal(filtered.company,"Company B");assert.equal(filtered.status,"Working");assert.equal(filtered.query,"audit needle");assert.match(filtered.count,/Showing 1 matching task/);
-    draftCheck("Admin filters find a matching task beyond the first 80 and retain company, status and search through refresh");
+    await waitUi(`!document.querySelector("[data-support-personal-loading]")`,"Admin personal catalog completed without replacing all-task scope");
+    assert.equal(await evaluate('document.querySelectorAll("[data-task-card]").length'),85);
+    draftCheck("Admin filters find a matching task beyond the first 80 and retain company, status and search through refresh; personal completion preserves all 85 task cards");
 
     const speechInit=await call("Page.addScriptToEvaluateOnNewDocument",{source:`window.__draftSpeechAborts=0;Object.defineProperty(window,"SpeechRecognition",{configurable:true,value:class{start(){window.__draftSpeech=this;this.onstart?.()}stop(){this.onend?.()}abort(){this.aborted=true;window.__draftSpeechAborts++}}});`});
     await call("Page.reload",{ignoreCache:true});
