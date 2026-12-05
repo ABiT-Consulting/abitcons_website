@@ -697,3 +697,38 @@ test("unknown or oversized Shared/manual selection cannot produce a false empty-
     assert.equal(f.state.posted.length,0);
   });
 });
+
+test("Shared Start/Resume and manual commit retain the exact fresh native guards without persisting them as assignment history",async t=>{
+  for(const kind of ["shared","manual"])await t.test(kind,async child=>{
+    const f=fixture(child);statusInterlock(f);
+    const validated=[],committed=[],validate=f.providers.validate,check=f.providers.assertTaskStatusGuard;
+    f.providers.validate=async(scope,meta)=>{
+      const proof=await validate(scope,meta);
+      if(proof.taskStatusGuard)validated.push({stage:meta.stage,taskId:meta.taskId,guard:proof.taskStatusGuard});
+      return proof;
+    };
+    f.providers.assertTaskStatusGuard=(taskId,guard)=>{
+      const original=validated.find(proof=>proof.taskId===taskId&&proof.guard===guard);
+      if(original)committed.push(original);
+      return check(taskId,guard);
+    };
+    const {multi}=f.build();let result;
+    if(kind==="shared"){
+      result=await multi.startShared(SCOPE,sharedInput());
+      assert.equal(result.status,"running");
+      assert.deepEqual(committed.filter(proof=>proof.stage==="start").map(proof=>proof.taskId),selected().map(task=>task.taskId));
+      f.advance(60000);await multi.pauseShared(SCOPE,result.id);await multi.resumeShared(SCOPE,result.id);
+      const resumed=committed.filter(proof=>proof.stage==="resume");
+      assert.deepEqual(resumed.map(proof=>proof.taskId),selected().map(task=>task.taskId));
+      for(const proof of resumed)assert.notStrictEqual(proof.guard,committed.find(value=>value.stage==="start"&&value.taskId===proof.taskId).guard);
+      assert.equal(f.state.posted.length,0);
+    }else{
+      result=await multi.manual(SCOPE,f.manualInput());
+      assert.equal(result.status,"completed");assert.equal(f.state.posted.length,1);
+      assert.deepEqual(committed.filter(proof=>proof.stage==="manual").map(proof=>proof.taskId),selected(2).map(task=>task.taskId));
+    }
+    const history=JSON.parse(f.binding(result.id).proof_json);
+    assert.ok(history.every(proof=>JSON.stringify(Object.keys(proof).sort())===JSON.stringify(["assignment","taskId"])));
+    assert.ok(history.every(proof=>!Object.hasOwn(proof,"taskStatusGuard")));
+  });
+});

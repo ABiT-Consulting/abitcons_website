@@ -224,14 +224,19 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
         },
       })),
       proof: proofs.map((proof, index) => ({ taskId: input.tasks[index].taskId,
-        assignment: stage === "manual" ? proof.historicalAssignment : proof.assignment || null })),
+        assignment: stage === "manual" ? proof.historicalAssignment : proof.assignment || null,
+        taskStatusGuard: proof.taskStatusGuard })),
     };
   };
   const insertBinding = (scope, sessionId, mode, input, details) => db.prepare(
     "INSERT INTO support_multi_time_bindings(session_id,erp_site,erp_user,request_id,mode,payload_hash,payload_json,company,employee,activity,description,tasks_json,proof_json,native_schema_json,from_ms,to_ms,created_ms,identity_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
       sessionId, erpSite, scope.erpUser, input.requestId, mode, sha(input), JSON.stringify(input),
       details.company, details.employee, input.activity, input.description,
-      JSON.stringify(details.tasks), JSON.stringify(details.proof), JSON.stringify(details.nativeSchema), input.fromMs ?? null, input.toMs ?? null, now(), JSON.stringify(details.identity));
+      JSON.stringify(details.tasks),
+      // Retain assignment history only; a status guard belongs to this fresh
+      // validation and final synchronous commit, never a later stored proof.
+      JSON.stringify(details.proof.map(({ taskId, assignment }) => ({ taskId, assignment }))),
+      JSON.stringify(details.nativeSchema), input.fromMs ?? null, input.toMs ?? null, now(), JSON.stringify(details.identity));
   const taskSelection = b => parse(b.tasks_json).map(item => ({ task: item.taskId, project: item.projectId, weight: item.weight }));
   const save = (scope, id) => {
     try { return writer.get(scope, id); }
