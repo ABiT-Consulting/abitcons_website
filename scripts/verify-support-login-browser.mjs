@@ -27,11 +27,14 @@ const record = { schemaVersion: "support-login-browser-v1", sourceCommit: proces
     thresholds: { shellVisibleWithinMs: 250, controlledDashboardWithinMs: 5000, slowStatusAfterMs: 5000 },
     checks: [], timings: {}, screenshots: [], passed: false } };
 const immediateLoginUx = record.immediateLoginUx;
+const identityBoundary = record.identityBoundary = { schemaVersion: "support-identity-boundary-v1",
+  synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
+  realCredentialsUsed: false, checks: [], passed: false };
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
 const calls = [];
-const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
+const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
 let tokenSequence = 0, navigationSequence = 0;
 const identity = role => {
   const staff = role !== "Client", admin = role === "Admin";
@@ -68,7 +71,9 @@ const personal = (user, includeOwnTime = true) => {
       value.tasks.map(task => [task.id, task.status, task.projectId, task.application?.id])])) };
 };
 const overview = (user, includeOwnTime = true) => state.workspaceRegression ? ({ ...workspaceRegressionOverview(user),
-  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) }) : ({ ...user, companies: [], projects: [], tasks: [], tickets: [],
+  ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) }) : ({ ...user, companies: [],
+  projects: user.accountKind === "Client" ? [{ id: "PROJECT-" + user.customer, erpProjectId: "PROJECT-" + user.customer,
+    title: "Synthetic project " + user.customer, stage: "Open", owner: "Synthetic owner", openTasks: 0, progress: 0 }] : [], tasks: [], tickets: [],
   summary: { lastUpdated: new Date().toISOString(), openTickets: 0, activeProjects: 0, openTasks: 0, blockedItems: 0 },
   ...(user.roles.length === 1 && user.roles[0] === "Assignee" ? personal(user, includeOwnTime) : {}) });
 const send = (res, status, body) => {
@@ -88,9 +93,22 @@ const server = createServer(async (req, res) => {
         if (state.signInGate) await state.signInGate.promise;
         if (body.password !== "synthetic-password")
           return send(res, 401, { error: "Synthetic credentials rejected." });
-        const role = body.login === "fixture-assignee" ? "Assignee" : body.login === "fixture-client" ? "Client" : "Admin";
+        const role = body.login === "fixture-assignee" ? "Assignee" : ["fixture-client", "fixture-client-b"].includes(body.login) ? "Client" : "Admin";
         const user = identity(role), sessionToken = "synthetic-token-" + (++tokenSequence);
+        if (body.login === "fixture-client-b") Object.assign(user, {
+          erpUser: "client-b@login-fixture.example.test", login: "fixture-client-b", name: "Fixture Client B",
+          customer: "SYNTHETIC-CUSTOMER-B", clientCode: "CLIENT-B", company: { name: "Synthetic Company B", code: "CLIENT-B" }, companyName: "Synthetic Company B",
+        });
         sessions.set(sessionToken, user); return send(res, 200, { user: { ...user, sessionToken } });
+      }
+      if (path === "/api/support/logout" && req.method === "POST") {
+        const gate = state.logoutGate, status = state.logoutStatus, receipt = state.logoutReceipt;
+        if (gate) await gate.promise;
+        if (status === 0) { res.destroy(); return; }
+        if (status !== 200) return send(res, status, { error: "Synthetic logout service unavailable." });
+        if (!token) return send(res, 401, { error: "Synthetic bearer required.", code: "SUPPORT_SESSION_REQUIRED" });
+        if (receipt) sessions.delete(token);
+        return send(res, 200, { loggedOut: receipt });
       }
       const user = sessions.get(token);
       if (!user) return send(res, 401, { error: "Synthetic session expired." });
@@ -99,7 +117,9 @@ const server = createServer(async (req, res) => {
         if (state.overviewStatus !== 200)
           return send(res, state.overviewStatus, { error: "The identity service is temporarily unavailable.",
             code: "SUPPORT_IDENTITY_VERIFICATION_UNAVAILABLE" });
-        return send(res, 200, overview(user, includeOwnTime));
+        const result = overview(user, includeOwnTime);
+        if (state.omitOverviewClientCode) delete result.clientCode;
+        return send(res, 200, result);
       }
       if (path === "/api/support/my-tasks") {
         if (!includeOwnTime && state.personalGate) await state.personalGate.promise;
@@ -178,6 +198,7 @@ try {
         username:document.querySelector("[data-support-login-form] [name=login]")?.value,
         feedback:document.querySelector("[data-auth-feedback]")?.textContent,
         stored:!!localStorage.getItem("abit-auth-user"),guestFlashes:window.__loginGuestFlashes||0,
+        identityRefreshApplied:window.__identityRefreshApplied===true,
         shellText:shell?.textContent?.trim()||"",
         shellControls:shell?[...shell.querySelectorAll("a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)")].filter(visible).length:0,
         slow:portal?.dataset.supportAuthSlow==="true"||!!portal?.querySelector('[data-support-auth-slow="true"]'),
@@ -217,6 +238,7 @@ try {
     };
     const freshLogin = async () => {
       state.totalsGate?.release(); state.totalsGate = null;
+      state.logoutGate?.release(); state.logoutGate = null; state.logoutStatus = 200; state.logoutReceipt = true; state.omitOverviewClientCode = false;
       state.overviewGate = null; state.personalGate = null; state.signInGate = null; state.overviewStatus = 200;
       await evaluate('localStorage.removeItem("abit-auth-user");true');
       const target = baseUrl + "/?fixture-case=" + (++navigationSequence) + "#support-portal";
@@ -329,6 +351,137 @@ try {
     assert.equal(await evaluate('document.querySelector("[data-support-devpulse-nav]").hidden'), true);
     check("Existing Client dashboard remains isolated from Staff personal endpoints and navigation");
 
+    const boundaryCheck = label => identityBoundary.checks.push({ label, passed: true });
+    const storedToken = () => evaluate('JSON.parse(localStorage.getItem("abit-auth-user")||"null")?.sessionToken||""');
+    const inspectClientDraft = () => evaluate(`(()=>{const f=document.querySelector("[data-support-ticket-form]"),box=document.querySelector("[data-support-selected-files]");return{
+      subject:f.elements.subject.value,message:f.elements.message.value,priority:f.elements.priority.value,
+      project:f.elements.projectId.value,files:f.elements.attachments.files.length,selected:box.textContent,hidden:box.hidden,
+      disabled:f.querySelector('button[type="submit"]').disabled}})()`);
+    const fillClientDraft = () => evaluate(`(()=>{
+      document.querySelector('[data-support-tab="new-task"]').click();
+      const f=document.querySelector("[data-support-ticket-form]");
+      f.elements.subject.value="Private synthetic Client draft";f.elements.message.value="Dummy account-isolation details";f.elements.priority.value="3";
+      const transfer=new DataTransfer();transfer.items.add(new File(["harmless synthetic attachment"],"private-fixture.txt",{type:"text/plain"}));
+      f.elements.attachments.files=transfer.files;f.elements.attachments.dispatchEvent(new Event("change",{bubbles:true}));return true;
+    })()`);
+    const clickLogout = () => evaluate('document.querySelector("[data-auth-logout]").click();true');
+    const waitLogoutCall = async start => {
+      for(let n=0;n<100&&count("/api/support/logout")===start;n++)await delay(25);
+      assert.equal(count("/api/support/logout"),start+1);
+    };
+    const assertEmptyDraft = (draft, expectedProject = "") => {
+      assert.equal(draft.subject,"");assert.equal(draft.message,"");assert.equal(draft.priority,"1");
+      assert.equal(draft.files,0);assert.equal(draft.selected,"");assert.equal(draft.hidden,true);
+      assert.equal(draft.project,expectedProject);
+    };
+
+    assert.equal(await evaluate('document.querySelectorAll("[data-auth-panel]").length'),0,
+      "The legacy auth panel must not attach a second local-only logout handler to Support");
+    await fillClientDraft();
+    for (const omitClientCode of [false, true]) {
+      state.omitOverviewClientCode = omitClientCode; state.overviewGate = barrier();
+      const beforeRefresh = count("/api/support/overview");
+      await evaluate(`(()=>{window.__identityRefreshApplied=false;
+        const observer=new MutationObserver(()=>{window.__identityRefreshApplied=true;observer.disconnect()});
+        observer.observe(document.querySelector("[data-support-user]"),{childList:true});
+        window.dispatchEvent(new Event("online"));return true})()`);
+      for(let n=0;n<100&&count("/api/support/overview")===beforeRefresh;n++)await delay(25);
+      assert.equal(count("/api/support/overview"),beforeRefresh+1);
+      state.overviewGate.release();state.overviewGate=null;
+      await wait(value=>value.identityRefreshApplied&&value.workspace,"Same Client overview applied");
+      const kept=await inspectClientDraft();
+      assert.equal(kept.subject,"Private synthetic Client draft");assert.equal(kept.message,"Dummy account-isolation details");
+      assert.equal(kept.files,1);assert.equal(kept.priority,"3");assert.equal(kept.project,"PROJECT-SYNTHETIC-CUSTOMER");
+    }
+    state.omitOverviewClientCode=false;
+    boundaryCheck("Same-identity refresh preserves the Client draft and file, including the optional clientCode fallback");
+    const clientAToken=await storedToken(),logoutStart=count("/api/support/logout");
+    assert.equal((await inspectClientDraft()).files,1);
+    state.logoutGate=barrier();
+    await evaluate('document.querySelector("[data-auth-logout]").click();document.querySelector("[data-auth-logout]").click();true');
+    await wait(value=>value.form&&!value.workspace&&!value.stored,"Client logout clears local access immediately");
+    await waitLogoutCall(logoutStart);
+    assert.equal(calls.filter(item=>item.path==="/api/support/logout").at(-1).token,clientAToken);
+    assertEmptyDraft(await inspectClientDraft());
+    assert.equal((await inspectClientDraft()).disabled,true);
+    assert.equal(sessions.has(clientAToken),true,"Server revocation is held so local cleanup is tested independently");
+    state.logoutGate.release();state.logoutGate=null;
+    await wait(value=>value.feedback?.includes("server session has ended"),"Confirmed server logout feedback");
+    assert.equal(sessions.has(clientAToken),false);
+    boundaryCheck("Logout immediately clears Client text/FileList and dispatches one captured-token revocation despite duplicate clicks");
+
+    await submit("fixture-client-b");
+    await wait(value=>value.workspace&&value.active.includes("dashboard"),"Second Client normal sign-in");
+    await evaluate('document.querySelector(\'[data-support-tab="new-task"]\').click();true');
+    assertEmptyDraft(await inspectClientDraft(),"PROJECT-SYNTHETIC-CUSTOMER-B");
+    assert.equal((await inspectClientDraft()).disabled,false);
+    boundaryCheck("A different Client signing in in the same page inherits no previous draft or selected file");
+
+    await fillClientDraft();
+    const clientBToken=await storedToken(),mapped=sessions.get(clientBToken);
+    sessions.set(clientBToken,{...mapped,customer:"SYNTHETIC-CUSTOMER-C",clientCode:"CLIENT-C",
+      companyName:"Synthetic Company C",company:{name:"Synthetic Company C",code:"CLIENT-C"}});
+    await evaluate('window.dispatchEvent(new Event("online"));true');
+    await wait(value=>value.workspace&&value.active.includes("dashboard"),"Changed server Client scope lands in a clean workspace");
+    assertEmptyDraft(await inspectClientDraft(),"PROJECT-SYNTHETIC-CUSTOMER-C");
+    boundaryCheck("A verified Client scope change clears the previous draft even when the bearer token is unchanged");
+
+    await freshLogin();await submit("fixture-client");
+    await wait(value=>value.workspace&&value.active.includes("dashboard"),"Client file-read cancellation fixture");
+    await fillClientDraft();
+    const ticketsBeforeRead=count("/api/support/tickets");
+    await evaluate(`(()=>{
+      window.__originalFixtureFileReader=window.FileReader;window.__fixtureFileReads=[];window.__fixtureFileAborts=0;
+      window.FileReader=class{static LOADING=1;readyState=0;result=null;
+        readAsDataURL(){this.readyState=1;this.lateLoad=this.onload;window.__fixtureFileReads.push(this)}
+        abort(){this.readyState=2;window.__fixtureFileAborts++;this.onabort?.()}};
+      document.querySelector("[data-support-ticket-form]").requestSubmit();return true;
+    })()`);
+    assert.equal(await evaluate('window.__fixtureFileReads.length'),1);
+    await clickLogout();
+    await wait(value=>value.form&&value.feedback?.includes("server session has ended"),"Logout during file preparation");
+    assert.equal(await evaluate('window.__fixtureFileAborts'),1);
+    assertEmptyDraft(await inspectClientDraft());
+    await submit("fixture-client-b");
+    await wait(value=>value.workspace&&value.active.includes("dashboard"),"Second Client after aborted file read");
+    await evaluate(`(()=>{const reader=window.__fixtureFileReads[0];reader.result="data:text/plain;base64,ZHVtbXk=";reader.lateLoad();
+      window.FileReader=window.__originalFixtureFileReader;delete window.__originalFixtureFileReader;delete window.__fixtureFileReads;return true})()`);
+    assert.equal(count("/api/support/tickets"),ticketsBeforeRead);
+    assertEmptyDraft(await inspectClientDraft(),"PROJECT-SYNTHETIC-CUSTOMER-B");
+    boundaryCheck("Logout aborts prepared attachment reads and a late old-account read cannot dispatch or alter the next Client form");
+
+    for(const failure of [{status:503,receipt:true,label:"HTTP failure"},{status:0,receipt:true,label:"network disconnect"},{status:200,receipt:false,label:"unverified success body"}]){
+      await freshLogin();await submit("fixture-admin");
+      await wait(value=>value.workspace&&value.active.includes("dashboard"),"Logout failure fixture login");
+      const token=await storedToken();state.logoutStatus=failure.status;state.logoutReceipt=failure.receipt;
+      await clickLogout();
+      const failed=await wait(value=>value.form&&!value.stored&&value.feedback?.includes("could not be confirmed"),"Honest logout failure feedback");
+      assert.doesNotMatch(failed.feedback,/server session has ended/);assert.equal(sessions.has(token),true);
+      assert.equal(await evaluate('document.querySelector("[data-auth-feedback]").classList.contains("is-error")'),true);
+      boundaryCheck("Logout "+failure.label+" clears local access without claiming server-session revocation");
+    }
+
+    await freshLogin();await submit("fixture-client");
+    await wait(value=>value.workspace&&value.active.includes("dashboard"),"Delayed logout fixture login");
+    const oldToken=await storedToken(),beforeDelayedLogout=count("/api/support/logout");state.logoutGate=barrier();
+    await clickLogout();await wait(value=>value.form&&!value.stored,"Old account locally cleared");
+    await waitLogoutCall(beforeDelayedLogout);
+    await submit("fixture-client-b");await wait(value=>value.workspace&&value.active.includes("dashboard"),"New account precedes old logout response");
+    const newToken=await storedToken();assert.notEqual(newToken,oldToken);
+    state.logoutGate.release();state.logoutGate=null;
+    for(let n=0;n<100&&sessions.has(oldToken);n++)await delay(25);
+    assert.equal(sessions.has(oldToken),false);await delay(50);
+    assert.equal(await storedToken(),newToken);assert.equal(sessions.has(newToken),true);
+    assert.equal((await inspect()).workspace,true);assert.equal((await inspect()).state,"authenticated");
+    assert.doesNotMatch((await inspect()).feedback||"",/server session has ended|could not be confirmed/);
+    boundaryCheck("A late old-token logout response cannot clear the newer login or overwrite its feedback");
+
+    sessions.delete(newToken);
+    await clickLogout();await wait(value=>value.form&&value.feedback?.includes("server session has ended"),"Expired token logout remains idempotent");
+    assert.equal((await inspect()).stored,false);
+    boundaryCheck("An already-expired token still reaches the idempotent logout endpoint without requiring ERP identity reads");
+    assert.equal(identityBoundary.checks.length,10);identityBoundary.passed=true;
+
     // Deliberately exceed the soft deadline separately from the controlled <=5s dashboard case.
     await freshLogin(); state.signInGate = barrier(); state.overviewGate = barrier();
     const beforeSlowSignIn = count("/api/signin"), beforeSlowOverview = count("/api/support/overview");
@@ -382,9 +535,9 @@ try {
 } catch (error) {
   record.error = error.stack || error.message; throw error;
 } finally {
-  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate]) gate?.release();
+  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate]) gate?.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, synthetic: true }));
 }

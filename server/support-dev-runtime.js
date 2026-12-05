@@ -87,7 +87,7 @@ export function readSupportDevRuntime({ rootDir, path = process.env.SUPPORT_DEV_
       if (!origins.has("http://" + host) || request.headers?.origin && !origins.has(request.headers.origin))
         return { status: 403, code: "SUPPORT_DEV_LOOPBACK_ONLY", error: "This DEV runtime accepts its reviewed local origin only." };
       if (config.mode === "READ_ONLY_PREVIEW" && !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
-          !(request.method === "POST" && pathname === "/api/signin"))
+          !(request.method === "POST" && ["/api/signin", "/api/support/logout"].includes(pathname)))
         return { status: 503, code: "SUPPORT_DEV_PREVIEW_READ_ONLY",
           error: "DEV preview is read-only until native workflow scope and notification behavior are verified." };
       return null;

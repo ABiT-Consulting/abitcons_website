@@ -180,6 +180,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     WHERE token_hash = ? AND expires_at > CURRENT_TIMESTAMP
   `);
   const deleteExpired = db.prepare("DELETE FROM erp_support_sessions WHERE expires_at <= CURRENT_TIMESTAMP");
+  const deleteSession = db.prepare("DELETE FROM erp_support_sessions WHERE token_hash = ? AND erp_site = ?");
 
   const adminHeaders = {
     Authorization: `token ${apiKey}:${apiSecret}`,
@@ -611,25 +612,33 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     };
   };
 
-  const getSessionFromRequest = (request) => {
+  const sessionHashFromRequest = (request) => {
     const header = typeof request?.headers?.authorization === "string" ? request.headers.authorization : "";
-    const match = header.match(/^Bearer\s+(.+)$/i);
-    if (!match) return null;
-    deleteExpired.run();
-    return getSession.get(hashToken(match[1].trim())) || null;
+    const token = header.match(/^Bearer\s+(\S+)$/i)?.[1];
+    return token ? hashToken(token) : "";
+  };
+  const expiredSessionError = () => Object.assign(
+    new Error("Your support session has expired. Please sign in again."), { status: 401 });
+
+  const logout = async (request) => {
+    const storedHash = sessionHashFromRequest(request);
+    if (!storedHash) throw Object.assign(new Error("A Support session is required to sign out."), {
+      status: 401, code: "SUPPORT_SESSION_REQUIRED",
+    });
+    // Revoke only the presented Support credential, even if its native role was
+    // removed or ERPNext is unavailable. Keep retries opaque and idempotent.
+    deleteSession.run(storedHash, erpSite);
+    privilegedErpSessions.delete(storedHash);
+    return { loggedOut: true };
   };
 
   const requireSession = async (request) => {
-    const session = getSessionFromRequest(request);
-    if (!session || session.erp_site !== erpSite) {
-      const error = new Error("Your support session has expired. Please sign in again.");
-      error.status = 401;
-      throw error;
-    }
+    const storedHash = sessionHashFromRequest(request);
+    if (!storedHash) throw expiredSessionError();
+    deleteExpired.run();
+    const session = getSession.get(storedHash);
+    if (!session || session.erp_site !== erpSite) throw expiredSessionError();
 
-    const header = String(request?.headers?.authorization || "");
-    const credential = header.match(/^Bearer\s+(.+)$/i);
-    const storedHash = credential ? hashToken(credential[1].trim()) : "";
     const privilegedEntry = session.erp_user === "Administrator" && storedHash
       ? privilegedErpSessions.get(storedHash)
       : null;
@@ -640,6 +649,13 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       ? privilegedEntry.cookie
       : "";
     const current = await validateMappedUser(session.erp_user, privilegedCookie);
+    // Native identity verification awaits I/O. A logout or expiry during that
+    // lookup must not admit the now-revoked request when verification returns.
+    const activeSession = getSession.get(storedHash);
+    if (!activeSession || activeSession.erp_site !== erpSite ||
+        activeSession.erp_user !== session.erp_user || activeSession.customer !== session.customer) {
+      throw expiredSessionError();
+    }
     const staffMembershipUnchanged = current.accountKind === "Staff" &&
       ["__SUPPORT_ADMIN__", "__SUPPORT_STAFF__"].includes(session.customer);
     if (current.customer !== session.customer && !staffMembershipUnchanged) {
@@ -3238,7 +3254,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
   const service = {
     enabled: true, erpSite, platforms, speech, messagingSettings,
-    login,
+    login, logout,
     overview,
     createTask, authorizeClientIntake, getClientIntake, getClientIntakeExceptions, processTicketNotifications, recordTicketNotificationReceipt,
     getTaskActivity,

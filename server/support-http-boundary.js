@@ -46,21 +46,63 @@ export function parseSupportRequestUrl(request) {
   } catch {
     throw boundaryError(400, "SUPPORT_REQUEST_URL_INVALID", "The request URL is invalid.");
   }
-  decodeSupportPathname(url.pathname);
+  // Normalize the reserved routing prefix before evaluating API boundaries.
+  // Preserve opaque API identifiers: route handlers intentionally decode each
+  // parameter once (a Task may legitimately contain "/" or a literal "%2F").
+  const separator = url.pathname.indexOf("/", 1);
+  const prefix = separator < 0 ? url.pathname : url.pathname.slice(0, separator);
+  const normalizedPrefix = decodeSupportPathname(prefix);
+  if (normalizedPrefix === "/api") {
+    decodeSupportPathname(url.pathname, { recursive: false });
+    url.pathname = "/api" + (separator < 0 ? "" : url.pathname.slice(separator));
+  } else {
+    const pathname = decodeSupportPathname(url.pathname);
+    url.pathname = pathname.split("/").map(segment => encodeURIComponent(segment)).join("/");
+  }
   return url;
 }
 
-export function decodeSupportPathname(pathname) {
-  let decoded;
-  try { decoded = decodeURIComponent(pathname); }
-  catch {
-    throw boundaryError(400, "SUPPORT_REQUEST_PATH_INVALID", "The request path contains invalid encoding.");
-  }
-  if (!decoded.startsWith("/") || controlCharacters.test(decoded) || decoded.includes("\\")) {
+export function decodeSupportPathname(pathname, { recursive = true } = {}) {
+  if (typeof pathname !== "string") {
     throw boundaryError(400, "SUPPORT_REQUEST_PATH_INVALID", "The request path is invalid.");
   }
-  return decoded;
+  let decoded = pathname;
+  for (let depth = 0; depth < 8; depth += 1) {
+    try { decoded = decodeURIComponent(decoded); }
+    catch {
+      throw boundaryError(400, "SUPPORT_REQUEST_PATH_INVALID", "The request path contains invalid encoding.");
+    }
+    if (!decoded.startsWith("/") || controlCharacters.test(decoded) || decoded.includes("\\")) {
+      throw boundaryError(400, "SUPPORT_REQUEST_PATH_INVALID", "The request path is invalid.");
+    }
+    if (!recursive || !/%[a-f0-9]{2}/i.test(decoded)) return decoded;
+  }
+  throw boundaryError(400, "SUPPORT_REQUEST_PATH_INVALID", "The request path contains excessive encoding.");
 }
+
+// Defense in depth: bundled server sources are never public static content,
+// even when a reverse proxy or caller reaches the static handler directly.
+export function isSupportPrivatePath(pathname) {
+  if (/^\\/api(?:\\/|$)/i.test(pathname)) return true;
+  const path = decodeSupportPathname(pathname);
+  const segments = path.toLowerCase().split("/").filter(Boolean);
+  return segments.some(segment => segment.startsWith(".")) ||
+    ["api", "server", "src", "tests", "scripts", "node_modules", "configuration", "docs", "platforms"].includes(segments[0]) ||
+    segments.some(segment => /\.(?:php\d*|phtml|phar|py|sh|ps1|cjs|mjs|sqlite(?:3)?|db|env|map)(?:\.|$)/i.test(segment)) ||
+    segments.some(segment => ["package.json", "package-lock.json", "agents.md"].includes(segment));
+}
+
+export function isSupportPublicNavigation(request, pathname) {
+  return request.method === "GET" &&
+    request.headers?.["sec-fetch-mode"] === "navigate" &&
+    request.headers?.["sec-fetch-dest"] === "document" &&
+    !isSupportPrivatePath(pathname);
+}
+
+export const SUPPORT_FRAME_HEADERS = Object.freeze({
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+});
 
 /**
  * Only public read navigation may upgrade the exact reviewed origin. The caller
@@ -83,7 +125,8 @@ export function supportPublicHttpsRedirect(request, requestUrl, {
   if (proto !== "http" || (forwardedHost && forwardedHost !== origin.host) ||
       (forwardedHost || host) !== origin.host || (host !== origin.host && !localHost) ||
       (request.headers?.origin && request.headers.origin !== publicOrigin) ||
-      request.headers?.["sec-fetch-site"] === "cross-site") return null;
+      (request.headers?.["sec-fetch-site"] === "cross-site" && !isSupportPublicNavigation(request, requestUrl.pathname))) return null;
+  if (/^\\/api(?:\\/|$)/i.test(requestUrl.pathname)) return null;
   const pathname = decodeSupportPathname(requestUrl.pathname);
   if (pathname === "/api" || pathname.startsWith("/api/")) return null;
   return {
@@ -121,6 +164,7 @@ const inaccessibleFile = error => {
 /** Resolve an existing file or its own directory index, never the root SPA fallback. */
 export function resolveSupportStaticFile(publicDir, encodedPathname) {
   const pathname = decodeSupportPathname(encodedPathname);
+  if (isSupportPrivatePath(encodedPathname)) return missing();
   const lexicalRoot = resolve(publicDir);
   let path = resolve(lexicalRoot, "." + pathname);
   if (!inside(path, lexicalRoot)) return missing();
@@ -164,6 +208,7 @@ export function serveSupportStatic(request, response, requestUrl, {
       "Content-Type": html ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
       "Content-Length": Buffer.byteLength(body),
+      ...(html ? SUPPORT_FRAME_HEADERS : {}),
     });
     response.end(request.method === "HEAD" ? undefined : body);
     return;
@@ -182,7 +227,7 @@ export function serveSupportStatic(request, response, requestUrl, {
     "Content-Type": mimeTypes[extension] || "application/octet-stream",
     "Content-Length": rendered === null ? file.size : Buffer.byteLength(rendered),
     "X-Content-Type-Options": "nosniff",
-    ...(extension === ".html" ? { "Cache-Control": "no-store" } : {}),
+    ...(extension === ".html" ? { "Cache-Control": "no-store", ...SUPPORT_FRAME_HEADERS } : {}),
   });
   if (request.method === "HEAD") { response.end(); return; }
   if (rendered !== null) { response.end(rendered); return; }

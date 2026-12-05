@@ -207,3 +207,34 @@ test("external assignment controls keep initial assignment visible and disable r
   assert.match(html, /verified timer handoff/);
   assert.doesNotMatch(renderSupportAssignments({ authorized: true, admin: false }), /Approve and Assign/);
 });
+
+
+test("B06 production guard admits public cross-site document navigation and retains API/CSRF denials", t => {
+  const root = mkdtempSync(join(tmpdir(), "support-production-navigation-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const release = join(root, "release"), state = join(root, "state"), path = join(root, "runtime.json");
+  mkdirSync(release, { mode: 0o700 }); mkdirSync(state, { mode: 0o700 });
+  writeFileSync(path, JSON.stringify({ ...config(), stateRoot: state, initializeEmptyState: true,
+    applicationDbPath: join(state, "app.sqlite"), sessionDbPath: join(state, "sessions.sqlite") }), { mode: 0o600 });
+  const runtime = readSupportProductionRuntime({ rootDir: release, path, devPath: "", now: () => NOW,
+    verifyCandidate: () => ({ verified: true, sourceCommit: SOURCE, contentDigest: DIGEST, buildId: "1234" }) });
+  runtime.initializeState();
+  const base = { method: "GET", socket: { remoteAddress: "127.0.0.1" }, headers: {
+    host: "support.abit.ai", "x-forwarded-proto": "https", "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-user": "?1" } };
+  assert.equal(runtime.checkRequest(base, "/"), null);
+  assert.equal(runtime.checkRequest(base, "/about-us/"), null);
+  for (const path of ["/api/support/overview", "/%2561pi/support/overview", "/server/index.js", "/private.php"]) {
+    assert.equal(runtime.checkRequest(base, path)?.status, 403, path);
+  }
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+    assert.equal(runtime.checkRequest({ ...base, method }, "/")?.status, 403);
+    assert.equal(runtime.checkRequest({ ...base, method, headers: { ...base.headers, origin: "https://support.abit.ai" } }, "/")?.status, 403);
+  }
+  for (const headers of [{ "sec-fetch-dest": "iframe" }, { "sec-fetch-mode": "cors" },
+    { origin: "https://foreign.test" }]) {
+    assert.equal(runtime.checkRequest({ ...base, headers: { ...base.headers, ...headers } }, "/")?.status, 403);
+  }
+  assert.equal(runtime.checkRequest({ ...base, headers: { ...base.headers, "sec-fetch-site": "same-origin",
+    origin: "https://support.abit.ai" } }, "/api/support/overview"), null);
+});

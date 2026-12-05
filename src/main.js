@@ -748,6 +748,12 @@ if (supportPortal) {
   const accessRequestFeedback = supportPortal.querySelector("[data-support-signup-feedback]");
   const ticketForm = supportPortal.querySelector("[data-support-ticket-form]");
   const selectedFilesBox = supportPortal.querySelector("[data-support-selected-files]");
+  let clientIntake = null;
+  let clientTicketSubmitting = false;
+  let clientDraftGeneration = 0;
+  const clientDraftReaders = new Set();
+  let authFeedbackGeneration = 0;
+  let signOutPending = null;
   const projectSelect = supportPortal.querySelector("[data-support-project-select]");
   const authStatus = supportPortal.querySelector("[data-auth-status]");
   const authFeedback = supportPortal.querySelector("[data-auth-feedback]");
@@ -2367,7 +2373,20 @@ if (supportPortal) {
     if (event.target.closest("[data-staff-internal-create]")) { activateSupportTab("internal-task"); return; }
     if (event.target.closest("[data-staff-refresh]")) loadSupportOverview({ refreshTotals: true });
   });
+  const clearClientTicketDraft = () => {
+    clientDraftGeneration++;
+    clientTicketSubmitting = false;
+    for (const cancel of [...clientDraftReaders]) cancel();
+    clientDraftReaders.clear();
+    clientIntake?.reset();
+    ticketForm?.reset();
+    if (ticketForm?.elements.attachments) ticketForm.elements.attachments.value = "";
+    for (const field of ticketForm?.elements || []) field.setCustomValidity?.("");
+    if (selectedFilesBox) { selectedFilesBox.hidden = true; selectedFilesBox.replaceChildren(); }
+  };
+
   const renderSignedOut = ({ showLogin = true } = {}) => {
+    clearClientTicketDraft();
     personalTotals.reset(); personalTimeState = {};
     verifiedSupportAccess = supportWorkspaceAccess(null);
     delete supportPortal.dataset.supportStaff;
@@ -2377,6 +2396,9 @@ if (supportPortal) {
     personalTaskOverview = null;
     personalTaskFilters = {};
     personalReportFilters = {};
+    activeTaskStatus = "all";
+    const search = topToolbar.querySelector("[data-premium-search]");
+    if (search) search.value = "";
     personalInsightsRefreshError = "";
     personalTaskError = "";
     personalTaskLoading = false;
@@ -2424,6 +2446,7 @@ if (supportPortal) {
     renderMetrics();
     renderTickets([]);
     renderProjects([]);
+    renderProjectOptions([]);
     renderTasks([]);
     setFormDisabled(true);
     if (showLogin) {
@@ -2455,8 +2478,15 @@ if (supportPortal) {
 
   const applyWorkspaceOverview = (result, user, requestedToken, silent) => {
     const { overview, access, myTasks, myTasksError, myTasksLoading } = result;
+    const needsLanding = verifiedSessionToken !== requestedToken || verifiedSupportAccess.kind !== access.kind ||
+      String(verifiedSupportUser?.erpSite || "") !== String(overview.erpSite || "") ||
+      String(verifiedSupportUser?.erpUser || "") !== String(overview.erpUser || "") ||
+      String(verifiedSupportUser?.customer || "") !== String(overview.customer || "") ||
+      String(verifiedSupportUser?.clientCode || "") !== String(overview.clientCode || user.clientCode || "");
+    // An identity/scope change without a token change still clears every previous
+    // account's form, selected files, dialogs and controller state before enabling UI.
+    if (needsLanding) renderSignedOut({ showLogin: false });
     adminAssignmentTasks = access.isAdmin && Array.isArray(overview.tasks) ? overview.tasks : [];
-    const needsLanding = verifiedSupportUser?.erpUser !== overview.erpUser || verifiedSupportAccess.kind !== access.kind;
     verifiedSupportAccess = access;
     if (access.isStaff) supportPortal.dataset.supportStaff = "true";
     else delete supportPortal.dataset.supportStaff;
@@ -2687,6 +2717,8 @@ if (supportPortal) {
     }
     const attempt = sessionGate.beginSignIn();
     if (!attempt) return;
+    authFeedbackGeneration++;
+    clearClientTicketDraft();
     try {
       setAuthFeedback("");
       setAuthStatus("Signing in...");
@@ -2812,17 +2844,34 @@ forgotPasswordButton?.addEventListener("click", async () => {
       .join("");
   });
 
-  const fileToBase64 = (file) =>
+  const fileToBase64 = (file, generation) =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || "").split(",").pop() || "");
-      reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-      reader.readAsDataURL(file);
+      const cleanup = () => {
+        reader.onload = null; reader.onerror = null; reader.onabort = null;
+        clientDraftReaders.delete(cancel);
+      };
+      const cancel = () => {
+        cleanup();
+        if (reader.readyState === FileReader.LOADING) reader.abort();
+        reject(new DOMException("The Client workspace changed.", "AbortError"));
+      };
+      reader.onload = () => {
+        if (generation !== clientDraftGeneration) { cancel(); return; }
+        const bytes = String(reader.result || "").split(",").pop() || "";
+        cleanup(); resolve(bytes);
+      };
+      reader.onerror = () => { cleanup(); reject(new Error(`Could not read ${file.name}.`)); };
+      reader.onabort = cancel;
+      clientDraftReaders.add(cancel);
+      if (generation !== clientDraftGeneration) { cancel(); return; }
+      try { reader.readAsDataURL(file); }
+      catch (error) { cleanup(); reject(error); }
     });
 
   let clientIntakeStorage = null;
   try { clientIntakeStorage = window.sessionStorage; } catch { /* Intake fails closed if recovery cannot be saved. */ }
-  const clientIntake = createClientIntakeController({
+  clientIntake = createClientIntakeController({
     storage: clientIntakeStorage,
     getContext: () => verifiedSupportAccess.canCreateClientTask && verifiedSupportUser &&
       verifiedSessionToken && verifiedSessionToken === getStoredAuthToken()
@@ -2832,7 +2881,6 @@ forgotPasswordButton?.addEventListener("click", async () => {
       }, sessionKey: verifiedSessionToken } : null,
     request: (path, options) => apiJsonRequest(path, { ...options, auth: true, withResponseMeta: true, allowPhpFallback: false }),
   });
-  let clientTicketSubmitting = false;
   ticketForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (clientTicketSubmitting) return;
@@ -2857,16 +2905,18 @@ forgotPasswordButton?.addEventListener("click", async () => {
       return;
     }
 
+    const draftGeneration = clientDraftGeneration;
     const submittingClient = { erpUser: verifiedSupportUser.erpUser, erpSite: verifiedSupportUser.erpSite,
       customer: verifiedSupportUser.customer, sessionKey: verifiedSessionToken };
-    const isSubmittingClientCurrent = () => verifiedSupportAccess.canCreateClientTask &&
+    const isSubmittingClientCurrent = () => draftGeneration === clientDraftGeneration && verifiedSupportAccess.canCreateClientTask &&
       verifiedSessionToken === submittingClient.sessionKey && getStoredAuthToken() === submittingClient.sessionKey &&
       verifiedSupportUser?.erpUser === submittingClient.erpUser && verifiedSupportUser?.erpSite === submittingClient.erpSite &&
       verifiedSupportUser?.customer === submittingClient.customer;
     clientTicketSubmitting = true;
+    let payload = null;
     try {
       if (submitButton) submitButton.disabled = true;
-      const payload = {
+      payload = {
         subject: ticketForm.elements.subject?.value?.trim() || "",
         priority: ticketForm.elements.priority?.value || "1",
         projectId: ticketForm.elements.projectId?.value || "",
@@ -2875,7 +2925,7 @@ forgotPasswordButton?.addEventListener("click", async () => {
           files.map(async (file) => ({
             fileName: file.name,
             contentType: file.type || "application/octet-stream",
-            contentBase64: await fileToBase64(file),
+            contentBase64: await fileToBase64(file, draftGeneration),
           }))
         ),
       };
@@ -2914,21 +2964,59 @@ forgotPasswordButton?.addEventListener("click", async () => {
         setAlert("Task created with " + files.length + " attachment(s) in ERPNext.");
       }
     } catch (error) {
-      setAlert(error instanceof Error ? error.message : "Support ticket could not be created.", true);
+      if (isSubmittingClientCurrent() && error?.name !== "AbortError")
+        setAlert(error instanceof Error ? error.message : "Support ticket could not be created.", true);
     } finally {
-      clientTicketSubmitting = false;
-      if (submitButton) submitButton.disabled = !verifiedSupportAccess.canCreateClientTask || verifiedSessionToken !== getStoredAuthToken();
+      // Drop prepared attachment bytes even when an identity change aborted transport.
+      if (payload) {
+        for (const file of payload.attachments) file.contentBase64 = "";
+        payload.attachments.length = 0;
+      }
+      files.length = 0;
+      if (draftGeneration === clientDraftGeneration) {
+        clientTicketSubmitting = false;
+        if (submitButton) submitButton.disabled = !verifiedSupportAccess.canCreateClientTask || verifiedSessionToken !== getStoredAuthToken();
+      }
     }
   });
 
   const signOutSupport = () => {
+    if (signOutPending?.generation === authFeedbackGeneration) return signOutPending.promise;
+    const token = getStoredAuthToken();
     sessionGate.reset("");
     roleRefreshRetries = 0;
     persistSupportUser(null);
     clearSupportRefresh();
     renderSignedOut();
     if (loginForm?.elements.password) loginForm.elements.password.value = "";
-    setAuthFeedback("You have been signed out.");
+    if (!token) {
+      setAuthFeedback("Signed out of this browser.");
+      return Promise.resolve(false);
+    }
+    const pending = { generation: authFeedbackGeneration, promise: null };
+    signOutPending = pending;
+    const current = () => signOutPending === pending && pending.generation === authFeedbackGeneration &&
+      !getStoredAuthToken() && !sessionGate.signInPending();
+    const cancellation = new AbortController();
+    const timeout = window.setTimeout(() => cancellation.abort(), 10_000);
+    setAuthFeedback("Signed out of this browser. Ending your server session…");
+    pending.promise = (async () => {
+      try {
+        const result = await apiJsonRequest("/api/support/logout", {
+          method: "POST", auth: true, sessionToken: token, allowPhpFallback: false, signal: cancellation.signal,
+        });
+        if (result?.loggedOut !== true) throw new Error("Server sign-out was not confirmed.");
+        if (current()) setAuthFeedback("You have been signed out. Your server session has ended.");
+        return true;
+      } catch {
+        if (current()) setAuthFeedback("Signed out of this browser, but server sign-out could not be confirmed. The server session may remain active until it expires.", true);
+        return false;
+      } finally {
+        window.clearTimeout(timeout);
+        if (signOutPending === pending) signOutPending = null;
+      }
+    })();
+    return pending.promise;
   };
   logoutButton?.addEventListener("click", signOutSupport);
   authSignoutButton?.addEventListener("click", signOutSupport);
@@ -2939,12 +3027,14 @@ forgotPasswordButton?.addEventListener("click", async () => {
   });
 
   window.addEventListener("abit-auth-change", () => {
+    authFeedbackGeneration++;
     sessionGate.observeToken();
     loadSupportOverview();
     startSupportRefresh();
   });
   window.addEventListener("storage", event => {
     if (event.key !== authStorageKey && event.key !== null) return;
+    authFeedbackGeneration++;
     // Queued storage events can describe A → B → A: always invalidate old work.
     sessionGate.observeToken({ force: true });
     renderSignedOut({ showLogin: false });

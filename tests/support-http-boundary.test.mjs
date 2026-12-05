@@ -260,3 +260,85 @@ test("static resolution cannot escape through encoded traversal, a sibling-prefi
   assert.equal(resolveSupportStaticFile(root, "/empty/").status, 404);
   assert.equal(resolveSupportStaticFile(root, "/assets/app.css").status, 200);
 });
+
+
+test("S01 canonical routing resolves single/double encoding before the API boundary", () => {
+  for (const path of ["/%61pi/_bootstrap.php", "/a%70i/_bootstrap.php", "/api%2f_bootstrap.php",
+    "/%2561pi/_bootstrap.php", "/api%252f_bootstrap.php", "/%252561pi/_bootstrap.php"]) {
+    const parsed = parseSupportRequestUrl({ url: path, headers: { host: "support.abit.ai" } });
+    assert.equal(parsed.pathname, "/api/_bootstrap.php", path);
+  }
+  const unicode = parseSupportRequestUrl({ url: "/files/caf%C3%A9.png?q=%252F", headers: {} });
+  assert.equal(unicode.pathname, "/files/caf%C3%A9.png");
+  assert.equal(unicode.searchParams.get("q"), "%2F");
+});
+
+test("S01 static serving denies PHP/internal source regardless of encoded aliases", async t => {
+  const { root } = fixture(t);
+  mkdirSync(join(root, "api"));
+  mkdirSync(join(root, "server"));
+  writeFileSync(join(root, "api", "_bootstrap.php"), "<?php private-source-marker");
+  writeFileSync(join(root, "server", "index.js"), "private-backend-marker");
+  writeFileSync(join(root, "private.PHP"), "<?php private-source-marker");
+  writeFileSync(join(root, "package.json"), '{"secret":"private-package-marker"}');
+  const origin = await staticServer(t, root);
+  for (const path of ["/api/_bootstrap.php", "/%61pi/_bootstrap.php", "/a%70i/_bootstrap.php",
+    "/api%2f_bootstrap.php", "/%2561pi/_bootstrap.php", "/api%252f_bootstrap.php",
+    "/%2573erver/index.js", "/server/index.js", "/private.PHP", "/private%252ePHP",
+    "/package.json", "/%252eenv"]) {
+    assert.equal(resolveSupportStaticFile(root, path).status, 404, path);
+    for (const method of ["GET", "HEAD"]) {
+      const result = await fetch(origin + path, { method });
+      assert.equal(result.status, 404, path + " " + method);
+      assert.doesNotMatch(await result.text(), /private-source-marker|private-backend-marker|private-package-marker/);
+    }
+  }
+  assert.equal((await fetch(origin + "/assets/app.js")).status, 200);
+});
+
+test("R01 nested malformed escapes return controlled 400 and the next request remains healthy", async t => {
+  const { root } = fixture(t), origin = await staticServer(t, root);
+  for (const path of ["/%E0%A4%A", "/%25E0%25A4%25A", "/%2500", "/%255csecret",
+    "/%25250a", "/%25252525252525252561"]) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 400, path);
+    assert.equal((await response.json()).code, "SUPPORT_REQUEST_PATH_INVALID");
+    assert.equal((await fetch(origin + "/")).status, 200);
+  }
+});
+
+test("R02 successful and error HTML responses prohibit framing without breaking assets", async t => {
+  const { root } = fixture(t), origin = await staticServer(t, root);
+  for (const pathname of ["/", "/career/", "/missing-document"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetch(origin + pathname, { method, headers: { Accept: "text/html" } });
+      assert.equal(response.headers.get("content-security-policy"), "frame-ancestors 'none'");
+      assert.equal(response.headers.get("x-frame-options"), "DENY");
+    }
+  }
+  assert.equal((await fetch(origin + "/assets/app.css")).status, 200);
+});
+
+test("B06 a safe cross-site document link upgrades HTTP but cannot upgrade an API or iframe", () => {
+  const headers = { host: "support.abit.ai", "x-forwarded-proto": "http",
+    "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  assert.equal(redirectFor(publicRequest({ headers })).status, 308);
+  for (const url of ["/api/support/overview", "/%2561pi/support/overview", "/server/index.js"]) {
+    assert.equal(redirectFor(publicRequest({ headers, url })), null);
+  }
+  assert.equal(redirectFor(publicRequest({ headers: { ...headers, "sec-fetch-dest": "iframe" } })), null);
+});
+
+
+test("S01 canonical and aliased API prefixes preserve opaque slash, percent and Unicode identifiers", () => {
+  for (const prefix of ["/api", "/%61pi", "/a%70i", "/%2561pi"]) {
+    for (const id of ["TASK/123", "TASK%2F123", "TASK%AB", "کام/ٹاسک"]) {
+      const encoded = encodeURIComponent(id);
+      const parsed = parseSupportRequestUrl({ url: prefix + "/support/tasks/" + encoded + "/activity", headers: {} });
+      assert.equal(parsed.pathname, "/api/support/tasks/" + encoded + "/activity");
+      const match = parsed.pathname.match(/^\/api\/support\/tasks\/([^/]+)\/activity$/);
+      assert.ok(match);
+      assert.equal(decodeURIComponent(match[1]), id);
+    }
+  }
+});

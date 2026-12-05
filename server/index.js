@@ -1496,6 +1496,22 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (requestUrl.pathname === "/api/support/logout" && request.method === "POST") {
+      if (erpSupport.enabled) {
+        sendJson(response, 200, await erpSupport.logout(request));
+      } else {
+        const token = /^Bearer\\s+(\\S+)$/i.exec(String(request.headers.authorization || ""))?.[1] || "";
+        if (!token) {
+          sendJson(response, 401, { error: "A Support session is required.", code: "SUPPORT_SESSION_REQUIRED" });
+        } else {
+          db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+          sendJson(response, 200, { loggedOut: true });
+        }
+      }
+      request.resume();
+      return;
+    }
+
     if (requestUrl.pathname === "/api/social-auth" && request.method === "POST") {
       await handleSocialAuth(request, response);
       return;
@@ -1537,7 +1553,7 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    if (requestUrl.pathname.startsWith("/api/")) {
+    if (requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/")) {
       sendJson(response, 404, { error: "API route not found." });
       return;
     }

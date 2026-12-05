@@ -1,3 +1,4 @@
+import { isSupportPublicNavigation } from "./support-http-boundary.js";
 import { hostname } from "node:os";
 import { reviewSupportTimerIntegration } from "./support-external-devpulse.js";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -219,7 +220,8 @@ export function readSupportProductionRuntime({ rootDir,
       const signedWebhook = pathname === "/api/support/messaging/whatsapp" && request.method === "POST";
       if (mutating && !signedWebhook && origin !== config.publicOrigin)
         return { status: 403, code: "SUPPORT_PRODUCTION_CSRF_DENIED", error: "A same-origin production request is required." };
-      if (request.headers?.["sec-fetch-site"] === "cross-site" && !signedWebhook)
+      if (request.headers?.["sec-fetch-site"] === "cross-site" && !signedWebhook &&
+          !isSupportPublicNavigation(request, pathname))
         return { status: 403, code: "SUPPORT_PRODUCTION_CSRF_DENIED", error: "Cross-site Support requests are not allowed." };
       return null;
     },

@@ -59,6 +59,7 @@ test("W16 preview allows real sign-in and reads but blocks workflow mutations an
   const r=fixture(t).open(),request=(method,headers={})=>({method,headers:{host:"127.0.0.1:18189",...headers}});
   assert.equal(r.checkRequest(request("GET"),"/"),null);
   assert.equal(r.checkRequest(request("POST"),"/api/signin"),null);
+  assert.equal(r.checkRequest(request("POST"),"/api/support/logout"),null);
   for(const path of ["/api/register","/api/support/tasks/X/reply","/api/support/admin/tasks/X/notify","/api/support/v2/time/start"])
     assert.equal(r.checkRequest(request("POST"),path).code,"SUPPORT_DEV_PREVIEW_READ_ONLY");
   assert.equal(r.checkRequest(request("GET",{host:"evil.example:18189"}),"/").status,403);

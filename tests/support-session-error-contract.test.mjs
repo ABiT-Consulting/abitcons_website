@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { createErpSupportService } from "../server/erp-support.js";
 import { createSupportV2Routes, supportWorkspaceErrorFields } from "../server/support-v2-routes.js";
 
@@ -15,7 +16,7 @@ const response = (status, body, signedIn = false) => new Response(JSON.stringify
     ...(signedIn ? { "set-cookie": "sid=synthetic-session-contract; Path=/; HttpOnly" } : {}) },
 });
 
-async function withSessionFixture(run) {
+async function withSessionFixture(run, { user = USER } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "support-session-contract-"));
   const database = join(directory, "session-contract.sqlite");
   const environment = {
@@ -27,7 +28,7 @@ async function withSessionFixture(run) {
   const originalEnvironment = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   Object.assign(process.env, environment);
-  const state = { passwordStatus: 200, identityStatus: 200, enabled: 1, supportAdmin: 1 };
+  const state = { passwordStatus: 200, identityStatus: 200, enabled: 1, supportAdmin: 1, identityRead: null };
   const calls = [];
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input));
@@ -37,7 +38,7 @@ async function withSessionFixture(run) {
     if (url.pathname === "/api/method/login") {
       assert.equal(method, "POST");
       const form = new URLSearchParams(String(options.body));
-      assert.equal(form.get("usr"), USER);
+      assert.equal(form.get("usr"), user);
       assert.equal(form.get("pwd"), "fixture-password");
       return state.passwordStatus === 200
         ? response(200, { message: "Logged In" }, true)
@@ -46,15 +47,25 @@ async function withSessionFixture(run) {
     if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
       assert.equal(method, "GET");
       assert.equal(options.headers.Cookie, "sid=synthetic-session-contract");
-      return response(200, { message: USER });
+      return response(200, { message: user });
     }
-    if (url.pathname === "/api/resource/User/" + encodeURIComponent(USER)) {
+    if (url.pathname === "/api/resource/User/" + encodeURIComponent(user)) {
       assert.equal(method, "GET");
-      assert.equal(options.headers.Authorization, "token fixture-key:fixture-secret");
-      assert.equal(options.headers.Cookie, undefined, "Named principals must not use another user's ERP session.");
+      if (user === "Administrator") {
+        if (options.headers.Authorization) {
+          assert.equal(options.headers.Authorization, "token fixture-key:fixture-secret");
+          assert.equal(options.headers.Cookie, undefined);
+          return response(403, { message: "Synthetic built-in User read restriction" });
+        }
+        assert.equal(options.headers.Cookie, "sid=synthetic-session-contract");
+      } else {
+        assert.equal(options.headers.Authorization, "token fixture-key:fixture-secret");
+        assert.equal(options.headers.Cookie, undefined, "Named principals must not use another user's ERP session.");
+      }
+      await state.identityRead?.();
       if (state.identityStatus !== 200)
         return response(state.identityStatus, { message: "Synthetic upstream private diagnostic" });
-      return response(200, { data: { name: USER, email: USER, username: "admin",
+      return response(200, { data: { name: user, email: user === "Administrator" ? USER : user, username: "admin",
         full_name: "Fixture Admin", enabled: state.enabled,
         custom_support_admin: state.supportAdmin, custom_support_portal_enabled: 0 } });
     }
@@ -65,10 +76,15 @@ async function withSessionFixture(run) {
     service = createErpSupportService({ rootDir: directory });
     db = new DatabaseSync(database);
     const login = async () => {
-      const identity = await service.login(USER, "fixture-password");
+      const identity = await service.login(user, "fixture-password");
       return { identity, request: { method: "GET", headers: { authorization: "Bearer " + identity.sessionToken } } };
     };
-    await run({ service, db, calls, state, login });
+    const restart = () => {
+      service.close();
+      service = createErpSupportService({ rootDir: directory });
+      return service;
+    };
+    await run({ service, db, calls, state, login, restart });
   } finally {
     service?.close();
     db?.close();
@@ -188,4 +204,125 @@ test("personal-task route does not expose unknown or mismatched server error cod
     assert.equal(result.status, status);
     assert.equal(Object.hasOwn(result.body, "code"), false);
   }
+});
+
+
+test("logout revokes the presented Support token and preserves other sessions for the same user", async () => {
+  await withSessionFixture(async ({ service, db, calls, login }) => {
+    const first = await login(), second = await login();
+    assert.equal((await service.requireSession(first.request)).erpUser, USER);
+    const beforeLogout = calls.length;
+    assert.deepEqual(await service.logout(first.request), { loggedOut: true });
+    await assert.rejects(service.requireSession(first.request), { status: 401 });
+    assert.equal(calls.length, beforeLogout, "Revocation and rejected replay must not call ERPNext.");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 1);
+    assert.equal((await service.requireSession(second.request)).erpUser, USER);
+  });
+});
+
+test("logout is idempotent for expired, revoked and unknown nonempty Bearer credentials", async () => {
+  await withSessionFixture(async ({ service, db, calls, login }) => {
+    const { request } = await login();
+    db.prepare("UPDATE erp_support_sessions SET expires_at = ?").run("2000-01-01 00:00:00");
+    const beforeLogout = calls.length;
+    for (const input of [request, request, { headers: { authorization: "Bearer unknown-fixture" } }]) {
+      assert.deepEqual(await service.logout(input), { loggedOut: true });
+    }
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 0);
+    assert.equal(calls.length, beforeLogout);
+  });
+});
+
+test("logout rejects missing or malformed authorization without ERP reads or deleting a session", async () => {
+  await withSessionFixture(async ({ service, db, calls, login }) => {
+    await login();
+    const beforeLogout = calls.length;
+    for (const request of [undefined, {}, { headers: {} }, ...["", "Basic fixture", "Bearer", "Bearer   ",
+      "Bearer fixture extra", "Bearer fixture ", ["Bearer fixture"]].map(authorization => ({ headers: { authorization } }))]) {
+      await assert.rejects(service.logout(request), { status: 401, code: "SUPPORT_SESSION_REQUIRED" });
+    }
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 1);
+    assert.equal(calls.length, beforeLogout);
+  });
+});
+
+test("logout does not depend on native identity availability or continuing Support access", async () => {
+  await withSessionFixture(async ({ service, db, calls, state, login }) => {
+    const unavailable = await login(), disabled = await login();
+    const beforeLogout = calls.length;
+    state.identityStatus = 401;
+    assert.deepEqual(await service.logout(unavailable.request), { loggedOut: true });
+    state.identityStatus = 200;
+    state.enabled = 0;
+    state.supportAdmin = 0;
+    assert.deepEqual(await service.logout(disabled.request), { loggedOut: true });
+    await assert.rejects(service.requireSession(unavailable.request), { status: 401 });
+    await assert.rejects(service.requireSession(disabled.request), { status: 401 });
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 0);
+    assert.equal(calls.length, beforeLogout);
+  });
+});
+
+test("logout cannot delete a session belonging to another ERP site", async () => {
+  await withSessionFixture(async ({ service, db, calls, login }) => {
+    const { identity, request } = await login();
+    const hash = createHash("sha256").update(identity.sessionToken).digest("hex");
+    const foreignSite = "https://another-session-contract.test";
+    db.prepare("UPDATE erp_support_sessions SET erp_site = ? WHERE token_hash = ?").run(foreignSite, hash);
+    const beforeLogout = calls.length;
+    assert.deepEqual(await service.logout(request), { loggedOut: true });
+    assert.equal(db.prepare("SELECT erp_site FROM erp_support_sessions WHERE token_hash = ?").get(hash).erp_site, foreignSite);
+    await assert.rejects(service.requireSession(request), { status: 401 });
+    assert.equal(calls.length, beforeLogout);
+  });
+});
+
+test("revocation persists after the Support service restarts", async () => {
+  await withSessionFixture(async ({ service, login, restart }) => {
+    const revoked = await login(), retained = await login();
+    await service.logout(revoked.request);
+    const restarted = restart();
+    await assert.rejects(restarted.requireSession(revoked.request), { status: 401 });
+    assert.equal((await restarted.requireSession(retained.request)).erpUser, USER);
+  });
+});
+
+test("logout during an awaited native role lookup prevents the in-flight request from being admitted", async () => {
+  await withSessionFixture(async ({ service, state, login }) => {
+    const { request } = await login();
+    let enterLookup, releaseLookup;
+    const entered = new Promise(resolve => { enterLookup = resolve; });
+    const paused = new Promise(resolve => { releaseLookup = resolve; });
+    state.identityRead = async () => { enterLookup(); await paused; };
+    const rejected = assert.rejects(service.requireSession(request), { status: 401 });
+    try {
+      await entered;
+      assert.deepEqual(await service.logout(request), { loggedOut: true });
+    } finally {
+      releaseLookup();
+    }
+    await rejected;
+  });
+});
+
+test("logout discards the built-in Administrator's in-memory ERP cookie as well as its Support row", async () => {
+  await withSessionFixture(async ({ service, db, calls, login }) => {
+    const { identity, request } = await login();
+    assert.equal((await service.requireSession(request)).erpUser, "Administrator");
+    const hash = createHash("sha256").update(identity.sessionToken).digest("hex");
+    const row = db.prepare("SELECT * FROM erp_support_sessions WHERE token_hash = ?").get(hash);
+    await service.logout(request);
+    assert.equal(db.prepare("SELECT token_hash FROM erp_support_sessions WHERE token_hash = ?").get(hash), undefined);
+    // Restore only the synthetic database row to observe whether the private
+    // cookie survived revocation. No test accessor exposes the in-memory cookie.
+    db.prepare(`INSERT INTO erp_support_sessions
+      (token_hash, erp_user, login, full_name, customer, erp_site, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(row.token_hash, row.erp_user, row.login,
+        row.full_name, row.customer, row.erp_site, row.expires_at, row.created_at);
+    const beforeRefresh = calls.length;
+    await assert.rejects(service.requireSession(request), {
+      status: 401, message: "ERPNext Administrator session is no longer available. Sign in again.",
+    });
+    assert.equal(calls.length - beforeRefresh, 1, "The deleted native cookie must not be used for a fallback request.");
+  }, { user: "Administrator" });
 });

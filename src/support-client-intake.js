@@ -96,11 +96,13 @@ export function createClientIntakeController({
 }) {
   let busy = false;
   let completion = null;
+  let generation = 0;
+  let activeRequest = null;
 
   const assertCurrent = expected => {
     let current;
     try { current = clientContext(getContext); } catch { /* Generic context-change message below. */ }
-    if (!current || !sameContext(current, expected)) {
+    if (!current || expected.generation !== generation || !sameContext(current, expected)) {
       throw failure("Your Client account, company or session changed while the ticket was processing. Return to the original workspace to check its request.", "CLIENT_INTAKE_IDENTITY_CHANGED");
     }
   };
@@ -181,6 +183,15 @@ export function createClientIntakeController({
   };
 
   return {
+    reset() {
+      // Forget private in-memory results and obsolete work, but retain durable
+      // request references: logout never proves an uncertain ticket was not created.
+      generation++;
+      activeRequest?.abort();
+      activeRequest = null;
+      busy = false;
+      completion = null;
+    },
     acknowledge(result) {
       if (!completion || completion.result !== result) throw failure("The ticket completion could not be verified.", "CLIENT_INTAKE_SUCCESS_INVALID");
       assertCurrent(completion.context);
@@ -192,8 +203,11 @@ export function createClientIntakeController({
       if (busy) throw failure("A support ticket request is already being processed. Wait for its result.", "CLIENT_INTAKE_BUSY");
       busy = true;
       completion = null;
+      const requestGeneration = generation;
+      const cancellation = new AbortController();
+      activeRequest = cancellation;
       try {
-        const context = clientContext(getContext);
+        const context = { ...clientContext(getContext), generation: requestGeneration };
         requireStorage();
         const key = CLIENT_INTAKE_STORAGE_PREFIX + await sha256(new TextEncoder().encode(scopeTuple(context)), cryptoProvider);
         const fingerprint = await fingerprintClientTicket(payload, { cryptoProvider, ...(decodeBase64 ? { decodeBase64 } : {}) });
@@ -213,7 +227,7 @@ export function createClientIntakeController({
           let status;
           try {
             assertCurrent(context);
-            status = await request("/api/support/ticket-intake/" + encodeURIComponent(record.requestId), { method: "GET" });
+            status = await request("/api/support/ticket-intake/" + encodeURIComponent(record.requestId), { method: "GET", signal: cancellation.signal });
           } catch (error) {
             assertCurrent(context);
             if (error?.status !== 404) throw pending(record, error?.message || "Ticket status is unavailable. Keep the original form and check again.");
@@ -239,7 +253,7 @@ export function createClientIntakeController({
         assertCurrent(context);
         let response;
         try {
-          response = await request("/api/support/tickets", { method: "POST", payload: { ...payload, requestId: record.requestId } });
+          response = await request("/api/support/tickets", { method: "POST", payload: { ...payload, requestId: record.requestId }, signal: cancellation.signal });
         } catch (error) {
           let receipt = null;
           if (error?.intake) {
@@ -260,7 +274,9 @@ export function createClientIntakeController({
         assertCurrent(context);
         if (response.status !== 201) throw pending(record, "Support ticket creation has not been confirmed with the required response. Your form has been kept.");
         return finish(key, record, receipt, response.data, context, true);
-      } finally { busy = false; }
+      } finally {
+        if (generation === requestGeneration) { busy = false; activeRequest = null; }
+      }
     },
   };
 }

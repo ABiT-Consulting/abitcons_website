@@ -347,3 +347,54 @@ test("Failure to clear a proven completion retains recovery and blocks the form-
   assert.throws(() => controller.acknowledge(result), { code: "CLIENT_INTAKE_STORAGE_UNAVAILABLE" });
   assert.equal(storedRecord(storage).knownTaskId, "TASK-CREATED");
 });
+
+
+test("Reset discards unacknowledged completion without deleting the durable recovery reference", async () => {
+  const { controller, storage } = makeController();
+  const result = await controller.submit(payload());
+  controller.reset();
+  assert.throws(() => controller.acknowledge(result), { code: "CLIENT_INTAKE_SUCCESS_INVALID" });
+  assert.equal(storage.length, 1);
+  assert.equal(storedRecord(storage).requestId, requestId);
+  assert.equal(storedRecord(storage).knownTaskId, "TASK-CREATED");
+});
+
+test("Reset during payload hashing prevents dispatch even when the same Client and token return", async () => {
+  let requests = 0;
+  const { controller, storage } = makeController({ request: async () => { requests++; return { status: 201, data: complete() }; } });
+  const submitted = controller.submit(payload());
+  controller.reset();
+  await assert.rejects(submitted, { code: "CLIENT_INTAKE_IDENTITY_CHANGED" });
+  assert.equal(requests, 0);
+  assert.equal(storage.length, 0);
+});
+
+test("Reset aborts the old transport and its late completion cannot unlock a newer recovery request", async () => {
+  const firstSent = deferred(), firstResponse = deferred(), secondSent = deferred(), secondResponse = deferred();
+  let oldSignal, requests = 0;
+  const { controller, storage } = makeController({ request: async (_path, options) => {
+    requests++;
+    if (options.method === "POST") {
+      oldSignal = options.signal;
+      firstSent.resolve();
+      // Deliberately ignore abort to prove generation checks, not cancellation alone.
+      return firstResponse.promise;
+    }
+    secondSent.resolve();
+    return secondResponse.promise;
+  } });
+  const first = controller.submit(payload());
+  await firstSent.promise;
+  controller.reset();
+  assert.equal(oldSignal.aborted, true);
+  const second = controller.submit(payload());
+  await secondSent.promise;
+  firstResponse.resolve({ status: 201, data: complete() });
+  await assert.rejects(first, { code: "CLIENT_INTAKE_IDENTITY_CHANGED" });
+  await assert.rejects(controller.submit(payload()), { code: "CLIENT_INTAKE_BUSY" });
+  secondResponse.resolve(completeStatus());
+  const recovered = await second;
+  controller.acknowledge(recovered);
+  assert.equal(requests, 2);
+  assert.equal(storage.length, 0);
+});
