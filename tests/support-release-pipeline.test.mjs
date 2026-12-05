@@ -191,7 +191,7 @@ test("Azure196 refuses stale no-op action, unloaded changes and multiple or subs
 test("Azure196 schema rehearsal requires the exact loaded private-plan-bound command and inactive action", () => {
   const command = "/usr/local/bin/node /opt/abit-support/control/support-schema-recovery-rehearsal.mjs --plan /opt/abit-support/evidence/support-schema-recovery-plan-11003-93cac57f.json --expected-plan-sha256 " + HASH;
   const loadedAction = { ActiveState:"inactive",NeedDaemonReload:"no",ExecStart:"{ path=/usr/local/bin/node ; argv[]=" + command + " ; ignore_errors=no ; }" };
-  const run = p => gate("FIXED_SCHEMA_ACTION_GATE",["loadedAction","expectedExec"],[p,"ExecStart="+command]);
+  const run = p => gate("FIXED_SCHEMA_ACTION_GATE",["loadedAction","expectedExec","verifyOnly"],[p,"ExecStart="+command,false]);
   run(loadedAction);
   for (const bad of [
     { ...loadedAction, ActiveState:"active" }, { ...loadedAction, NeedDaemonReload:"yes" },
@@ -235,4 +235,48 @@ test("Azure196 rejects mismatched publication, lost prior assets, false device a
   assert.throws(()=>scope(f.receipt,f.plan));
   const r=publicationFixture(true);r.receipt.nativePublication.explicitRecoveryPreservation=false;
   assert.throws(()=>scope(r.receipt,r.plan));
+});
+
+function reconciliationFixture() {
+  const dispatch=dispatchFixture(),receipt=rehearsalFixture(dispatch);
+  const verification={version:1,purpose:"SUPPORT_SCHEMA_RECOVERY_READBACK_RECONCILIATION",reviewed:true,
+    originalDeploymentBuildId:11008,originalPipelineSourceRevision:"c8dafdf7eee8e14b01aa6aecbce7243944cb94cd",
+    sourceRevision:dispatch.sourceRevision,buildId:11003,privatePlanSha256:dispatch.privatePlanSha256,
+    dispatchSha256:HASH,publicReceiptSha256:HASH,privateReceiptSha256:receipt.receiptSha256,
+    workflowMigrationEvidenceSha256:receipt.workflowMigrationEvidenceSha256,repairEvidenceSha256:HASH,
+    originalFailureLogSha256:HASH,originalFailureStage:"PUBLIC_RECEIPT_READBACK",
+    publicModeBefore:"0600",publicModeAfter:"0644",rehearsalReexecuted:false,runtimeServicesChanged:0,nativeWrites:0,
+    preparedAt:dispatch.preparedAt,expiresAt:dispatch.expiresAt};
+  return{dispatch,receipt,verification};
+}
+function reconcile(f) {
+  return gate("SCHEMA_RECOVERY_RECONCILIATION_GATE",
+    ["verification","dispatch","receipt","dispatchSha256","publicReceiptSha256","now"],
+    [f.verification,f.dispatch,f.receipt,HASH,HASH,NOW]);
+}
+test("Azure196 read-only reconciliation binds the exact failed readback to unchanged successful rehearsal evidence",()=>{
+  reconcile(reconciliationFixture());
+});
+test("Azure196 readback repair cannot stand in for failed migration, different evidence or additional execution",()=>{
+  const mutations=[
+    f=>{f.verification.originalDeploymentBuildId=11009;},
+    f=>{f.verification.originalPipelineSourceRevision="f".repeat(40);},
+    f=>{f.verification.publicReceiptSha256=OTHER;},f=>{f.verification.privateReceiptSha256=OTHER;},
+    f=>{f.verification.workflowMigrationEvidenceSha256=OTHER;},f=>{f.verification.dispatchSha256=OTHER;},
+    f=>{f.verification.originalFailureStage="MIGRATION";},f=>{f.verification.reviewed=false;},
+    f=>{f.verification.publicModeAfter="0666";},f=>{f.verification.rehearsalReexecuted=true;},
+    f=>{f.verification.runtimeServicesChanged=1;},f=>{f.verification.nativeWrites=1;},
+    f=>{f.verification.expiresAt=new Date(NOW-1).toISOString();},
+  ];
+  for(const mutate of mutations){const f=reconciliationFixture();mutate(f);assert.throws(()=>reconcile(f));}
+});
+test("Azure196 verification-only dispatch requires completed successful action and the same loaded command",()=>{
+  const expectedExec="ExecStart=/usr/local/bin/node /opt/abit-support/control/support-schema-recovery-rehearsal.mjs --plan /opt/abit-support/evidence/support-schema-recovery-plan-11003-93cac57f.json --expected-plan-sha256 "+HASH;
+  const loadedAction={ActiveState:"active",SubState:"exited",Result:"success",ExecMainStatus:"0",NeedDaemonReload:"no",
+    ExecStart:"{ path=/usr/local/bin/node ; argv[]="+expectedExec.slice(10)+" ; ignore_errors=no ; }"};
+  const run=p=>gate("FIXED_SCHEMA_ACTION_GATE",["loadedAction","expectedExec","verifyOnly"],[p,expectedExec,true]);
+  run(loadedAction);
+  for(const bad of[{...loadedAction,SubState:"running"},{...loadedAction,ActiveState:"inactive"},
+    {...loadedAction,Result:"failed"},{...loadedAction,ExecMainStatus:"1"},{...loadedAction,NeedDaemonReload:"yes"}])
+    assert.throws(()=>run(bad));
 });

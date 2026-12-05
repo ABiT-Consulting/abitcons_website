@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import { createSupportTaskStatusWorkflow } from "../server/support-task-status.j
 import * as migration from "../scripts/support-v2-migration.mjs";
 import { SUPPORT_SCHEMA_RECOVERY_PATHS, SUPPORT_SCHEMA_RECOVERY_RELEASES,
   validateSupportSchemaRecoveryPlan, validateSupportSchemaRecoveryBackupReceipt, parseSupportSchemaRecoveryArguments,
-  captureOfflineDatabaseSnapshot, rehearseOfflineSupportSchemaRecovery } from "../scripts/support-schema-recovery-rehearsal.mjs";
+  captureOfflineDatabaseSnapshot, rehearseOfflineSupportSchemaRecovery, publishSupportSchemaRecoveryResult } from "../scripts/support-schema-recovery-rehearsal.mjs";
 
 const SITE = "https://erp.abit.ai", AT = Date.UTC(2026, 11, 5, 10), HASH = "d".repeat(64);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -242,4 +242,28 @@ test("generic SQLite hash proof includes every row and schema while emitting no 
     db.exec("CREATE INDEX sessions_token ON sessions(token_hash)");
     assert.notEqual(captureOfflineDatabaseSnapshot(db).schemaDigest, before.schemaDigest);
   } finally { db.close(); }
+});
+
+
+test("public recovery metadata remains readable under systemd UMask0077 without overwriting an existing receipt", t => {
+  const directory = mkdtempSync(join(tmpdir(), "support-public-recovery-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "schema-recovery-result.json");
+  const summary = { version: 1, purpose: "SUPPORT_SCHEMA_RECOVERY_REHEARSAL", verified: true,
+    sourceRevision: SUPPORT_SCHEMA_RECOVERY_RELEASES.candidate.sourceRevision, buildId: 11003,
+    nativeWrites: 0, servicesChanged: 0, originalBackupsUnchanged: true, ownerDatabaseOpened: false };
+  const expected = Buffer.from(JSON.stringify(summary, null, 2) + "\n");
+  const previousUmask = process.umask(0o077);
+  try {
+    const result = publishSupportSchemaRecoveryResult(path, summary);
+    assert.equal(lstatSync(path).mode & 0o777, 0o644);
+    assert.deepEqual(readFileSync(path), expected);
+    assert.deepEqual(result, { bytes: expected.length, sha256: sha(expected) });
+    assert.throws(() => publishSupportSchemaRecoveryResult(path, { verified: false }), { code: "EEXIST" });
+    assert.deepEqual(readFileSync(path), expected);
+    const oversized = join(directory, "oversized.json");
+    assert.throws(() => publishSupportSchemaRecoveryResult(oversized, { value: "x".repeat(65536) }),
+      { code: "SCHEMA_RECOVERY_PUBLIC_RESULT_BOUND_EXCEEDED" });
+    assert.equal(existsSync(oversized), false);
+  } finally { process.umask(previousUmask); }
 });

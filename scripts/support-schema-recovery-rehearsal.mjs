@@ -6,7 +6,7 @@
  */
 import { DatabaseSync, backup } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, constants, existsSync, lstatSync, mkdirSync, readFileSync,
+import { chmodSync, closeSync, copyFileSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -367,6 +367,26 @@ export async function rehearseOfflineSupportSchemaRecovery({ backups, outputRoot
   } finally { globalThis.fetch = originalFetch; }
 }
 
+/** Publish only bounded public metadata, independent of the service's private umask. */
+export function publishSupportSchemaRecoveryResult(path, summary) {
+  pathWithoutSymlinks(path);
+  requireThat(record(summary), "SCHEMA_RECOVERY_PUBLIC_RESULT_INVALID");
+  const bytes = Buffer.from(JSON.stringify(summary, null, 2) + "\n");
+  requireThat(bytes.length <= 65536, "SCHEMA_RECOVERY_PUBLIC_RESULT_BOUND_EXCEEDED");
+  const descriptor = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(descriptor, bytes);
+    // Creation modes are masked by systemd UMask=0077. Set the reviewed public
+    // mode explicitly on this exclusively-created descriptor, never another file.
+    fchmodSync(descriptor, 0o644);
+    fsyncSync(descriptor);
+    const stat = fstatSync(descriptor);
+    requireThat(stat.isFile() && stat.nlink === 1 && stat.size === bytes.length && (stat.mode & 0o777) === 0o644,
+      "SCHEMA_RECOVERY_PUBLIC_RESULT_MODE_INVALID");
+    return Object.freeze({ bytes: bytes.length, sha256: sha(bytes) });
+  } finally { closeSync(descriptor); }
+}
+
 export function parseSupportSchemaRecoveryArguments(args) {
   requireThat(Array.isArray(args) && args.length === 4 && args[0] === "--plan" &&
     args[1] === SUPPORT_SCHEMA_RECOVERY_PATHS.plan && args[2] === "--expected-plan-sha256" && digest(args[3]),
@@ -452,7 +472,7 @@ async function main(planPath, expectedPlanSha256) {
     const publicDirectory = lstatSync(dirname(SUPPORT_SCHEMA_RECOVERY_PATHS.publicResult));
     requireThat(publicDirectory.isDirectory() && publicDirectory.uid === 0 && (publicDirectory.mode & 0o022) === 0,
       "SCHEMA_RECOVERY_PUBLIC_RESULT_CUSTODY_INVALID");
-    writeFileSync(SUPPORT_SCHEMA_RECOVERY_PATHS.publicResult, JSON.stringify(publicSummary, null, 2) + "\n", { flag: "wx", mode: 0o644 });
+    publishSupportSchemaRecoveryResult(SUPPORT_SCHEMA_RECOVERY_PATHS.publicResult, publicSummary);
     process.stdout.write(JSON.stringify(publicSummary) + "\n");
   } catch (error) {
     if (!existsSync(SUPPORT_SCHEMA_RECOVERY_PATHS.report)) writeEvidence(SUPPORT_SCHEMA_RECOVERY_PATHS.report, {

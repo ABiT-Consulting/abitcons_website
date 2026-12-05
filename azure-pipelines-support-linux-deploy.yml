@@ -12,6 +12,7 @@ parameters:
       - readiness
       - rollbackRehearsal
       - schemaRecoveryRehearsal
+      - verifySchemaRecoveryRehearsal
       - activateProduction
       - upgradeProduction
       - statePreservingUpgrade
@@ -55,7 +56,7 @@ jobs:
             const internalTime = process.env.SUPPORT_RELEASE_OPERATION === 'internalTimeUpgrade';
             const menuDownloads = ['menuDownloadsUpgrade', 'verifyMenuDownloads'].includes(process.env.SUPPORT_RELEASE_OPERATION);
             const recovery = process.env.SUPPORT_RELEASE_OPERATION === 'statePreservingRecovery';
-            const schemaRecovery = process.env.SUPPORT_RELEASE_OPERATION === 'schemaRecoveryRehearsal';
+            const schemaRecovery = ['schemaRecoveryRehearsal','verifySchemaRecoveryRehearsal'].includes(process.env.SUPPORT_RELEASE_OPERATION);
             const statePreserving = process.env.SUPPORT_RELEASE_OPERATION === 'statePreservingUpgrade' || recovery;
             const upgrade = process.env.SUPPORT_RELEASE_OPERATION === 'upgradeProduction' || internalTime || menuDownloads || statePreserving || schemaRecovery;
             let upgradePlan;
@@ -214,9 +215,9 @@ jobs:
               console.log(JSON.stringify(receipt, null, 2));
               NODE
 
-      - ${{ if eq(parameters.operation, 'schemaRecoveryRehearsal') }}:
+      - ${{ if or(eq(parameters.operation, 'schemaRecoveryRehearsal'), eq(parameters.operation, 'verifySchemaRecoveryRehearsal')) }}:
         - task: Bash@3
-          displayName: Rehearse schema migration and compatible recovery on sealed backup copies
+          displayName: Verify sealed schema migration and recovery evidence
           inputs:
             targetType: inline
             script: |
@@ -228,7 +229,9 @@ jobs:
               import { createHash } from 'node:crypto';
               import { execFileSync } from 'node:child_process';
               const unit = 'abit-support-release-rehearsal.service';
+              const verifyOnly = '${{ parameters.operation }}' === 'verifySchemaRecoveryRehearsal';
               const dispatchPath = '/opt/abit-support/control/schema-recovery-plan.json';
+              const verificationPath = '/opt/abit-support/control/schema-recovery-verification-11008.json';
               const receiptPath = '/run/abit-support-release/schema-recovery-result.json';
               const hash = bytes => createHash('sha256').update(bytes).digest('hex');
               function sealed(path, directory = false) {
@@ -273,15 +276,26 @@ jobs:
                 }));
               const loadedAction = properties();
               // BEGIN FIXED_SCHEMA_ACTION_GATE
-              assert.equal(loadedAction.ActiveState, 'inactive', 'The completed action must be reset by the release owner');
+              if (verifyOnly) {
+                assert.equal(loadedAction.ActiveState, 'active');
+                assert.equal(loadedAction.SubState, 'exited'); assert.equal(loadedAction.Result, 'success');
+                assert.equal(loadedAction.ExecMainStatus, '0');
+              } else assert.equal(loadedAction.ActiveState, 'inactive', 'The completed action must be reset by the release owner');
               assert.equal(loadedAction.NeedDaemonReload, 'no', 'The sealed unit must be loaded before dispatch');
               assert.equal((loadedAction.ExecStart.match(/argv\[\]=/g) || []).length, 1);
               assert.equal(loadedAction.ExecStart.match(/argv\[\]=(.*?) ;/s)?.[1], expectedExec.slice('ExecStart='.length));
               assert.equal(loadedAction.ExecStart.match(/^\{ path=(.*?) ;/)?.[1], '/usr/local/bin/node');
               // END FIXED_SCHEMA_ACTION_GATE
               const dispatchSha256 = hash(fs.readFileSync(dispatchPath));
-              execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
-                { encoding: 'utf8', timeout: 630000, stdio: ['ignore', 'pipe', 'pipe'] });
+              let verification = null, verificationSha256 = null;
+              if (verifyOnly) {
+                sealed(verificationPath);
+                verificationSha256 = hash(fs.readFileSync(verificationPath));
+                verification = JSON.parse(fs.readFileSync(verificationPath, 'utf8'));
+              } else {
+                execFileSync('/usr/bin/systemctl', ['--no-ask-password', 'start', unit],
+                  { encoding: 'utf8', timeout: 630000, stdio: ['ignore', 'pipe', 'pipe'] });
+              }
               assert.equal(hash(fs.readFileSync(dispatchPath)), dispatchSha256, 'Sealed dispatch changed during execution');
               const props = properties();
               assert.equal(props.ActiveState, 'active'); assert.equal(props.SubState, 'exited');
@@ -301,7 +315,36 @@ jobs:
               assert.equal(receipt.originalBackupsUnchanged, true); assert.equal(receipt.ownerDatabaseOpened, false);
               assert.equal(receipt.productionActivationReady, false);
               // END SCHEMA_RECOVERY_RECEIPT_GATE
-              console.log(JSON.stringify({ ...receipt, dispatchSha256 }, null, 2));
+              const publicReceiptSha256 = hash(fs.readFileSync(receiptPath));
+              if (verifyOnly) {
+                // BEGIN SCHEMA_RECOVERY_RECONCILIATION_GATE
+                assert.equal(verification.version, 1);
+                assert.equal(verification.purpose, 'SUPPORT_SCHEMA_RECOVERY_READBACK_RECONCILIATION');
+                assert.equal(verification.reviewed, true);
+                assert.equal(verification.originalDeploymentBuildId, 11008);
+                assert.equal(verification.originalPipelineSourceRevision, 'c8dafdf7eee8e14b01aa6aecbce7243944cb94cd');
+                for (const key of ['sourceRevision','buildId','privatePlanSha256']) assert.equal(verification[key], dispatch[key]);
+                assert.equal(verification.dispatchSha256, dispatchSha256);
+                assert.equal(verification.publicReceiptSha256, publicReceiptSha256);
+                assert.equal(verification.privateReceiptSha256, receipt.receiptSha256);
+                assert.equal(verification.workflowMigrationEvidenceSha256, receipt.workflowMigrationEvidenceSha256);
+                for (const key of ['repairEvidenceSha256','originalFailureLogSha256']) assert.match(verification[key], /^[a-f0-9]{64}$/);
+                assert.equal(verification.originalFailureStage, 'PUBLIC_RECEIPT_READBACK');
+                assert.equal(verification.publicModeBefore, '0600'); assert.equal(verification.publicModeAfter, '0644');
+                assert.equal(verification.rehearsalReexecuted, false);
+                assert.equal(verification.runtimeServicesChanged, 0); assert.equal(verification.nativeWrites, 0);
+                const prepared = Date.parse(verification.preparedAt), expires = Date.parse(verification.expiresAt);
+                assert.ok(Number.isFinite(prepared) && Number.isFinite(expires) && prepared <= now && expires > now &&
+                  expires > prepared && expires - prepared <= 86400000);
+                // END SCHEMA_RECOVERY_RECONCILIATION_GATE
+                assert.equal(fs.lstatSync(receiptPath).mode & 0o777, 0o644);
+                assert.equal(hash(fs.readFileSync(verificationPath)), verificationSha256);
+              }
+              console.log(JSON.stringify({ ...receipt, dispatchSha256, verificationOnly: verifyOnly,
+                verificationBuildId: Number('$(Build.BuildId)'), verificationSourceRevision: '$(Build.SourceVersion)',
+                originalDeploymentBuildId: verification?.originalDeploymentBuildId ?? null,
+                verificationContractSha256: verificationSha256, publicReceiptSha256,
+                rehearsalReexecuted: false }, null, 2));
               NODE
 
       - ${{ if eq(parameters.operation, 'activateProduction') }}:
