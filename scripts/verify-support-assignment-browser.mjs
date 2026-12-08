@@ -1,4 +1,4 @@
-// Azure-only actual-bundle assignment UI checks. All accounts and ERP responses are synthetic.
+// Azure or explicit LOCAL assignment UI checks. Accounts and ERP responses are synthetic.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
@@ -8,16 +8,15 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
-import { validateCandidateCi } from "./package-support-candidate.mjs";
+import { supportBrowserRunContext, supportBrowserOutput, supportBrowserBundleEvidence } from "./support-browser-validation.mjs";
 
-validateCandidateCi(process.env);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), ".."), dist = join(root, "dist");
-const output = resolve(process.argv[2] || "");
-assert.ok(process.argv[2] && lstatSync(output).isDirectory()); assert.equal(realpathSync(output), output);
-assert.ok(output.startsWith(resolve(process.env.BUILD_ARTIFACTSTAGINGDIRECTORY) + sep));
+const localQa = process.argv.includes("--local-qa");
+const ci = supportBrowserRunContext({ localQa, root });
+const output = supportBrowserOutput(process.argv.slice(2), { localQa, root });
 const digest = value => createHash("sha256").update(value).digest("hex");
-const record = { schemaVersion: "support-assignment-browser-v1", sourceCommit: process.env.BUILD_SOURCEVERSION,
-  buildId: process.env.BUILD_BUILDID, synthetic: true, actualBundledApplication: true,
+const record = { schemaVersion: "support-assignment-browser-v1", ...ci,
+  bundleAssets: supportBrowserBundleEvidence(root), synthetic: true, actualBundledApplication: true,
   nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], screenshots: [], passed: false };
 const SITE = "https://assignment-fixture.example.test", USER = "alex@assignment-fixture.example.test";
 const priorUser = "sam@assignment-fixture.example.test";
@@ -199,7 +198,8 @@ await new Promise(done => server.listen(0, "127.0.0.1", done));
 const baseUrl = "http://127.0.0.1:" + server.address().port;
 const directory = mkdtempSync(join(tmpdir(), "support-assignment-browser-"));
 try {
-  await withSupportSyntheticChrome({ baseUrl, directory }, async ({ call }) => {
+  await withSupportSyntheticChrome({ baseUrl, directory, localQa }, async ({ call, networkPolicy }) => {
+    record.networkPolicy = networkPolicy;
     const evaluate = async expression => {
       const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       assert.equal(result.error, undefined); assert.equal(result.result?.exceptionDetails, undefined, "Browser script failed: " + expression.slice(0, 100));

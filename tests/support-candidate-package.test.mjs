@@ -339,8 +339,10 @@ test("production external-time installation plan never receives ledger access or
   writeFileSync(environmentFile,environmentBytes,{mode:0o600});
   const currentUid=process.getuid(), serviceUser=currentUid===0?"nobody":userInfo().username;
   const serviceUid=Number(execFileSync("id",["-u",serviceUser],{encoding:"utf8"}).trim());
-  const serviceGroup=execFileSync("id",["-gn",serviceUser],{encoding:"utf8"}).trim();
-  const serviceGid=Number(execFileSync("id",["-g",serviceUser],{encoding:"utf8"}).trim());
+  // A delegated non-root process may use a different group than its directory account's primary group.
+  const groupIdentity=currentUid===0?[serviceUser]:[];
+  const serviceGroup=execFileSync("id",["-gn",...groupIdentity],{encoding:"utf8"}).trim();
+  const serviceGid=Number(execFileSync("id",["-g",...groupIdentity],{encoding:"utf8"}).trim());
   const nodeExecutable=realpathSync(process.execPath), sourceRevision=artifact.sourceCommit,
     artifactDigest=artifact.contentDigest, expiresAt="2099-01-01T00:00:00Z";
   const value={version:1,environment:"PRODUCTION",applicationId:"ai.abit.supportportal",reviewed:true,

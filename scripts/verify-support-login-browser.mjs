@@ -1,4 +1,4 @@
-// Azure-only regression of the actual bundled portal. Every account/API is synthetic.
+// Azure or explicit LOCAL regression of the actual bundle. Every account/API is synthetic.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
@@ -8,19 +8,17 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
-import { validateCandidateCi } from "./package-support-candidate.mjs";
+import { supportBrowserRunContext, supportBrowserOutput, supportBrowserBundleEvidence } from "./support-browser-validation.mjs";
 import { workspaceRegressionCatalog, workspaceRegressionOverview, workspaceRegressionRecovery, verifySupportWorkspaceBrowser } from "./verify-support-workspace-browser-cases.mjs";
 
-const ci = validateCandidateCi(process.env);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
-const output = resolve(process.argv[2] || "");
-assert.ok(process.argv[2] && lstatSync(output).isDirectory());
-assert.equal(realpathSync(output), output);
-assert.ok(output.startsWith(resolve(process.env.BUILD_ARTIFACTSTAGINGDIRECTORY) + sep));
+const localQa = process.argv.includes("--local-qa");
+const ci = supportBrowserRunContext({ localQa, root });
+const output = supportBrowserOutput(process.argv.slice(2), { localQa, root });
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-const record = { schemaVersion: "support-login-browser-v1", sourceCommit: process.env.BUILD_SOURCEVERSION,
-  buildId: process.env.BUILD_BUILDID, synthetic: true, actualBundledApplication: true,
+const record = { schemaVersion: "support-login-browser-v1", ...ci,
+  bundleAssets: supportBrowserBundleEvidence(root), synthetic: true, actualBundledApplication: true,
   nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], screenshots: [], passed: false,
   immediateLoginUx: { schemaVersion: "support-immediate-login-ux-v1", synthetic: true,
     actualBundledApplication: true, nativeErpAcceptance: false, realCredentialsUsed: false,
@@ -291,7 +289,8 @@ const baseUrl = "http://127.0.0.1:" + server.address().port;
 const directory = mkdtempSync(join(tmpdir(), "support-login-browser-"));
 const count = path => calls.filter(item => item.path === path).length;
 try {
-  await withSupportSyntheticChrome({ baseUrl, directory }, async ({ call }) => {
+  await withSupportSyntheticChrome({ baseUrl, directory, localQa }, async ({ call, networkPolicy }) => {
+    record.networkPolicy = networkPolicy;
     const evaluate = async expression => {
       const response = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       assert.equal(response.error, undefined); assert.equal(response.result?.exceptionDetails, undefined, "Browser script failed: " + expression.slice(0, 120));
@@ -937,7 +936,7 @@ try {
     // Preserve the ten login cases; supplemental actual-bundle checks
     // reuse this synthetic browser and publish their own independent register.
     assert.equal(record.checks.length, 10);
-    await verifySupportWorkspaceBrowser({ call, evaluate, output, requests: () => calls,
+    await verifySupportWorkspaceBrowser({ call, evaluate, output, localQa, requests: () => calls,
       enableFixture: () => { state.workspaceRegression = true; state.overviewStatus = 200; },
       holdTotals: seconds => {
         state.totalsGate = barrier(); state.totalsSeconds = seconds;

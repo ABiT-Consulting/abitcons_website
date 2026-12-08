@@ -1,11 +1,11 @@
-// Azure-only regression of real bundled Staff navigation and search.
+// Azure or explicit LOCAL regression of bundled Staff navigation and search.
 // Reuses the existing synthetic login browser; never connects to live ERP.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { validateCandidateCi } from "./package-support-candidate.mjs";
+import { supportBrowserRunContext } from "./support-browser-validation.mjs";
 
 const fixtureProjects = [
   { id:"FIXTURE-PROJECT-ALPHA", title:"Alpha Web App", company:"Alpha Company" },
@@ -57,10 +57,10 @@ export const workspaceRegressionOverview = user => ({
   summary:{lastUpdated:new Date().toISOString(),openTickets:0,activeProjects:3,openTasks:1,blockedItems:0},
 });
 
-export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture,holdTotals,setTimeRows,signInAssignee}) {
-  validateCandidateCi(process.env);
-  const record={schemaVersion:"support-workspace-browser-v1",sourceCommit:process.env.BUILD_SOURCEVERSION,
-    buildId:process.env.BUILD_BUILDID,synthetic:true,actualBundledApplication:true,
+export async function verifySupportWorkspaceBrowser({call,evaluate,output,requests,enableFixture,holdTotals,setTimeRows,signInAssignee,localQa=false}) {
+  const ci=supportBrowserRunContext({localQa});
+  const record={schemaVersion:"support-workspace-browser-v1",...ci,
+    synthetic:true,actualBundledApplication:true,
     nativeErpAcceptance:false,realCredentialsUsed:false,reusedLoginBrowser:true,checks:[],screenshots:[],passed:false};
   const before=requests().length;
   const inspect=()=>evaluate(String.raw`(()=>{
