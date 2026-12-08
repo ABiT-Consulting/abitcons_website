@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { withSupportSyntheticChrome } from "./inspect-support-preview-browser.mjs";
 import { supportBrowserRunContext, supportBrowserOutput, supportBrowserBundleEvidence } from "./support-browser-validation.mjs";
 import { workspaceRegressionCatalog, workspaceRegressionOverview, workspaceRegressionRecovery, verifySupportWorkspaceBrowser } from "./verify-support-workspace-browser-cases.mjs";
+import { createSupportManagerBrowserFixture, verifySupportManagerBrowser } from "./verify-support-manager-browser-cases.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
@@ -38,6 +39,7 @@ const draftJourney = record.draftJourney = { schemaVersion: "support-draft-journ
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
+const managerFixture = createSupportManagerBrowserFixture();
 const calls = [];
 const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
 Object.assign(state, { attachmentRegression: false, attachmentListGate: null, attachmentContentGate: null,
@@ -170,6 +172,7 @@ const server = createServer(async (req, res) => {
       }
       const user = sessions.get(token);
       if (!user) return send(res, 401, { error: "Synthetic session expired." });
+      if (await managerFixture.handle({ req, res, path, user, send })) return;
       if (state.attachmentRegression) {
         const taskRoute = /^\/api\/support\/tasks\/([^/]+)\/(activity|attachments)(?:\/([^/]+)\/content)?$/.exec(path);
         if (taskRoute && req.method === "GET") {
@@ -949,6 +952,13 @@ try {
           "Assignee personal Dashboard");
       } });
 
+    await verifySupportManagerBrowser({ call, evaluate, output, localQa, requests: () => calls, fixture: managerFixture,
+      signInAdmin: async () => {
+        state.timeActive = []; state.totalsSeconds = 0; state.workspaceRegression = true;
+        await freshLogin(); await submit("fixture-admin");
+        await wait(value => value.workspace && value.active.includes("dashboard"), "Manager Admin workspace");
+      } });
+
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;
   });
@@ -956,6 +966,7 @@ try {
   record.error = error.stack || error.message; throw error;
 } finally {
   for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate]) gate?.release();
+  managerFixture.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");

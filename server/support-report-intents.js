@@ -54,16 +54,24 @@ export function parseSupportIntent(value) {
  * is created. The private credential is supplied by an approved server reference
  * and is never returned. Support has a distinct tenant/user-bound thread.
  */
-export function createExistingSupportRelay({ projectId, erpSite, readToken, fetchImpl = fetch,
+export function createExistingSupportRelay({ projectId, erpSite, readToken, fetchImpl = fetch, clock = Date.now,
   relayUrl = "http://127.0.0.1:8810/chatgpt-relay" } = {}) {
   if (!/^g-p-[A-Za-z0-9_-]{10,190}$/.test(projectId || "") || !exact(erpSite) ||
-      typeof readToken !== "function" || relayUrl !== "http://127.0.0.1:8810/chatgpt-relay") {
+      typeof readToken !== "function" || typeof clock !== "function" || relayUrl !== "http://127.0.0.1:8810/chatgpt-relay") {
     fail(503, "The existing Support relay context is not configured.");
   }
   return Object.freeze({
     projectId, namespace:"abit:support",
     async plan(scope, input) {
       if (scope?.erpSite !== erpSite || !exact(scope.erpUser)) fail(403, "A canonical Support identity is required.");
+      // Relative report dates come from the server clock, never user/catalog fields
+      // or a possibly older relay conversation. The manual report uses Dubai days.
+      const stamp = clock();
+      if (typeof stamp !== "number" || !Number.isFinite(stamp) || !Number.isFinite(new Date(stamp).getTime()))
+        fail(503, "The current report date could not be verified. Use manual controls.");
+      const today = new Date(stamp).toLocaleDateString("en-CA", { timeZone: "Asia/Dubai" });
+      const reportContext = { timeZone: "Asia/Dubai", today,
+        ownToday: { action: "REPORT", filters: { scope: "OWN", from: today, to: today } } };
       let token;
       try { token = await readToken(); } catch { fail(503, "The authorized central relay credential reference is unavailable. Manual controls remain available."); }
       if (typeof token !== "string" || token.length < 16) fail(503, "The existing central relay credential reference is unavailable.");
@@ -80,7 +88,12 @@ export function createExistingSupportRelay({ projectId, erpSite, readToken, fetc
         "Interpret this Support Portal staff request. Return exactly one fenced JSON object; this is planning only, execute no ERP action.",
         "Allowed actions: REPORT, START, PAUSE, RESUME, STOP, SHARED_START, INDEPENDENT_START, MANUAL_TIME, INTERNAL_CREATE, ASSIGN, REASSIGN, CLARIFY.",
         "Use only exact IDs from the authorized catalog. Unknown or ambiguous requests must CLARIFY. Never infer Admin authority.",
-        "REPORT fields: filters. Timer fields: taskId/activity/description or timerId. Shared/manual: taskIds/activity/description/weights and minutes/endedAt for manual.",
+        "REPORT uses a filters object permitting only scope, from, to, userIds, projectIds, taskIds, applicationIds, categories, states. Do not add other filter fields.",
+        "REPORT scope is OWN or TEAM. Use OWN for my/own reports; TEAM requires current Admin authority and an explicit team request. from/to are inclusive YYYY-MM-DD calendar dates in Asia/Dubai.",
+        "REPORT userIds/projectIds/taskIds/applicationIds are optional arrays of exact authorized IDs. categories is an optional array from WEB, WINDOWS_EXE, ANDROID_APK, MACOS, IOS, PWA, INTEGRATION, OTHER. states is an optional array from DRAFT, SUBMITTED, PENDING, NEEDS_REVIEW.",
+        "Use the server report context for relative dates. For today set both from and to to today. The ownToday object is a valid example for an own report for today; it is not an instruction to override the requested action or date range.",
+        "Server report context: " + JSON.stringify(reportContext),
+        "Timer fields: taskId/activity/description or timerId. Shared/manual: taskIds/activity/description/weights and minutes/endedAt for manual.",
         "Internal create: projectId/applicationId/subject/details/start. Assignment: taskId/assignee; explicit reassignment adds reason.",
         "ASSIGN and REASSIGN must use assignmentTaskIds only. Do not invent expectedVersion; the server binds the selected task's fresh native version before review.",
         "For help-only or unsupported requests, return CLARIFY with a brief helpful explanation or clarification. Never turn a help question into a task or timer action.",

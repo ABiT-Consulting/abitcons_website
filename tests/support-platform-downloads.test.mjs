@@ -31,7 +31,7 @@ const manifest = entries => ({ schemaVersion: 1, environment: "PRODUCTION", appl
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "support-downloads-")), downloads = join(root, "packages"),
     manifestFile = join(root, "downloads.json");
-  mkdirSync(downloads);
+  mkdirSync(downloads, { mode: 0o700 });
   const value = manifest();
   for (const item of value.entries) writeFileSync(join(downloads, item.fileName), item.id === "android" ? apk : windows, { mode: 0o400 });
   writeFileSync(manifestFile, JSON.stringify(value), { mode: 0o400 });
@@ -80,6 +80,10 @@ test("symlink paths, writable release files and unknown download IDs cannot expo
   rmSync(path); renameSync(other, path); chmodSync(path, 0o600);
   await assert.rejects(f.catalog.openDownload("windows-x64"), /differs/);
   chmodSync(path, 0o400);
+  chmodSync(f.downloads, 0o770);
+  await assert.rejects(f.catalog.openDownload("windows-x64"), /references are outside their reviewed release/);
+  chmodSync(f.downloads, 0o700);
+  assert.equal((await f.catalog.getState()).available, true);
   f.writeManifest({ ...f.value, origin: "https://different.fixture.test" });
   assert.equal((await f.catalog.getState()).reason, "DOWNLOAD_INVENTORY_VERIFICATION_REQUIRED");
 });
