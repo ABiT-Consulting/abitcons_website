@@ -424,8 +424,8 @@ try {
     await call("Page.navigate", {url:baseUrl+"/?fixture-case=no-script#support-portal"});
     let documentId, formId;
     for (let n=0;n<200;n++) {
-      documentId=(await call("DOM.getDocument",{depth:1})).result.root.nodeId;
-      formId=(await call("DOM.querySelector",{nodeId:documentId,selector:"[data-support-login-form]"})).result.nodeId;
+      documentId=(await call("DOM.getDocument",{depth:1})).result?.root?.nodeId;
+      formId=documentId ? (await call("DOM.querySelector",{nodeId:documentId,selector:"[data-support-login-form]"})).result?.nodeId : null;
       if (formId) break; await delay(25);
     }
     assert.ok(formId, "The no-script document must contain the actual login form");
