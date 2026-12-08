@@ -11,7 +11,7 @@ const stages = {
   assignment: ["PENDING", "CONFIRMED", "FAILED"],
   timer: ["NOT_REQUESTED", "PENDING", "STARTED", "UNCERTAIN"],
 };
-const retryLabels = { assignment: "Retry application link and assignment", start: "Retry timer start", reconcile: "Reconcile request" };
+const retryLabels = { create: "Retry task creation", assignment: "Retry application link and assignment", start: "Retry timer start", reconcile: "Reconcile request" };
 const blankState = () => ({
   authorized: false, identity: null, options: null, draft: null, submission: null, outcome: null,
   knownTaskId: null, loading: false, busy: false, unknown: false, notFound: false, error: "", notice: "", recoveryError: "",
@@ -65,11 +65,20 @@ export function buildSupportInternalPayload(values, identity, options, requestId
   return { requestId, subject, details, projectId, applicationId, priority, dueDate, assignee, start: start === true };
 }
 
+function pendingCreationCanRetry(result, knownTaskId) {
+  return !knownTaskId && result?.taskId === null && result.creation?.status === "PENDING" &&
+    result.binding?.status === "PENDING" && result.assignment?.status === "PENDING" &&
+    result.assignment.creatorAssigned !== true && ["NOT_REQUESTED", "PENDING"].includes(result.timer?.status) &&
+    !result.timer.id && !result.timer.outcome && result.timer.verified !== true &&
+    result.retryActions?.length === 1 && result.retryActions[0] === "create";
+}
+
 function verifiedOutcome(result, requestId, knownTaskId) {
   if (!result || result.requestId !== requestId || !Object.entries(stages).every(([key, allowed]) => allowed.includes(result[key]?.status)) ||
       !Array.isArray(result.retryActions) || result.retryActions.some(action => !Object.hasOwn(retryLabels, action)) ||
       (result.taskId !== null && (typeof result.taskId !== "string" || !result.taskId.trim())) ||
       (result.creation.status === "CREATED" && !result.taskId) || (knownTaskId && result.taskId !== knownTaskId) ||
+      (result.retryActions.includes("create") && !pendingCreationCanRetry(result, knownTaskId)) ||
       (result.timer.outcome === "NOT_STARTED" && (result.timer.status !== "PENDING" || result.timer.verified !== true || result.timer.id))) {
     throw new Error("The task result could not be verified. Check the same request’s status before continuing.");
   }
@@ -78,6 +87,14 @@ function verifiedOutcome(result, requestId, knownTaskId) {
 
 function internalRetryAllowed(state, action) {
   if (!state.outcome?.retryActions?.includes(action) || state.options?.creationAvailable !== true || state.unknown) return false;
+  if (action === "create") {
+    if (!pendingCreationCanRetry(state.outcome, state.knownTaskId) || !state.submission) return false;
+    try {
+      const checked = buildSupportInternalPayload(state.submission, state.identity, state.options,
+        state.submission.requestId, state.submission.start);
+      return Object.keys(checked).every(key => checked[key] === state.submission[key]);
+    } catch { return false; }
+  }
   if (action === "start") return canStartSupportInternalTask(state.identity, state.options, state.submission?.assignee);
   if (action === "assignment") return supportWorkspaceAccess(state.identity).isAdmin
     ? state.options.assignees.some(item => item.erpUser === state.submission?.assignee)
@@ -142,6 +159,9 @@ export function createSupportInternalController({
     try { persist(); } catch { state.notice = "The result is available, but browser recovery could not be refreshed. Keep this request reference."; }
     onOutcome(state.outcome);
   };
+  const retainedOutcomeError = error => error?.message || (state.knownTaskId
+    ? "The task exists, but a follow-up step needs attention."
+    : "Task creation needs attention. Keep this request reference and use only its available retry action.");
   const retainErrorOutcome = error => {
     if (!error?.result) return false;
     try { rememberOutcome(error.result); return true; }
@@ -252,7 +272,7 @@ export function createSupportInternalController({
         if (!current(version)) return false;
         const receipt = retainErrorOutcome(error);
         if (error?.status === 401 || (error?.status === 403 && !receipt)) { deny(error); return false; }
-        if (receipt) { state.error = error?.message || "The task exists, but a follow-up step needs attention."; return false; }
+        if (receipt) { state.error = retainedOutcomeError(error); return false; }
         state.unknown = true;
         state.error = "Creation has not been confirmed. Check the status of this same request before retrying. " + (error?.message || "");
         return false;
@@ -274,7 +294,7 @@ export function createSupportInternalController({
         if (!current(version)) return false;
         const receipt = retainErrorOutcome(error);
         if (error?.status === 401 || (error?.status === 403 && !receipt)) { deny(error); return false; }
-        if (receipt) { state.error = error?.message || "The task exists, but a follow-up step needs attention."; return false; }
+        if (receipt) { state.error = retainedOutcomeError(error); return false; }
         state.unknown = true;
         if (error?.status === 404) {
           state.notFound = !state.knownTaskId;
@@ -303,9 +323,11 @@ export function createSupportInternalController({
         if (!current(version)) return false;
         const receipt = retainErrorOutcome(error);
         if (error?.status === 401 || (error?.status === 403 && !receipt)) { deny(error); return false; }
-        if (receipt) { state.error = error?.message || "The task exists, but a follow-up step needs attention."; return false; }
+        if (receipt) { state.error = retainedOutcomeError(error); return false; }
         state.unknown = true;
-        state.error = "The " + (action === "start" ? "timer start" : action) + " result is not confirmed. The existing task and request reference are retained. Check status before retrying.";
+        state.error = action === "create"
+          ? "Task creation is not confirmed. The original request reference is retained. Check status before retrying."
+          : "The " + (action === "start" ? "timer start" : action) + " result is not confirmed. The existing task and request reference are retained. Check status before retrying.";
         return false;
       } finally {
         if (current(version)) { state.busy = false; publish(); }

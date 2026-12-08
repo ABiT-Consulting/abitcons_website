@@ -240,7 +240,7 @@ test("lost Task creation response stays uncertain without automatic POST or fabr
   await f.workflow.execute(CTX, INPUT);
   await f.workflow.status(CTX, INPUT.requestId);
   await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "assignment" }), { status: 409 });
-  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), { status: 422 });
+  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), { status: 409 });
   const reviewed = await f.workflow.retry(CTX, INPUT.requestId, { action: "reconcile" });
   assert.equal(reviewed.creation.status, "UNCERTAIN");
   assert.equal(f.state.calls.create.length, 1);
@@ -611,4 +611,135 @@ test("Create and Start requires exact rejection identity and never treats generi
   f.state.onStart = async () => { throw Object.assign(new Error("Generic validation rejection"), { status: 422 }); };
   const result = await f.workflow.execute(CTX, { ...INPUT, start: true });
   assert.equal(result.timer.status, "UNCERTAIN"); assert.equal(result.timer.outcome, undefined);
+});
+
+
+test("read-only creation preparation fails before dispatch and one explicit retry preserves the original intent", async t => {
+  const f = fixture(t), prepared = Object.freeze({ body: { fixture: true } });
+  let preparations = 0;
+  f.providers.prepareTask = async (_ctx, args) => {
+    preparations++;
+    assert.equal(f.row().creation_status, "PENDING");
+    assert.equal(f.state.calls.create.length, 0);
+    assert.equal(args.payload.subject, INPUT.subject);
+    if (preparations === 1) throw Object.assign(new Error("Synthetic preflight read unavailable"), { status: 503 });
+    return prepared;
+  };
+  await assert.rejects(() => f.workflow.execute(CTX, INPUT), error => {
+    assert.equal(error.status, 503);
+    assert.equal(error.result.creation.status, "PENDING");
+    assert.deepEqual(error.result.retryActions, ["create"]);
+    return true;
+  });
+  assert.equal(f.row().lease_token, null);
+  assert.equal(f.state.calls.create.length, 0);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM support_internal_create_audit WHERE event='CREATE_DISPATCHED'").get().count, 0);
+  await assert.rejects(() => f.workflow.execute(CTX, { ...INPUT, subject: "Changed task intent" }), { status: 409 });
+  f.state.onCreate = async (_ctx, args) => {
+    assert.equal(args.prepared, prepared);
+    assert.equal(args.payload.subject, INPUT.subject);
+    return { taskId: "TASK-PREPARED-1" };
+  };
+  const result = await f.workflow.retry(CTX, INPUT.requestId, { action: "create" });
+  assert.equal(result.creation.status, "CREATED");
+  assert.equal(result.assignment.status, "CONFIRMED");
+  assert.equal(f.state.calls.create.length, 1);
+  assert.equal(preparations, 2);
+  assert.doesNotMatch(JSON.stringify(result), /"prepared"|"body"/);
+  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), { status: 409 });
+  assert.equal(f.state.calls.create.length, 1);
+});
+
+test("creation preparation authority loss stays undispatched and retry requires current authority", async t => {
+  const f = fixture(t);
+  f.providers.prepareTask = async () => { f.state.allowed = false; throw denied(); };
+  await assert.rejects(() => f.workflow.execute(CTX, INPUT), error => error.status === 403 && !error.result);
+  assert.equal(f.row().creation_status, "PENDING");
+  assert.equal(f.state.calls.create.length, 0);
+  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), error => error.status === 403 && !error.result);
+  assert.equal(f.state.calls.create.length, 0);
+  f.state.allowed = true;
+  f.providers.prepareTask = async () => ({ ready: true });
+  const result = await f.workflow.retry(CTX, INPUT.requestId, { action: "create" });
+  assert.equal(result.creation.status, "CREATED");
+  assert.equal(f.state.calls.create.length, 1);
+});
+
+test("an active preparation lease suppresses create retry and concurrent callers cannot dispatch twice", async t => {
+  const f = fixture(t), started = deferred(), finish = deferred();
+  f.providers.prepareTask = async () => { started.resolve(); return finish.promise; };
+  const first = f.workflow.execute(CTX, INPUT);
+  await started.promise;
+  const pending = await f.workflow.status(CTX, INPUT.requestId);
+  assert.equal(pending.creation.status, "PENDING");
+  assert.deepEqual(pending.retryActions, []);
+  await assert.rejects(() => f.workflow.execute(CTX, INPUT), { status: 409 });
+  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), { status: 409 });
+  assert.equal(f.state.calls.create.length, 0);
+  finish.resolve({ ready: true });
+  assert.equal((await first).creation.status, "CREATED");
+  assert.equal(f.state.calls.create.length, 1);
+});
+
+test("expired preparation cannot dispatch and a fresh worker may retry only the unsent original request", async t => {
+  const f = fixture(t), started = deferred(), finish = deferred();
+  f.providers.prepareTask = async () => { started.resolve(); return finish.promise; };
+  const first = f.workflow.execute(CTX, INPUT);
+  const rejection = assert.rejects(() => first, { status: 409 });
+  await started.promise;
+  f.state.now += 101;
+  const worker = f.make(f.open());
+  const pending = await worker.status(CTX, INPUT.requestId);
+  assert.equal(pending.creation.status, "PENDING");
+  assert.deepEqual(pending.retryActions, ["create"]);
+  finish.resolve({ ready: true });
+  await rejection;
+  assert.equal(f.state.calls.create.length, 0);
+  f.providers.prepareTask = async () => ({ ready: true });
+  assert.equal((await worker.retry(CTX, INPUT.requestId, { action: "create" })).creation.status, "CREATED");
+  assert.equal(f.state.calls.create.length, 1);
+});
+
+test("a contradictory historical dispatch marker never enables creation retry on a PENDING row", async t => {
+  const f = fixture(t);
+  f.providers.prepareTask = async () => { throw Object.assign(new Error("Synthetic read failure"), { status: 503 }); };
+  await assert.rejects(() => f.workflow.execute(CTX, INPUT), { status: 503 });
+  f.db.prepare("INSERT INTO support_internal_create_audit(erp_site,creator,request_id,event,task_id,details_json,created_ms) VALUES(?,?,?,'CREATE_DISPATCHED',NULL,'{}',?)")
+    .run(ERP_SITE, CTX.erpUser, INPUT.requestId, f.state.now);
+  f.providers.prepareTask = async () => ({ ready: true });
+  assert.deepEqual((await f.workflow.status(CTX, INPUT.requestId)).retryActions, []);
+  await assert.rejects(() => f.workflow.retry(CTX, INPUT.requestId, { action: "create" }), { status: 409 });
+  await assert.rejects(() => f.workflow.execute(CTX, INPUT), { status: 409 });
+  assert.equal(f.state.calls.create.length, 0);
+});
+
+
+test("a fresh worker creates once before an expired old preparation finishes and retains the winning receipt", async t => {
+  const f = fixture(t), started = deferred(), finish = deferred();
+  let preparations = 0;
+  f.providers.prepareTask = async () => {
+    if (++preparations === 1) { started.resolve(); return finish.promise; }
+    return { ready: true };
+  };
+  const first = f.workflow.execute(CTX, INPUT);
+  const rejection = assert.rejects(() => first, error => {
+    assert.equal(error.status, 409);
+    assert.equal(error.result.creation.status, "CREATED");
+    assert.equal(error.result.taskId, "TASK-FIXTURE-1");
+    return true;
+  });
+  await started.promise;
+  f.state.now += 101;
+  const worker = f.make(f.open());
+  const winner = await worker.retry(CTX, INPUT.requestId, { action: "create" });
+  assert.equal(winner.creation.status, "CREATED");
+  assert.equal(winner.assignment.status, "CONFIRMED");
+  assert.equal(f.state.calls.create.length, 1);
+  finish.resolve({ ready: true });
+  await rejection;
+  assert.equal(f.state.calls.create.length, 1);
+  assert.equal(f.row().task_id, winner.taskId);
+  assert.equal(f.row().creation_status, "CREATED");
+  assert.equal(f.row().assignment_status, "CONFIRMED");
+  assert.equal(f.row().lease_token, null);
 });

@@ -526,6 +526,46 @@ test("Staff create-only persists private application-bound work, exact self assi
   });
 });
 
+
+test("an ERP read failure during creation preparation remains unsent and retries the same native task exactly once", async () => {
+  await withFixture(async f => {
+    const { request } = await f.login(STAFF);
+    const body = f.payload({ requestId: "predispatch-read-failure-20261208" });
+    let failedReads = 0;
+    f.controls.onGet = () => {
+      const row = f.inspectDb.prepare("SELECT creation_status FROM support_internal_create_requests WHERE request_id=?").get(body.requestId);
+      const authorized = f.inspectDb.prepare("SELECT details_json FROM support_internal_create_audit WHERE request_id=? AND event='STAGE_AUTHORIZED'")
+        .all(body.requestId).some(event => JSON.parse(event.details_json).stage === "create");
+      if (row && authorized && f.taskWrites().length === 0) {
+        failedReads++;
+        throw Object.assign(new Error("Synthetic pre-dispatch ERP read outage"), { status: 503 });
+      }
+    };
+    const failed = await create(f, request, body);
+    assert.equal(failed.status, 503, failed.text);
+    assert.equal(outcome(failed).creation.status, "PENDING");
+    assert.deepEqual(outcome(failed).retryActions, ["create"]);
+    assert.equal(outcome(failed).taskId, null);
+    assert.equal(f.taskWrites().length, 0);
+    assert.ok(failedReads > 0);
+    assert.doesNotMatch(failed.text, /synthetic-key|synthetic-secret|pre-dispatch ERP read outage/);
+    f.controls.onGet = null;
+    const recovered = await requestStatus(f, request, body.requestId);
+    assert.equal(outcome(recovered).creation.status, "PENDING");
+    assert.deepEqual(outcome(recovered).retryActions, ["create"]);
+    const created = await retry(f, request, body.requestId, "create");
+    assert.equal(created.status, 200, created.text);
+    assert.equal(outcome(created).creation.status, "CREATED");
+    assert.equal(outcome(created).assignment.status, "CONFIRMED");
+    assert.equal(f.taskWrites().length, 1);
+    assert.equal(f.taskWrites()[0].body.subject, body.subject);
+    assert.equal(f.taskWrites()[0].body.description, body.details);
+    assert.equal(f.assignmentWrites().length, 1);
+    assert.equal((await retry(f, request, body.requestId, "create")).status, 409);
+    assert.equal(f.taskWrites().length, 1);
+  });
+});
+
 test("Client, forged fields, cross-project application and ordinary Assignee cross-assignment are denied before native writes", async () => {
   await withFixture(async f => {
     const staff = await f.login(STAFF), client = await f.login(CLIENT);
@@ -677,6 +717,7 @@ test("lost native Task creation stays uncertain without fabricated correlation o
     const uncertain = await create(f, staff.request, body);
     assert.equal(uncertain.status, 202, uncertain.text);
     assert.equal(outcome(uncertain).creation.status, "UNCERTAIN");
+    assert.equal((await retry(f, staff.request, body.requestId, "create")).status, 409);
     assert.equal(outcome(uncertain).taskId, null);
     assert.deepEqual(outcome(uncertain).retryActions, []);
     const replay = await create(f, staff.request, body);
@@ -889,7 +930,7 @@ test("internal HTTP routes enforce authentication, safe JSON parsing and explici
       { method: "POST", realStream: true, body: f.payload() });
     assert.equal(valid.status, 201, valid.text);
     assert.equal(outcome(valid).creation.status, "CREATED");
-    await deniedBeforeNativeWrite(f, () => retry(f, request, f.payload().requestId, "create"), [422]);
+    await deniedBeforeNativeWrite(f, () => retry(f, request, f.payload().requestId, "create"), [409]);
   });
 });
 
@@ -1697,7 +1738,9 @@ test("DEV native mutation gate blocks Task creation whose native validation cros
   await withFixture(async f => {
     const { request } = await f.login(STAFF), requestId = "dev-gate-delayed-create-001";
     const hold = nativeGateHold(f, () => f.inspectDb.prepare(
-      "SELECT creation_status FROM support_internal_create_requests WHERE request_id=?").get(requestId)?.creation_status === "CREATING");
+      "SELECT creation_status FROM support_internal_create_requests WHERE request_id=?").get(requestId)?.creation_status === "PENDING" &&
+      f.inspectDb.prepare("SELECT details_json FROM support_internal_create_audit WHERE request_id=? AND event='STAGE_AUTHORIZED'")
+        .all(requestId).some(event => JSON.parse(event.details_json).stage === "create"));
     const pending = create(f, request, f.payload({ requestId }));
     await hold.waitFor(pending); admissionOpen = false; hold.release();
     const response = await pending;

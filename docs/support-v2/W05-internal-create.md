@@ -16,15 +16,18 @@ This module separates the stages:
 
 1. Validate current authority and native scope.
 2. Persist immutable request intent and authoritative Company before any native Task POST.
-3. Record that native creation was dispatched.
-4. Receive the canonical Task ID from `createTask` and durably save it immediately.
-5. Bind the Task to a private INTERNAL WorkItem and explicit application.
-6. Ensure and read back the exact native assignment.
-7. If requested, revalidate authority and independently verify the creator's current native assignment before Start.
+3. Finish optional read-only `prepareTask` work while creation remains PENDING.
+4. Recheck the request lease and record that native creation was dispatched immediately before `createTask`.
+5. Receive the canonical Task ID from `createTask` and durably save it immediately.
+6. Bind the Task to a private INTERNAL WorkItem and explicit application.
+7. Ensure and read back the exact native assignment.
+8. If requested, revalidate authority and independently verify the creator's current native assignment before Start.
 
-Binding, assignment or Start failures retain the Task ID. Retry actions never re-enter native Task creation. The Task creation provider must return its verified Task ID as soon as that identity is known; it must not combine later binding, assignment or timer operations into the same return boundary.
+Binding, assignment or Start failures retain the Task ID. Binding, assignment and timer retries never re-enter native Task creation. The explicit `create` retry sends a first native POST only for a proven undispatched PENDING intent. The Task creation provider must return its verified Task ID as soon as that identity is known; it must not combine later binding, assignment or timer operations into the same return boundary.
 
-A native POST without a verified response is **UNCERTAIN**, even if a transport error looks retryable. A lease expiry during an in-flight create also becomes UNCERTAIN. No automatic Task POST is allowed from that state.
+A native POST without a verified response is **UNCERTAIN**, even if a transport error looks retryable. A lease expiry after the dispatch marker also becomes UNCERTAIN. No automatic Task POST is allowed from that state.
+
+A failed read-only preparation leaves the original intent PENDING with no native Task dispatch. After the lease releases, the server offers an explicit same-request `create` retry only when the durable row has no Task or timer identity, its binding and assignment remain PENDING, and its audit has no creation dispatch or Task-identity event. A retry revalidates current authority and uses the immutable original payload. Active leases, contradictory dispatch history, CREATING, UNCERTAIN and known Tasks cannot gain this action. Existing uncertain requests are not reclassified or rewritten.
 
 ## API
 
@@ -41,7 +44,7 @@ Factory:
 Methods:
 
     execute(ctx, input)
-    retry(ctx, requestId, { action: "assignment" | "start" | "reconcile" })
+    retry(ctx, requestId, { action: "create" | "assignment" | "start" | "reconcile" })
     status(ctx, requestId)
 
 The authenticated creator is the exact `ctx.erpUser`. Optional `ctx.erpSite`, if present, must match the configured canonical ERP site. The registry is scoped by `(erpSite, creator, requestId)`; one user's request ID is not another user's receipt.
@@ -80,7 +83,8 @@ The service supplies freshly authorized native operations; this registry does no
 | Provider | Input and verified result |
 | --- | --- |
 | validate | `validate(ctx, payload, { stage, erpSite, requestId, taskId, company })` returns `{ company }` from authoritative native Project/Company scope. |
-| createTask | `createTask(ctx, { payload, erpSite, company, requestId, taskId:null })` returns `{ taskId }` separately from every later stage. |
+| prepareTask | Optional read-only `prepareTask(ctx, { payload, erpSite, company, requestId, taskId:null })` completes awaited identity/project checks before dispatch and may return private prepared data. It must perform no native mutation. Failure leaves the original intent undispatched; lease ownership is checked again after it resolves. |
+| createTask | `createTask(ctx, { payload, erpSite, company, requestId, taskId:null, prepared? })` performs native creation and returns `{ taskId }` separately from every later stage. Prepared data is private and omitted from receipts. |
 | bindPrivateTask | Receives the same envelope with known Task ID; returns `{ verified:true }` only after private INTERNAL WorkItem/application binding is verified. |
 | ensureAssignment | Receives the envelope plus `verifyOnly`; returns `{ verified:true, assignee, creatorAssigned }` with exact native user identity. |
 | startTimer | Optional. Receives the envelope plus stable `idempotencyKey`; returns `{ verified:true, id, taskId, erpUser }` matching the exact creator and Task. |
@@ -123,7 +127,7 @@ Retry actions are derived from stored stage evidence and available trusted adapt
 - `assignment` resumes failed private binding and native assignment for the same known Task.
 - `start` verifies current creator assignment and retries only timer Start.
 - `reconcile` obtains exact trusted native creation correlation; it never POSTs another Task.
-- There is no retry-create action.
+- `create`: only a proven undispatched PENDING intent with an inactive lease; resubmits the same durable payload after fresh validation and read-only preparation. It cannot retry a dispatched or uncertain native write.
 
 The missing native timer adapter produces a real created Task plus PENDING Start and an explicit adapter prerequisite. It produces no timer record. Create-only remains NOT_REQUESTED.
 
@@ -153,6 +157,7 @@ The unit suite covers:
 - Lost/malformed create response, exact and rejected correlation proofs.
 - Concurrent workers, durable interrupted-create restart and late Task ID preservation after lease expiry.
 - Fresh authority on replay/status/retry and between native stages.
+- Read-only preparation failures, preserved original payload, one native POST after an explicit retry, active/expired preparation leases, overlapping worker takeover and contradictory dispatch history.
 - Company drift without scope rewrite.
 - Missing native timer adapter and no invented time ledger.
 - Fresh native assignment readback before Start.
@@ -160,7 +165,7 @@ The unit suite covers:
 - Exact native timer proof and late timer acknowledgement.
 - Unknown request 404 with no side effects.
 
-Tests use synthetic temporary databases and injected providers only. They perform no native ERP requests, use no credentials and send no messages. Tests/builds must run through the authorized Azure pipeline; no local tests/builds were run for this change.
+Tests use synthetic temporary databases and injected providers only. They perform no native ERP requests, use no production credentials and send no messages. The original W05 checkpoint followed the Azure-only policy and ran no local tests/builds. For the 2026-12-08 task-creation correction, the user explicitly authorized isolated local testing after Azure hosted minutes were exhausted; this exception covers the isolated regression checks and their local QA build, and does not authorize a production release.
 
 ## Remaining W05 acceptance
 

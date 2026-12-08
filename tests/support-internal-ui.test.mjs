@@ -43,6 +43,13 @@ const outcome = (patch = {}) => ({
   assignment: { status: "CONFIRMED", assignee: staff.erpUser, creatorAssigned: true },
   timer: { status: "NOT_REQUESTED" }, retryActions: [], message: "Task created and assigned.", ...patch,
 });
+const pendingCreation = (patch = {}) => outcome({
+  taskId: null, creation: { status: "PENDING", error: "Task creation has not been sent to ERP." },
+  binding: { status: "PENDING" },
+  assignment: { status: "PENDING", assignee: staff.erpUser, creatorAssigned: false },
+  timer: { status: "NOT_REQUESTED" }, retryActions: ["create"],
+  message: "Retry this same request when the service is available.", ...patch,
+});
 const memoryStorage = () => {
   const records = new Map();
   return { records, getItem: key => records.get(key) || null, setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) };
@@ -401,4 +408,145 @@ test("uncertain or unsupported no-start claims never permit Create another", asy
     assert.equal(controller.newDraft(), false);
     assert.doesNotMatch(renderSupportInternalTask(controller.getState()), /data-internal-new/);
   }
+});
+
+
+test("An explicit unsent creation receipt retries only its immutable request and suppresses duplicate clicks", async () => {
+  const calls = [], pending = deferred();
+  let generated = 0;
+  const { controller, storage } = await ready({
+    newRequestId: () => { generated++; return requestId; },
+    request: async (path, args) => {
+      calls.push({ path, args });
+      if (path.endsWith("/retry")) return pending.promise;
+      throw Object.assign(new Error("Task preparation is temporarily unavailable."), { status: 503, result: pendingCreation() });
+    },
+  });
+  assert.equal(await controller.submit(draftValues()), false);
+  const original = { ...controller.getState().submission };
+  assert.equal(controller.getState().unknown, false);
+  assert.equal(controller.getState().knownTaskId, null);
+  assert.equal(controller.change({ subject: "Do not change the submitted request" }), false);
+  assert.equal(controller.newDraft(), false);
+  assert.equal(await controller.sendOriginal(), false);
+  assert.equal(await controller.retry("assignment"), false);
+  assert.match(renderSupportInternalTask(controller.getState()), /data-internal-retry="create">Retry task creation/);
+  const retry = controller.retry("create");
+  assert.equal(await controller.retry("create"), false);
+  assert.equal(await controller.submit(draftValues()), false);
+  assert.equal(controller.newDraft(), false);
+  assert.match(renderSupportInternalTask(controller.getState()), /data-internal-retry="create" disabled/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].path, "/api/support/internal-tasks");
+  assert.equal(calls[1].path, "/api/support/internal-tasks/" + requestId + "/retry");
+  assert.deepEqual(calls[1].args, { method: "POST", payload: { action: "create" } });
+  assert.deepEqual(controller.getState().submission, original);
+  pending.resolve(outcome());
+  assert.equal(await retry, true);
+  assert.equal(controller.getState().knownTaskId, "TASK-CREATED");
+  assert.equal(controller.getState().submission.requestId, requestId);
+  assert.equal(generated, 1);
+  assert.deepEqual(JSON.parse([...storage.records.values()][0]).payload, original);
+  assert.equal(calls.filter(call => call.path === "/api/support/internal-tasks").length, 1);
+});
+
+test("A lost creation retry response requires status reconciliation before any further retry", async () => {
+  const calls = [];
+  const { controller } = await ready({ request: async (path, args) => {
+    calls.push({ path, args });
+    if (path.endsWith("/retry")) throw new Error("Creation retry response lost");
+    return args ? pendingCreation() : outcome();
+  } });
+  assert.equal(await controller.submit(draftValues()), true);
+  assert.equal(await controller.retry("create"), false);
+  assert.equal(controller.getState().unknown, true);
+  assert.equal(await controller.retry("create"), false);
+  assert.equal(await controller.sendOriginal(), false);
+  assert.equal(controller.newDraft(), false);
+  assert.match(renderSupportInternalTask(controller.getState()), /original request reference is retained/);
+  assert.doesNotMatch(controller.getState().error, /existing task/);
+  assert.equal(await controller.checkStatus(), true);
+  assert.equal(controller.getState().knownTaskId, "TASK-CREATED");
+  assert.equal(await controller.retry("create"), false);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].path, "/api/support/internal-tasks/" + requestId);
+  assert.equal(calls[2].args, undefined);
+});
+
+test("Create retry capability on uncertain, dispatched or inconsistent receipts fails closed", async () => {
+  for (const patch of [
+    { creation: { status: "UNCERTAIN" } },
+    { creation: { status: "CREATING" } },
+    { creation: { status: "CREATED" }, taskId: "TASK-ALREADY-CREATED" },
+    { taskId: "TASK-ALREADY-CREATED" },
+    { binding: { status: "BOUND" } },
+    { assignment: { status: "CONFIRMED", assignee: staff.erpUser, creatorAssigned: true } },
+    { assignment: { status: "PENDING", assignee: staff.erpUser, creatorAssigned: true } },
+    { timer: { status: "STARTED", id: "TIMER-EXISTS" } },
+    { timer: { status: "PENDING", id: "TIMER-EXISTS" } },
+    { timer: { status: "PENDING", outcome: "NOT_STARTED", verified: true } },
+    { retryActions: ["create", "assignment"] },
+    { retryActions: ["create", "create"] },
+  ]) {
+    let calls = 0;
+    const { controller } = await ready({ request: async () => { calls++; return pendingCreation(patch); } });
+    assert.equal(await controller.submit(draftValues()), false);
+    assert.equal(controller.getState().outcome, null);
+    assert.equal(controller.getState().unknown, true);
+    assert.equal(await controller.retry("create"), false);
+    assert.equal(await controller.sendOriginal(), false);
+    assert.equal(controller.newDraft(), false);
+    assert.equal(calls, 1);
+    assert.doesNotMatch(renderSupportInternalTask(controller.getState()), /data-internal-retry="create"/);
+  }
+});
+
+test("A known Task cannot be replaced by a receipt offering task creation", async () => {
+  let calls = 0;
+  const { controller } = await ready({ request: async (path) => {
+    calls++;
+    return path.endsWith("/retry") ? pendingCreation() : outcome({
+      assignment: { status: "FAILED", assignee: staff.erpUser, creatorAssigned: false }, retryActions: ["assignment"],
+    });
+  } });
+  await controller.submit(draftValues());
+  assert.equal(await controller.retry("assignment"), false);
+  assert.equal(controller.getState().knownTaskId, "TASK-CREATED");
+  assert.equal(controller.getState().unknown, true);
+  assert.equal(await controller.retry("create"), false);
+  assert.equal(await controller.sendOriginal(), false);
+  assert.equal(calls, 2);
+});
+
+test("An unsent creation retry requires the unchanged request to remain within current options", async () => {
+  for (const revoke of [
+    options => { options.creationAvailable = false; },
+    options => { options.projects = []; },
+    options => { options.applications.find(app => app.id === "APP-A").state = "ARCHIVED"; },
+    options => { options.assignees = []; },
+    options => { options.timerAvailable = false; },
+  ]) {
+    const options = internalOptions(admin, { timerAvailable: true });
+    let calls = 0;
+    const { controller } = await ready({ identity: admin, options, request: async () => {
+      calls++; return pendingCreation({ timer: { status: "PENDING" } });
+    } });
+    assert.equal(await controller.submit(draftValues(), true), true);
+    revoke(options);
+    assert.equal(await controller.retry("create"), false);
+    assert.equal(calls, 1);
+    assert.match(renderSupportInternalTask(controller.getState()), /data-internal-retry="create" disabled/);
+    assert.equal(controller.getState().submission.start, true);
+    assert.equal(controller.newDraft(), false);
+  }
+});
+
+test("An unsent error receipt without an error message never claims that a Task exists", async () => {
+  const { controller } = await ready({ request: async () => {
+    throw { status: 503, result: pendingCreation() };
+  } });
+  assert.equal(await controller.submit(draftValues()), false);
+  assert.match(controller.getState().error, /Task creation needs attention/);
+  assert.doesNotMatch(controller.getState().error, /task exists/i);
+  assert.equal(controller.getState().unknown, false);
 });

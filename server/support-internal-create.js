@@ -162,6 +162,14 @@ export function createInternalTaskWorkflow({
     return after;
   };
   const active = row => Boolean(row?.lease_token && row.lease_until > now());
+  // PENDING is retryable only while no native creation dispatch or identity was
+  // ever recorded. Never reinterpret an older UNCERTAIN request as unsent.
+  const undispatchedCreation = row => Boolean(row && row.creation_status === "PENDING" &&
+    row.task_id === null && row.binding_status === "PENDING" && row.assignment_status === "PENDING" &&
+    ["NOT_REQUESTED", "PENDING"].includes(row.timer_status) && row.timer_id === null &&
+    !db.prepare("SELECT 1 FROM support_internal_create_audit WHERE erp_site=? AND creator=? AND request_id=? " +
+      "AND event IN ('CREATE_DISPATCHED','TASK_ID_PERSISTED','TASK_ID_RECONCILED','TASK_ID_CONFLICT') LIMIT 1")
+      .get(erpSite, row.creator, row.request_id));
   const recoverExpired = row => {
     if (!row?.lease_token || active(row)) return row;
     const patch = { lease_token: null, lease_until: 0 };
@@ -177,6 +185,7 @@ export function createInternalTaskWorkflow({
     const stage = (status, error) => ({ status, ...(error ? { error } : {}) });
     const busy = active(row);
     const retryActions = [];
+    if (!busy && undispatchedCreation(row)) retryActions.push("create");
     if (!busy && row.creation_status === "UNCERTAIN" && typeof providers.resolveCreatedTask === "function") {
       retryActions.push("reconcile");
     }
@@ -201,7 +210,8 @@ export function createInternalTaskWorkflow({
     };
     const message = busy ? "The existing request is being processed; refresh this same request." :
       creation.error || binding.error || assignment.error || timer.error ||
-      (row.task_id ? "Task " + row.task_id + " is created; creation, assignment and timer outcomes are recorded separately."
+      (undispatchedCreation(row) ? "Task creation has not been sent to ERP. Retry this same request when the service is available." :
+      row.task_id ? "Task " + row.task_id + " is created; creation, assignment and timer outcomes are recorded separately."
         : "The request intent is recorded; ERP Task creation has not been confirmed.");
     return { requestId: row.request_id, taskId: row.task_id, creation, binding, assignment, timer, retryActions, message };
   };
@@ -405,10 +415,16 @@ export function createInternalTaskWorkflow({
   }
   async function create(ctx, user, id, token) {
     let row = await authorizeStage(ctx, user, id, token, "create");
+    if (!undispatchedCreation(row)) throw failure("Only an undispatched Task request may retry creation.", 409);
+    // Read-only provider preparation must finish before the durable native
+    // dispatch boundary. A failed ERP identity/project read leaves the original
+    // intent PENDING, and the lease is checked again before any native write.
+    const prepared = typeof providers.prepareTask === "function"
+      ? await providers.prepareTask(ctx, args(row)) : undefined;
     row = change(user, id, token, { creation_status: "CREATING", creation_error: null }, "CREATE_DISPATCHED");
     let taskId;
     try {
-      const result = await providers.createTask(ctx, args(row));
+      const result = await providers.createTask(ctx, { ...args(row), ...(prepared === undefined ? {} : { prepared }) });
       taskId = canonical(result?.taskId, "verified ERP Task ID");
     } catch (error) {
       if (owned(user, id, token)) change(user, id, token, {
@@ -481,7 +497,7 @@ export function createInternalTaskWorkflow({
     requestKey(id);
     if (!options || typeof options !== "object" || Array.isArray(options) ||
         Object.keys(options).some(key => key !== "action") ||
-        !["assignment", "start", "reconcile"].includes(options.action)) throw failure("Invalid Task retry action.");
+        !["create", "assignment", "start", "reconcile"].includes(options.action)) throw failure("Invalid Task retry action.");
     let token = null;
     try {
       const before = read(user, id);
@@ -490,7 +506,10 @@ export function createInternalTaskWorkflow({
       const company = await validate(ctx, payload, before, "attempt");
       const claimed = claim(user, id, payload, company, options.action);
       token = claimed.token;
-      if (options.action === "reconcile") await reconcile(ctx, user, id, token);
+      if (options.action === "create") {
+        if (!undispatchedCreation(claimed.row)) throw failure("Only an undispatched Task request may retry creation.", 409);
+        await create(ctx, user, id, token);
+      } else if (options.action === "reconcile") await reconcile(ctx, user, id, token);
       else {
         const row = read(user, id);
         if (row.creation_status !== "CREATED" || !row.task_id) throw failure("A verified Task ID is required for this retry.", 409);

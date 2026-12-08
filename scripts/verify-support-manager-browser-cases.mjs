@@ -30,7 +30,8 @@ const body = async req => {
 
 export function createSupportManagerBrowserFixture() {
   const fixture = { enabled: false, applications: clone(initialApplications), internalPosts: [], applicationWrites: [],
-    receipts: new Map(), internalGate: null, applicationGate: null, applicationReads: 0, internalReads: 0 };
+    receipts: new Map(), internalGate: null, applicationGate: null, applicationReads: 0, internalReads: 0,
+    internalPreflightFailures: 0, internalRetries: [] };
   fixture.holdInternal = () => { assert.equal(fixture.internalGate, null); fixture.internalGate = barrier(); return () => { fixture.internalGate?.release(); fixture.internalGate = null; }; };
   fixture.holdApplications = () => { assert.equal(fixture.applicationGate, null); fixture.applicationGate = barrier(); return () => { fixture.applicationGate?.release(); fixture.applicationGate = null; }; };
   fixture.release = () => { fixture.internalGate?.release(); fixture.applicationGate?.release(); fixture.internalGate = fixture.applicationGate = null; };
@@ -77,12 +78,38 @@ export function createSupportManagerBrowserFixture() {
       const payload = await body(req); fixture.internalPosts.push(clone(payload));
       if (fixture.internalGate) await fixture.internalGate.promise;
       assert.equal(payload.start, false, "This fixture only authorizes Create Only");
+      if (!fixture.receipts.has(payload.requestId) && fixture.internalPreflightFailures > 0) {
+        fixture.internalPreflightFailures--;
+        const receipt = { requestId: payload.requestId, taskId: null,
+          creation: { status: "PENDING", error: "Task creation has not been sent to ERP." },
+          binding: { status: "PENDING" }, assignment: { status: "PENDING", assignee: payload.assignee, creatorAssigned: false },
+          timer: { status: "NOT_REQUESTED" }, retryActions: ["create"],
+          message: "Retry this same request when the service is available." };
+        fixture.receipts.set(payload.requestId, receipt);
+        return reply(503, { error: "Synthetic task preparation is temporarily unavailable.", result: receipt });
+      }
       if (!fixture.receipts.has(payload.requestId)) fixture.receipts.set(payload.requestId, {
         requestId: payload.requestId, taskId: "MANAGER-CREATED-TASK", creation: { status: "CREATED" },
         binding: { status: "BOUND" }, assignment: { status: "CONFIRMED", assignee: payload.assignee, creatorAssigned: payload.assignee === user.erpUser },
         timer: { status: "NOT_REQUESTED" }, retryActions: [], message: "Synthetic task created, linked and assigned.",
       });
       return reply(201, fixture.receipts.get(payload.requestId));
+    }
+    const retryMatch = path.match(/^\/api\/support\/internal-tasks\/([^/]+)\/retry$/);
+    if (retryMatch && req.method === "POST") {
+      const requestId = decodeURIComponent(retryMatch[1]), payload = await body(req);
+      const receipt = fixture.receipts.get(requestId);
+      assert.deepEqual(payload, { action: "create" });
+      assert.equal(receipt?.creation.status, "PENDING");
+      assert.equal(receipt.taskId, null);
+      assert.deepEqual(receipt.retryActions, ["create"]);
+      fixture.internalRetries.push({ requestId, payload: clone(payload) });
+      if (fixture.internalGate) await fixture.internalGate.promise;
+      fixture.receipts.set(requestId, { requestId, taskId: "MANAGER-RETRIED-TASK", creation: { status: "CREATED" },
+        binding: { status: "BOUND" }, assignment: { status: "CONFIRMED", assignee: receipt.assignment.assignee,
+          creatorAssigned: receipt.assignment.assignee === user.erpUser },
+        timer: { status: "NOT_REQUESTED" }, retryActions: [], message: "Synthetic retained request created, linked and assigned." });
+      return reply(200, fixture.receipts.get(requestId));
     }
     if (path.startsWith("/api/support/internal-tasks/") && req.method === "GET") {
       fixture.internalReads++;
@@ -113,6 +140,7 @@ export async function verifySupportManagerBrowser({ call, evaluate, output, requ
       internalText: internal?.innerText || "", internalForm: !!internalForm,
       internalReady: !!internalForm?.querySelector("fieldset:not(:disabled)"),
       newInternalReady: !!internal?.querySelector("[data-internal-new]:not(:disabled)"),
+      retryCreationReady: !!internal?.querySelector('[data-internal-retry="create"]:not(:disabled)'),
       result: internal?.querySelector("#support-internal-result")?.textContent || "",
       internalApplications: [...internalForm?.querySelectorAll('[name="applicationId"] option') || []].map(e => e.value).filter(Boolean),
       appProjects: [...form?.querySelectorAll('[name="projectIds"] option') || []].map(e => e.value),
@@ -207,6 +235,40 @@ export async function verifySupportManagerBrowser({ call, evaluate, output, requ
       assert.match((await inspect()).result, /MANAGER-CREATED-TASK/);
       return { sameRequest: true, creationPosts: 1 };
     });
+    await test("An unsent creation failure survives reload and explicitly retries the same request once", async () => {
+      await click("[data-internal-new]");
+      await wait(value => value.internalReady, "New internal draft");
+      await action(field(internalForm, "subject"), "Synthetic Manager retry preparation");
+      await action(field(internalForm, "projectId"), projectA, "change");
+      await action(field(internalForm, "applicationId"), "MANAGER-APP-A", "change");
+      await action(field(internalForm, "details"), "Synthetic preflight failure; no live ERP mutation.");
+      fixture.internalPreflightFailures = 1;
+      await submit(internalForm);
+      await wait(value => value.retryCreationReady && value.internalText.includes("not been sent to ERP"), "Explicit unsent creation receipt");
+      assert.equal(fixture.internalPosts.length, 2);
+      const original = clone(fixture.internalPosts[1]), requestId = original.requestId;
+      assert.notEqual(requestId, fixture.internalPosts[0].requestId);
+      assert.equal((await inspect()).newInternalReady, false);
+      await call("Page.reload", { ignoreCache: true });
+      await wait(value => value.retryCreationReady && value.internalText.includes(requestId), "Recover unsent request");
+      assert.equal(fixture.internalPosts.length, 2);
+      const release = fixture.holdInternal();
+      try {
+        await click('[data-internal-retry="create"]');
+        await wait(value => fixture.internalRetries.length === 1 && !value.retryCreationReady, "Pending explicit creation retry");
+        await click('[data-internal-retry="create"]');
+        assert.equal(fixture.internalRetries.length, 1);
+        assert.equal((await inspect()).newInternalReady, false);
+        assert.deepEqual(fixture.internalRetries[0], { requestId, payload: { action: "create" } });
+        const saved = await evaluate('JSON.parse(sessionStorage.getItem("abit-support-internal-request:" + encodeURIComponent("admin@login-fixture.example.test")))');
+        assert.deepEqual(saved.payload, original);
+      } finally { release(); }
+      await wait(value => value.newInternalReady && value.result.includes("MANAGER-RETRIED-TASK"), "Recovered task creation");
+      assert.equal(fixture.internalPosts.length, 2);
+      assert.equal(fixture.internalRetries.length, 1);
+      assert.equal((await inspect()).internalText.includes(requestId), true);
+      return { originalSubmissionPosts: 1, explicitCreationRetries: 1, sameRequestAfterReload: true, duplicateRetryPrevented: true };
+    });
     await test("Application register protects system entries and blocks incomplete creation", async () => {
       await go("applications"); await wait(value => value.appReady, "Application catalog");
       assert.equal(await evaluate('!!document.querySelector(\'[data-application-edit="UNCLASSIFIED"]\')'), false);
@@ -300,6 +362,7 @@ export async function verifySupportManagerBrowser({ call, evaluate, output, requ
     record.requestCounts = Object.fromEntries([...new Set(requests().slice(before).map(value => value.path))]
       .map(path => [path, requests().slice(before).filter(value => value.path === path).length]));
     record.internalCreationPosts = fixture.internalPosts.length;
+    record.explicitCreationRetries = fixture.internalRetries.length;
     record.applicationWriteAttempts = fixture.applicationWrites.length;
     record.outboundMessagingAttempted = requests().slice(before).some(value => /\/messaging(?:\/|$)/.test(value.path) && value.method !== "GET");
     assert.equal(record.outboundMessagingAttempted, false);

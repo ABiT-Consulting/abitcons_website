@@ -2726,7 +2726,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
   };
   const internalTasks = createInternalTaskWorkflow({ db, erpSite, providers: {
     validate: validateInternalTarget,
-    createTask: async (ctx, { payload, company }) => {
+    prepareTask: async (ctx, { payload, company }) => {
       await verifiedApplicationOwner(payload.assignee, ctx.request);
       const current = await internalIdentity(ctx);
       if (payload.assignee !== current.erpUser) requireCapability(current, "admin:manage");
@@ -2739,7 +2739,12 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       const provenance = mintDevMutation?.({ operation: "INTERNAL_TASK_CREATE", actorUserId: current.erpUser,
         company, projectIds: [payload.projectId], taskRefs: [], targetUserIds: [payload.assignee],
         requestId: payload.requestId, body }) || null;
-      const data = (await erpRequest("POST", "/api/resource/Task", body, {}, provenance)).data;
+      return { body, provenance };
+    },
+    createTask: async (_ctx, { prepared }) => {
+      // All awaited identity/project preparation completed before the workflow's
+      // CREATE_DISPATCHED marker. Native admission and POST remain unchanged.
+      const data = (await erpRequest("POST", "/api/resource/Task", prepared.body, {}, prepared.provenance)).data;
       // Persist this ID before any subsequent binding or assignment await.
       return { taskId: exactIdentifier(data?.name, "created ERP Task ID") };
     },
