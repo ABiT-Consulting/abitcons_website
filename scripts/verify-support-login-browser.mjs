@@ -28,6 +28,8 @@ const record = { schemaVersion: "support-login-browser-v1", ...ci,
 const publicSurface = record.publicSurface = { schemaVersion: "support-public-surface-v1", synthetic: true,
   actualBundledApplication: true, checks: [], passed: false };
 const immediateLoginUx = record.immediateLoginUx;
+const bootstrapSafety = record.bootstrapSafety = { schemaVersion: "support-login-bootstrap-safety-v1", synthetic: true,
+  actualBundledApplication: true, checks: [], screenshots: [], nativeFormPosts: [], credentialUrlRequests: [], passed: false };
 const identityBoundary = record.identityBoundary = { schemaVersion: "support-identity-boundary-v1",
   synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
   realCredentialsUsed: false, checks: [], passed: false };
@@ -41,7 +43,7 @@ const site = "https://login-fixture.example.test";
 const sessions = new Map();
 const managerFixture = createSupportManagerBrowserFixture();
 const calls = [];
-const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
+const state = { bundleGate: barrier(), heldBundleRequests: 0, signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
 Object.assign(state, { attachmentRegression: false, attachmentListGate: null, attachmentContentGate: null,
   attachmentListStatus: 200, attachmentContentStatus: 200, attachmentEmpty: false, attachmentUnsafe: false,
   intakeGate: null, attachmentRecovered: false, attachmentExecutable: false });
@@ -142,6 +144,8 @@ const send = (res, status, body) => {
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://127.0.0.1"), path = url.pathname;
+    if (url.searchParams.has("login") || url.searchParams.has("password"))
+      bootstrapSafety.credentialUrlRequests.push({path,method:req.method,fieldNames:[...url.searchParams.keys()]});
     const includeOwnTime = url.searchParams.get("include_time") !== "0";
     if (path.startsWith("/api/")) {
       const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
@@ -149,6 +153,10 @@ const server = createServer(async (req, res) => {
       if (path === "/api/health") return send(res, 200, { ok: true });
       if (path === "/api/signin" && req.method === "POST") {
         let raw = ""; for await (const bytes of req) { raw += bytes; assert.ok(raw.length < 4096); }
+        if (!String(req.headers["content-type"] || "").startsWith("application/json")) {
+          bootstrapSafety.nativeFormPosts.push({ method:req.method, fieldNames:[...new URLSearchParams(raw).keys()], bytes:Buffer.byteLength(raw) });
+          return send(res,400,{error:"Synthetic sign-in requires a JSON body."});
+        }
         const body = JSON.parse(raw);
         if (state.signInGate) await state.signInGate.promise;
         if (body.password !== "synthetic-password")
@@ -278,6 +286,9 @@ const server = createServer(async (req, res) => {
     if (!file.startsWith(dist + sep) || !existsSync(file) || !lstatSync(file).isFile()) {
       res.writeHead(404); return res.end();
     }
+    if (extname(file) === ".js" && state.bundleGate) {
+      state.heldBundleRequests++; await state.bundleGate.promise; if (res.destroyed) return;
+    }
     let bytes = readFileSync(file);
     if (file === join(dist, "index.html")) bytes = Buffer.from(bytes.toString().replace("<head>",
       '<head><meta name="abit-support-dev-runtime" content="verified-loopback">' +
@@ -316,6 +327,7 @@ try {
       const dashboard=portal?.querySelector('[data-support-view="dashboard"]');
       return{
         ready:document.readyState,href:location.href,state:portal?.dataset.supportAuthState,
+        loginReady:portal?.querySelector("[data-support-login-form]")?.dataset.supportLoginReady==="true",
         guest:visible(portal?.querySelector("[data-support-signed-out]")),
         form:visible(portal?.querySelector("[data-support-login-form]")),
         pending:visible(pending),shell:visible(shell),retry:visible(portal?.querySelector("[data-support-auth-retry]")),
@@ -370,12 +382,76 @@ try {
       await evaluate('localStorage.removeItem("abit-auth-user");true');
       const target = baseUrl + "/?fixture-case=" + (++navigationSequence) + "#support-portal";
       await call("Page.navigate", { url: target });
-      await wait(value => value.href === target && value.ready === "complete" && value.state === "signed-out" && value.form, "Fresh login");
+      await wait(value => value.href === target && value.ready === "complete" && value.state === "signed-out" && value.loginReady && value.form, "Fresh login");
       await watchGuest();
     };
     await call("Page.enable", {});
     await call("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-    await wait(value => value.ready === "complete" && value.state === "signed-out" && value.form, "Initial login");
+    // Hold the real compiled module so static/native form behavior is deterministic.
+    for (let n = 0; n < 200; n++) {
+      if (state.heldBundleRequests && await evaluate('!!document.querySelector("[data-support-login-form]")')) break;
+      await delay(25);
+    }
+    assert.ok(state.heldBundleRequests > 0, "The application module must still be held");
+    const staticForm = await evaluate(String.raw`(() => {
+      const form=document.querySelector("[data-support-login-form]");
+      return {method:form.method,action:form.action,ready:form.dataset.supportLoginReady,
+        controls:[...form.querySelectorAll("[data-support-login-control]")].map(e=>({name:e.name,type:e.type,disabled:e.disabled}))};
+    })()`);
+    assert.equal(staticForm.method, "post"); assert.equal(staticForm.action, baseUrl + "/api/signin");
+    assert.equal(staticForm.ready, undefined); assert.equal(staticForm.controls.length, 4);
+    assert.equal(staticForm.controls.every(control => control.disabled), true);
+    const beforeStaticSubmit = count("/api/signin");
+    const serialized = await evaluate(String.raw`(() => {
+      const form=document.querySelector("[data-support-login-form]");
+      form.elements.login.value="synthetic-pre-js-user";form.elements.password.value="synthetic-pre-js-password";
+      form.querySelector("button[type=submit]").click();
+      return [...new FormData(form).keys()];
+    })()`);
+    await delay(100); assert.deepEqual(serialized, []);
+    assert.equal(count("/api/signin"), beforeStaticSubmit);
+    bootstrapSafety.checks.push({label:"A delayed bundle leaves all login controls disabled; ordinary clicks send no request",passed:true});
+    // The native submit bypass is deliberately separate from ordinary user input.
+    await evaluate('HTMLFormElement.prototype.submit.call(document.querySelector("[data-support-login-form]"));true');
+    await wait(value => bootstrapSafety.nativeFormPosts.length === 1 && new URL(value.href).pathname === "/api/signin",
+      "Rejected native empty POST");
+    assert.deepEqual(bootstrapSafety.nativeFormPosts[0].fieldNames, []);
+    assert.equal(bootstrapSafety.nativeFormPosts[0].bytes, 0);
+    assert.equal(bootstrapSafety.credentialUrlRequests.length, 0);
+    bootstrapSafety.checks.push({label:"Direct native fallback is an empty same-origin POST with no credential URL",passed:true});
+
+    await call("Emulation.setScriptExecutionDisabled", {value:true});
+    await call("Page.navigate", {url:baseUrl+"/?fixture-case=no-script#support-portal"});
+    let documentId, formId;
+    for (let n=0;n<200;n++) {
+      documentId=(await call("DOM.getDocument",{depth:1})).result.root.nodeId;
+      formId=(await call("DOM.querySelector",{nodeId:documentId,selector:"[data-support-login-form]"})).result.nodeId;
+      if (formId) break; await delay(25);
+    }
+    assert.ok(formId, "The no-script document must contain the actual login form");
+    const controls=(await call("DOM.querySelectorAll",{nodeId:formId,selector:"[data-support-login-control]"})).result.nodeIds;
+    assert.equal(controls.length,4);
+    for (const nodeId of controls) {
+      const attributes=(await call("DOM.getAttributes",{nodeId})).result.attributes;
+      assert.ok(attributes.includes("disabled"));
+    }
+    const noScript=(await call("DOM.querySelector",{nodeId:formId,selector:"noscript p"})).result.nodeId;
+    assert.ok(noScript, "The browser must render the no-JavaScript instruction");
+    const button=(await call("DOM.querySelector",{nodeId:formId,selector:"button[type=submit]"})).result.nodeId;
+    await call("DOM.scrollIntoViewIfNeeded",{nodeId:button});
+    const box=(await call("DOM.getBoxModel",{nodeId:button})).result.model.border;
+    const x=(box[0]+box[2])/2,y=(box[1]+box[5])/2;
+    await call("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",clickCount:1});
+    await call("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"left",clickCount:1});
+    await delay(100); assert.equal(count("/api/signin"),beforeStaticSubmit+1);
+    assert.equal(bootstrapSafety.credentialUrlRequests.length,0);
+    bootstrapSafety.checks.push({label:"With JavaScript disabled the browser renders guidance and disabled login controls cannot submit",passed:true});
+    await capture("no-script-disabled",bootstrapSafety.screenshots);
+    await call("Emulation.setScriptExecutionDisabled",{value:false});
+    state.bundleGate.release(); state.bundleGate=null;
+    await call("Page.navigate",{url:baseUrl+"/?fixture-case=bootstrap-ready#support-portal"});
+    await wait(value => value.ready === "complete" && value.state === "signed-out" && value.loginReady && value.form, "Initial login");
+    bootstrapSafety.checks.push({label:"After the module binds, normal login becomes ready",passed:true});
     await watchGuest(); await capture("desktop-signed-out"); check("Initial login form remains visible and usable");
     const checkSupportHero = async label => {
       const value = await evaluate(`(()=>{const photo=document.querySelector("[data-photo-image]");return{support:document.documentElement.classList.contains("support-host"),present:!!photo,src:photo?.getAttribute("src"),current:photo?.currentSrc||"",requests:performance.getEntriesByType("resource").filter(e=>e.name.startsWith("https://images.unsplash.com/")||e.name.startsWith("https://www.nasa.gov/")).length}})()`);
@@ -887,7 +963,7 @@ try {
     await freshLogin();
     const storageInit=await call("Page.addScriptToEvaluateOnNewDocument",{source:'Object.defineProperty(window,"localStorage",{configurable:true,get(){throw new DOMException("Synthetic storage blocked","SecurityError")}});'});
     const blockedTarget=baseUrl+"/?fixture-case=blocked-storage#support-portal";
-    await call("Page.navigate",{url:blockedTarget});await wait(value=>value.href===blockedTarget&&value.form,"Blocked storage still renders login");
+    await call("Page.navigate",{url:blockedTarget});await wait(value=>value.href===blockedTarget&&value.ready==="complete"&&value.state==="signed-out"&&value.loginReady&&value.form,"Blocked storage still renders a bound login");
     await submit("fixture-admin");await wait(value=>value.workspace,"Tab-only session with blocked storage");
     await waitUi(`(()=>{const e=document.querySelector("[data-support-storage-notice]");return e&&!e.hidden&&e.textContent.includes("this tab only")})()`,"Honest persistence notice");
     await evaluate('document.querySelector("[data-theme-toggle]").click();true');
@@ -959,16 +1035,18 @@ try {
         await wait(value => value.workspace && value.active.includes("dashboard"), "Manager Admin workspace");
       } });
 
+    assert.equal(bootstrapSafety.credentialUrlRequests.length,0,"Credentials must never appear in any request URL");
+    bootstrapSafety.passed = true;
     record.requestCounts = Object.fromEntries([...new Set(calls.map(item => item.path))].map(path => [path, count(path)]));
     record.passed = true;
   });
 } catch (error) {
   record.error = error.stack || error.message; throw error;
 } finally {
-  for (const gate of [state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate]) gate?.release();
+  for (const gate of [state.bundleGate, state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate]) gate?.release();
   managerFixture.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, publicSurfaceChecks: publicSurface.checks.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, publicSurfaceChecks: publicSurface.checks.length, bootstrapSafetyChecks: bootstrapSafety.checks.length, synthetic: true }));
 }

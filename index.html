@@ -1101,21 +1101,22 @@
               <p class="support-alert" data-auth-status aria-live="polite">
                 Not signed in.
               </p>
-              <form class="auth-form support-login-form" data-support-login-form>
+              <form class="auth-form support-login-form" method="post" action="/api/signin" data-support-login-form>
                 <label>
                   ERPNext username or email
-                  <input type="text" name="login" placeholder="ERPNext username or email address" autocomplete="username" required />
+                  <input type="text" name="login" placeholder="ERPNext username or email address" autocomplete="username" required disabled data-support-login-control />
                 </label>
                 <label>
                   ERPNext password
-                  <input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required />
+                  <input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required disabled data-support-login-control />
                 </label>
                 <div class="support-login-options">
-                  <button class="support-link-button" type="button" data-support-forgot-password>
+                  <button class="support-link-button" type="button" data-support-forgot-password disabled data-support-login-control>
                     Forgot password?
                   </button>
                 </div>
-                <button class="btn primary" type="submit">Sign in to Support</button>
+                <button class="btn primary" type="submit" disabled data-support-login-control>Sign in to Support</button>
+                <noscript><p class="auth-feedback">Enable JavaScript to sign in securely.</p></noscript>
                 <p class="support-erp-login-hint">Sign in with the credentials for your ERPNext User record. Support Admin is a permission, not a separate password.</p>
               </form>
               <p class="auth-feedback" aria-live="polite" data-auth-feedback></p>

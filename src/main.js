@@ -1972,7 +1972,7 @@ if (supportPortal) {
     }
     if (authRetryButton) authRetryButton.hidden = phase !== "retry";
     const submit = loginForm?.querySelector('button[type="submit"]');
-    if (submit) submit.disabled = loading;
+    if (submit) submit.disabled = loading || loginForm?.dataset.supportLoginReady !== "true";
     if (phase === "signing-in") authPendingTitle?.focus({ preventScroll: true });
   };
 
@@ -3723,6 +3723,13 @@ forgotPasswordButton?.addEventListener("click", async () => {
       refreshVisibleTime();
     }
   });
+
+  // Static controls stay disabled until the submit handler and workspace listeners exist.
+  // The HTML POST fallback also keeps credentials out of a native navigation URL.
+  if (loginForm) {
+    loginForm.dataset.supportLoginReady = "true";
+    loginForm.querySelectorAll("[data-support-login-control]").forEach(control => { control.disabled = false; });
+  }
 
   loadSupportOverview();
   startSupportRefresh();
