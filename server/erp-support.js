@@ -1,3 +1,4 @@
+import { createSupportErpTransport } from "./support-erp-transport.js";
 import { supportActivityDateMetadata } from "./support-activity-time.js";
 import { createSupportTaskStatusWorkflow, supportTaskStatusError, supportTaskStatusRevisionKey, SUPPORT_TASK_STATUS_ERRORS } from "./support-task-status.js";
 import { mapSupportReads } from "./support-read-concurrency.js";
@@ -192,6 +193,9 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     Accept: "application/json",
   };
 
+  const erpTransport = createSupportErpTransport({ erpSite });
+  const fetchErp = erpTransport.fetch;
+
   // Retry only read-only ERP requests on short-lived upstream outages.
   // Login/password and task creation requests are never retried.
   const erpRequest = async (method, path, body = undefined, headers = {}, provenance = null, beforeDispatch = null) => {
@@ -218,7 +222,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
             throw supportTaskStatusError("TASK_STATUS_PREPARATION_FAILED");
           }
         }
-        const response = await fetch(baseUrl + path, {
+        const response = await fetchErp(baseUrl + path, {
           ...options,
           signal: AbortSignal.timeout(30000),
         });
@@ -431,7 +435,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       }
       let response;
       try {
-        response = await fetch(baseUrl + resource, {
+        response = await fetchErp(baseUrl + resource, {
           headers: { Cookie: verifiedCookie, Accept: "application/json" },
           signal: AbortSignal.timeout(15000),
         });
@@ -455,7 +459,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
           ]),
         });
         try {
-          const fallback = await fetch(
+          const fallback = await fetchErp(
             baseUrl + "/api/method/frappe.client.get_value?" + query,
             {
               headers: { Cookie: verifiedCookie, Accept: "application/json" },
@@ -537,7 +541,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     // different from a rejected password or missing Support Admin checkbox.
     let response;
     try {
-      response = await fetch(baseUrl + "/api/method/login", {
+      response = await fetchErp(baseUrl + "/api/method/login", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
         body: form,
@@ -579,7 +583,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
 
     let who;
     try {
-      const whoResponse = await fetch(baseUrl + "/api/method/frappe.auth.get_logged_user", {
+      const whoResponse = await fetchErp(baseUrl + "/api/method/frappe.auth.get_logged_user", {
         headers: { Cookie: cookie, Accept: "application/json" },
         signal: AbortSignal.timeout(20000),
       });
@@ -1133,7 +1137,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     }
     // The descriptor is computed from the same bytes, name and MIME type in form.
     admitNativeMutation("POST", "/api/method/upload_file", descriptor, provenance);
-    const response = await fetch(baseUrl + "/api/method/upload_file", {
+    const response = await fetchErp(baseUrl + "/api/method/upload_file", {
       method: "POST",
       headers: { ...adminHeaders },
       body: form, signal: AbortSignal.timeout(30000),
@@ -1242,7 +1246,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         /(?:^|\/)\.\.(?:\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path)) throw missingTask();
     const url = new URL(baseUrl + path);
     if (url.origin !== new URL(baseUrl).origin) throw missingTask();
-    const response = await fetch(url, { headers: adminHeaders, redirect: "error", signal: AbortSignal.timeout(20000) });
+    const response = await fetchErp(url, { headers: adminHeaders, redirect: "error", signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw missingTask();
     const limit = 10 * 1024 * 1024;
     if (Number(response.headers.get("content-length") || 0) > limit) {
@@ -3618,6 +3622,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
         : { verified: false, available: false, code: "DEV_TIMER_NOT_CONFIGURED", nativeWrites: 0 };
     },
     close: () => {
+      erpTransport.close();
       messagingWorker?.stop();
       reportService.clear(); internalTaskTimer?.close?.(); messagingIntegration?.close?.(); db.close();
     },

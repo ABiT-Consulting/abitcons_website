@@ -110,7 +110,7 @@ async function withFixture(run, config = {}) {
   };
   const bytes = Buffer.from("private attachment fixture");
   const events = [];
-  const controls = { userList: null, userDocument: null, activityPage: null, commentWrite: null,
+  const controls = { userList: null, userDocument: null, activityPage: null, commentWrite: null, attachmentDownload: null,
     statusTaskRead: null, statusTaskWrite: null, statusToDoPage: null, statusAdmission: null,
     statusFields: [{ fieldname: "status", fieldtype: "Select", options: "Open\nWorking\nPending Review\nOverdue\nTemplate\nCompleted\nCancelled", read_only: 0 }],
     statusCustom: [], statusSetters: [], timePending: false, timeMalformed: false, statusAdmissions: [] };
@@ -270,6 +270,9 @@ async function withFixture(run, config = {}) {
     if (url.pathname.startsWith("/api/resource/File/")) {
       const id = decodeURIComponent(url.pathname.slice("/api/resource/File/".length));
       return files[id] ? jsonResponse(200, { data: files[id] }) : jsonResponse(404, {});
+    }
+    if (url.pathname.startsWith("/private/files/") && controls.attachmentDownload) {
+      return controls.attachmentDownload({ url, options });
     }
     if (url.pathname === "/private/files/approved.txt") {
       return new Response(bytes, { status: 200, headers: { "content-type": "text/plain", "content-length": String(bytes.length) } });
@@ -473,6 +476,150 @@ test("Client attachment list and content proxy enforce task ownership, same orig
       const start = events.length;
       await assert.rejects(() => service.downloadAttachment(request, IDS.visible, id), hidden);
       assert.equal(events.slice(start).some(event => event.path.includes("/files/") || event.origin !== SITE), false);
+    }
+  });
+});
+
+// Inert MZ-prefixed bytes exercise binary transfer only; no executable is launched.
+const ATTACHMENT_DOWNLOAD_LIMIT = 10 * 1024 * 1024;
+const executableFixtureBytes = size => {
+  const bytes = Buffer.alloc(size, 0x5a);
+  bytes.write("MZ-inert-support-download-fixture", 0, "ascii");
+  return bytes;
+};
+const executableAttachmentPath = "/api/support/tasks/" + IDS.visible + "/attachments/FILE-VISIBLE/content";
+const configureExecutableAttachment = (fixture, size, response) => {
+  Object.assign(fixture.files["FILE-VISIBLE"], {
+    file_name: "inert-support-fixture.exe", file_size: size,
+    file_url: "/private/files/inert-support-fixture.exe",
+  });
+  fixture.controls.attachmentDownload = ({ url, options }) => {
+    assert.equal(url.origin, SITE);
+    assert.equal(url.pathname, "/private/files/inert-support-fixture.exe");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "token fixture-key:fixture-secret");
+    return response();
+  };
+};
+
+test("EXE task attachments retain exact bytes and private download headers below and at the 10 MiB limit", async t => {
+  for (const size of [1024, ATTACHMENT_DOWNLOAD_LIMIT]) await t.test(String(size) + " bytes", async () => {
+    await withFixture(async fixture => {
+      const expected = executableFixtureBytes(size);
+      let upstreamDownloads = 0;
+      configureExecutableAttachment(fixture, size, () => {
+        upstreamDownloads++;
+        return new Response(expected, { headers: {
+          "content-type": "application/vnd.microsoft.portable-executable",
+          "content-length": String(size),
+        } });
+      });
+      const { request } = await fixture.login(CLIENT);
+      const result = await fixture.route(executableAttachmentPath, request);
+      assert.equal(result.status, 200);
+      assert.equal(result.bytes.length, size);
+      assert.ok(result.bytes.equals(expected), "The complete EXE download must match the original inert bytes.");
+      assert.equal(result.headers["content-type"], "application/octet-stream");
+      assert.equal(result.headers["content-disposition"],
+        "attachment; filename*=UTF-8''inert-support-fixture.exe");
+      assert.equal(result.headers["cache-control"], "private, no-store");
+      assert.equal(result.headers["x-content-type-options"], "nosniff");
+      assert.equal(result.headers["content-security-policy"], "sandbox");
+      assert.equal(upstreamDownloads, 1);
+    });
+  });
+});
+
+test("EXE attachment declared above 10 MiB cancels the upstream body before consuming bytes", async () => {
+  await withFixture(async fixture => {
+    let pulls = 0, cancellations = 0;
+    configureExecutableAttachment(fixture, ATTACHMENT_DOWNLOAD_LIMIT + 1, () => new Response(
+      new ReadableStream({
+        pull() { pulls++; assert.fail("An oversized declared attachment must not be read."); },
+        cancel() { cancellations++; },
+      }, { highWaterMark: 0 }),
+      { headers: { "content-length": String(ATTACHMENT_DOWNLOAD_LIMIT + 1) } },
+    ));
+    const { request } = await fixture.login(CLIENT);
+    const result = await fixture.route(executableAttachmentPath, request);
+    assert.equal(result.status, 413);
+    assert.deepEqual(JSON.parse(result.text), { error: "Attachment exceeds the supported size." });
+    assert.equal(result.headers["content-disposition"], undefined);
+    assert.equal(pulls, 0);
+    assert.equal(cancellations, 1);
+  });
+});
+
+test("EXE attachment streaming stops at the first byte above 10 MiB even with absent or inaccurate Content-Length", async t => {
+  for (const declared of [null, "1"]) await t.test(declared === null ? "no length" : "underreported length", async () => {
+    await withFixture(async fixture => {
+      const chunkBytes = 64 * 1024;
+      let delivered = 0, pulls = 0, cancellations = 0;
+      configureExecutableAttachment(fixture, ATTACHMENT_DOWNLOAD_LIMIT, () => new Response(
+        new ReadableStream({
+          pull(controller) {
+            pulls++;
+            assert.ok(delivered <= ATTACHMENT_DOWNLOAD_LIMIT,
+              "The reader must cancel without requesting any trailing oversized body.");
+            const size = delivered < ATTACHMENT_DOWNLOAD_LIMIT ? chunkBytes : 1;
+            const chunk = Buffer.alloc(size, 0x5a);
+            if (delivered === 0) chunk.write("MZ-inert-support-download-fixture", 0, "ascii");
+            delivered += size;
+            controller.enqueue(chunk);
+          },
+          cancel() { cancellations++; },
+        }, { highWaterMark: 0 }),
+        { headers: declared === null ? {} : { "content-length": declared } },
+      ));
+      const { request } = await fixture.login(CLIENT);
+      const result = await fixture.route(executableAttachmentPath, request);
+      assert.equal(result.status, 413);
+      assert.deepEqual(JSON.parse(result.text), { error: "Attachment exceeds the supported size." });
+      assert.equal(result.headers["content-disposition"], undefined);
+      assert.equal(delivered, ATTACHMENT_DOWNLOAD_LIMIT + 1);
+      assert.equal(pulls, ATTACHMENT_DOWNLOAD_LIMIT / chunkBytes + 1);
+      assert.equal(cancellations, 1);
+    });
+  });
+});
+
+test("EXE names never bypass authentication, Task ownership or fresh Assignee assignment scope", async () => {
+  await withFixture(async fixture => {
+    const expected = executableFixtureBytes(1024);
+    let upstreamDownloads = 0;
+    configureExecutableAttachment(fixture, expected.length, () => {
+      upstreamDownloads++;
+      return new Response(expected, { headers: { "content-length": String(expected.length) } });
+    });
+    fixture.todos.push({ name: "TODO-EXE", allocated_to: STAFF, reference_type: "Task",
+      reference_name: IDS.visible, status: "Open" });
+    const requests = new Map();
+    for (const principal of [CLIENT, STAFF, ADMIN]) {
+      const { request } = await fixture.login(principal);
+      requests.set(principal, request);
+      const result = await fixture.route(executableAttachmentPath, request);
+      assert.equal(result.status, 200, principal);
+      assert.ok(result.bytes.equals(expected), principal);
+    }
+    assert.equal(upstreamDownloads, 3);
+    const beforeAnonymous = fixture.events.length;
+    assert.equal((await fixture.route(executableAttachmentPath, { method: "GET", headers: {} })).status, 401);
+    assert.equal(fixture.events.length, beforeAnonymous, "Anonymous requests cannot reach ERP metadata or bytes.");
+
+    fixture.files["FILE-OTHER-CUSTOMER"] = { ...fixture.files["FILE-VISIBLE"],
+      name: "FILE-OTHER-CUSTOMER", attached_to_name: IDS.other };
+    const denied = [
+      ["/api/support/tasks/" + IDS.other + "/attachments/FILE-OTHER-CUSTOMER/content", requests.get(CLIENT)],
+      ["/api/support/tasks/" + IDS.visible + "/attachments/FILE-OTHER-TASK/content", requests.get(CLIENT)],
+      ["/api/support/tasks/" + IDS.visible + "/attachments/FILE-FOREIGN/content", requests.get(CLIENT)],
+    ];
+    fixture.todos.find(row => row.name === "TODO-EXE").status = "Closed";
+    denied.push([executableAttachmentPath, requests.get(STAFF)]);
+    for (const [path, request] of denied) {
+      const result = await fixture.route(path, request);
+      assert.equal(result.status, 404);
+      assert.deepEqual(JSON.parse(result.text), { error: "Task not found." });
+      assert.equal(upstreamDownloads, 3, "Rejected scope must not fetch any EXE bytes.");
     }
   });
 });

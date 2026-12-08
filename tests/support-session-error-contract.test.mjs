@@ -28,7 +28,8 @@ async function withSessionFixture(run, { user = USER } = {}) {
   const originalEnvironment = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   Object.assign(process.env, environment);
-  const state = { passwordStatus: 200, identityStatus: 200, enabled: 1, supportAdmin: 1, identityRead: null };
+  const state = { passwordStatus: 200, passwordError: null, sessionError: null,
+    identityStatus: 200, enabled: 1, supportAdmin: 1, identityRead: null };
   const calls = [];
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input));
@@ -40,6 +41,9 @@ async function withSessionFixture(run, { user = USER } = {}) {
       const form = new URLSearchParams(String(options.body));
       assert.equal(form.get("usr"), user);
       assert.equal(form.get("pwd"), "fixture-password");
+      assert.equal(options.redirect, "manual");
+      assert.ok(options.signal instanceof AbortSignal);
+      if (state.passwordError) throw state.passwordError;
       return state.passwordStatus === 200
         ? response(200, { message: "Logged In" }, true)
         : response(state.passwordStatus, { message: "Synthetic password rejected" });
@@ -47,6 +51,7 @@ async function withSessionFixture(run, { user = USER } = {}) {
     if (url.pathname === "/api/method/frappe.auth.get_logged_user") {
       assert.equal(method, "GET");
       assert.equal(options.headers.Cookie, "sid=synthetic-session-contract");
+      if (state.sessionError) throw state.sessionError;
       return response(200, { message: user });
     }
     if (url.pathname === "/api/resource/User/" + encodeURIComponent(user)) {
@@ -159,6 +164,58 @@ test("native password rejection retains 401 and is never automatically retried",
     state.passwordStatus = 401;
     await assert.rejects(service.login(USER, "fixture-password"), error => error.status === 401 && error.code !== UNAVAILABLE);
     assert.deepEqual(calls, [{ path: "/api/method/login", method: "POST" }]);
+  });
+});
+
+test("password transport errors and deadlines return 503 after one POST without creating a Support session", async t => {
+  for (const failure of [
+    new TypeError("Synthetic fetch failure with private transport details"),
+    new DOMException("Synthetic complete-request deadline", "TimeoutError"),
+  ]) await t.test(failure.name, async () => {
+    await withSessionFixture(async ({ service, state, calls, db }) => {
+      state.passwordError = failure;
+      await assert.rejects(service.login(USER, "fixture-password"), error => {
+        assert.equal(error.status, 503);
+        assert.match(error.message, /password could not be checked/i);
+        assert.doesNotMatch(error.message, /private transport|fixture-password|fixture-secret/);
+        return true;
+      });
+      assert.deepEqual(calls, [{ path: "/api/method/login", method: "POST" }]);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 0);
+    });
+  });
+});
+
+test("session verification transport failure never repeats the accepted password or creates a Support session", async () => {
+  await withSessionFixture(async ({ service, state, calls, db }) => {
+    state.sessionError = new DOMException("Synthetic session deadline", "TimeoutError");
+    await assert.rejects(service.login(USER, "fixture-password"), { status: 503 });
+    assert.deepEqual(calls, [
+      { path: "/api/method/login", method: "POST" },
+      { path: "/api/method/frappe.auth.get_logged_user", method: "GET" },
+    ]);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 0);
+  });
+});
+
+test("ERP transport retains password, session and identity deadlines", async t => {
+  const deadlines = [], originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", value => { deadlines.push(value); return originalTimeout(value); });
+  await withSessionFixture(async ({ login }) => { await login(); });
+  assert.deepEqual(deadlines, [20_000, 20_000, 30_000]);
+});
+
+test("temporary identity transport failure retains the established Support session and only retries its read", async () => {
+  await withSessionFixture(async ({ service, state, calls, db, login }) => {
+    const { request } = await login(), before = calls.length;
+    state.identityRead = () => { throw new TypeError("Synthetic unreachable network"); };
+    await assert.rejects(service.requireSession(request), { status: 503 });
+    assert.equal(calls.length - before, 2);
+    assert.ok(calls.slice(before).every(call => call.method === "GET" && call.path.startsWith("/api/resource/User/")));
+    assert.equal(calls.filter(call => call.path === "/api/method/login").length, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM erp_support_sessions").get().n, 1);
+    state.identityRead = null;
+    assert.equal((await service.requireSession(request)).erpUser, USER);
   });
 });
 

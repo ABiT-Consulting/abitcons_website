@@ -44,15 +44,20 @@ const calls = [];
 const state = { signInGate: null, overviewGate: null, personalGate: null, totalsGate: null, logoutGate: null, logoutStatus: 200, logoutReceipt: true, omitOverviewClientCode: false, totalsSeconds: 0, timeActive: [], overviewStatus: 200, workspaceRegression: false };
 Object.assign(state, { attachmentRegression: false, attachmentListGate: null, attachmentContentGate: null,
   attachmentListStatus: 200, attachmentContentStatus: 200, attachmentEmpty: false, attachmentUnsafe: false,
-  intakeGate: null, attachmentRecovered: false });
+  intakeGate: null, attachmentRecovered: false, attachmentExecutable: false });
 Object.assign(state, { draftRegression: false, draftRevision: 0, draftTaskRevoked: false, draftCatalogPending: false,
   draftTimeStatus: 200, draftTimeReduced: false, draftTimeAvailable: true, draftTimeMutation: "uncertain", draftManualHistory: [] });
 const draftTimePosts = [];
 const intakeReceipts = new Map();
 const fixtureAttachmentBytes = Buffer.from("Synthetic attachment bytes: اردو\n\x00\x01\xff", "utf8");
+// Deliberately invalid/inert executable bytes are saved and hashed, never launched.
+const fixtureExecutableBytes = Buffer.alloc(110003, 0x5a);
+fixtureExecutableBytes.write("MZ-inert-support-browser-download-fixture", 0, "ascii");
+const attachmentContentBytes = () => state.attachmentExecutable ? fixtureExecutableBytes : fixtureAttachmentBytes;
 const fixtureTaskId = user => user.accountKind === "Client" ? "FIXTURE-" + user.customer + "-TASK" : "FIXTURE-LOGIN-TASK";
-const fixtureAttachment = user => ({ id: "FIXTURE-FILE", fileName: "support-fixture-" + user.login + "-<safe>-اردو.txt",
-  size: fixtureAttachmentBytes.length,
+const fixtureAttachment = user => ({ id: "FIXTURE-FILE", fileName: "support-fixture-" + user.login +
+  (state.attachmentExecutable ? "-inert.exe" : "-<safe>-اردو.txt"),
+  size: attachmentContentBytes().length,
   downloadUrl: "/api/support/tasks/" + encodeURIComponent(fixtureTaskId(user)) + "/attachments/FIXTURE-FILE/content" });
 const fixtureAttachmentTask = user => ({ id: fixtureTaskId(user), erpTaskId: fixtureTaskId(user),
   title: "Synthetic attachment task", stage: "Open", status: "Open", project: "Synthetic project",
@@ -178,13 +183,13 @@ const server = createServer(async (req, res) => {
           const file = {...fixtureAttachment(user),downloadUrl:"/api/support/tasks/"+encodeURIComponent(taskId)+"/attachments/FIXTURE-FILE/content"};
           if (taskRoute[3]) {
             if (decodeURIComponent(taskRoute[3]) !== file.id) return send(res, 404, { error: "Synthetic file is outside this task." });
-            const gate = state.attachmentContentGate, status = state.attachmentContentStatus;
+            const gate = state.attachmentContentGate, status = state.attachmentContentStatus, bytes = attachmentContentBytes();
             if (gate) await gate.promise;
             if (status !== 200) return send(res, status, { error: "Synthetic attachment access changed." });
             if (!res.destroyed) {
-              res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fixtureAttachmentBytes.length),
+              res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(bytes.length),
                 "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.fileName),
-                "cache-control": "private, no-store", "x-content-type-options": "nosniff" }); res.end(fixtureAttachmentBytes);
+                "cache-control": "private, no-store", "x-content-type-options": "nosniff" }); res.end(bytes);
             }
             return;
           }
@@ -643,6 +648,24 @@ try {
       attachmentJourney.downloads.push({role,fileName,bytes:bytes.length,sha256:digest(bytes)});
       attachmentCheck(role+" reaches its scoped attachments through visible controls and saves verified bytes",{role,sha256:digest(bytes)});
     }
+    state.attachmentExecutable = true;
+    const executable = fixtureAttachment(identity("Admin"));
+    await evaluate('document.querySelector("[data-task-attachments-refresh]").click();true');
+    await waitUi('document.querySelector("[data-task-attachment-list] strong")?.textContent === ' + JSON.stringify(executable.fileName),
+      "Inert EXE attachment is visible in the refreshed authorized task");
+    await evaluate('document.querySelector("[data-task-attachment-download]").click();true');
+    await waitUi('document.querySelector("[data-task-attachment-feedback]")?.textContent.includes("Download requested")',
+      "EXE download reports the browser request without claiming disk completion");
+    const executablePath = join(output, executable.fileName), executableDeadline = Date.now() + 10000;
+    while (!existsSync(executablePath) && Date.now() < executableDeadline) await delay(50);
+    assert.ok(existsSync(executablePath), "Chrome must finish saving the inert EXE attachment.");
+    const executableSaved = readFileSync(executablePath);
+    assert.ok(executableSaved.equals(fixtureExecutableBytes), "Saved EXE bytes must match the complete inert fixture.");
+    attachmentJourney.downloads.push({ role: "Admin", fileName: executable.fileName,
+      bytes: executableSaved.length, sha256: digest(executableSaved), executableLaunched: false });
+    attachmentCheck("The real browser saves an authorized inert EXE through the task attachment control",
+      { role: "Admin", bytes: executableSaved.length, sha256: digest(executableSaved), executableLaunched: false });
+    state.attachmentExecutable = false;
     const listPath="/api/support/tasks/FIXTURE-LOGIN-TASK/attachments";
     state.attachmentListGate=barrier();
     await evaluate(`document.querySelector("[data-task-attachments-refresh]").click();true`);
@@ -717,7 +740,7 @@ try {
     assert.equal(count("/api/support/tickets"),beforeIntake+1);
     assert.equal(count("/api/support/ticket-intake/"+recoveryId),1);
     attachmentCheck("Creation progress and confirmed result are visible; partial files recover by scoped GET after reload without a repeated upload");
-    assert.equal(attachmentJourney.checks.length,7);assert.equal(attachmentJourney.downloads.length,3);
+    assert.equal(attachmentJourney.checks.length,8);assert.equal(attachmentJourney.downloads.length,4);
     attachmentJourney.passed=true;state.attachmentRegression=false;
 
     // G3 retains only current-identity drafts; every endpoint and timer below is synthetic.
