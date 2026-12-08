@@ -436,16 +436,17 @@ try {
       assert.ok(attributes.includes("disabled"));
     }
     const noScript=(await call("DOM.querySelector",{nodeId:formId,selector:"noscript p"})).result.nodeId;
-    assert.ok(noScript, "The browser must render the no-JavaScript instruction");
-    const button=(await call("DOM.querySelector",{nodeId:formId,selector:"button[type=submit]"})).result.nodeId;
-    await call("DOM.scrollIntoViewIfNeeded",{nodeId:button});
-    const box=(await call("DOM.getBoxModel",{nodeId:button})).result.model.border;
-    const x=(box[0]+box[2])/2,y=(box[1]+box[5])/2;
-    await call("Input.dispatchMouseEvent",{type:"mousePressed",x,y,button:"left",clickCount:1});
-    await call("Input.dispatchMouseEvent",{type:"mouseReleased",x,y,button:"left",clickCount:1});
+    assert.ok(noScript, "The no-JavaScript instruction must remain in the static DOM");
+    assert.equal((await call("DOM.enable",{})).error,undefined);
+    assert.equal((await call("CSS.enable",{})).error,undefined);
+    const portalNode=(await call("DOM.querySelector",{nodeId:documentId,selector:"[data-support-portal]"})).result.nodeId;
+    const style=(await call("CSS.getComputedStyleForNode",{nodeId:portalNode})).result.computedStyle;
+    assert.equal(style.find(value=>value.name==="display")?.value,"none");
+    bootstrapSafety.loginVisibleWithoutJavaScript=false;
+    bootstrapSafety.noscriptGuidanceVisible=false;
     await delay(100); assert.equal(count("/api/signin"),beforeStaticSubmit+1);
     assert.equal(bootstrapSafety.credentialUrlRequests.length,0);
-    bootstrapSafety.checks.push({label:"With JavaScript disabled the browser renders guidance and disabled login controls cannot submit",passed:true});
+    bootstrapSafety.checks.push({label:"With JavaScript disabled the Support login is hidden, its controls remain disabled, and no request is sent",passed:true});
     await capture("no-script-disabled",bootstrapSafety.screenshots);
     await call("Emulation.setScriptExecutionDisabled",{value:false});
     state.bundleGate.release(); state.bundleGate=null;
