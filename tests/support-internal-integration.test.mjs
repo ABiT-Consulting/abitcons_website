@@ -2589,3 +2589,126 @@ test("WF01 integrated command validation uses native activities and never leaves
       description: input.text === "oversized-description" ? "x".repeat(1001) : "Reviewed work" };
   } });
 });
+
+async function retainManualForReload(f, auth, body) {
+  let changed = false;
+  f.controls.onGet = async url => {
+    if (changed || url.pathname !== "/api/resource/Task/" + OWN_TASK) return;
+    if (f.timerStore.db.prepare("SELECT state FROM support_timer_saves WHERE state='DISPATCHED'").get()) {
+      changed = true;
+      f.todos.find(row => row.reference_name === OWN_TASK).status = "Closed";
+    }
+  };
+  const first = await f.route("/api/support/time/manual", auth.request, { method: "POST", body });
+  assert.equal(first.status, 409, first.text);
+  assert.equal(changed, true);
+  f.controls.onGet = null;
+  f.todos.find(row => row.reference_name === OWN_TASK).status = "Open";
+  const saved = f.timerStore.db.prepare("SELECT * FROM support_timer_saves").get();
+  assert.equal(saved.state, "PENDING");
+  assert.equal(f.timesheets.length, 0);
+  return { ...saved };
+}
+
+test("fresh page controller recovers an owner-bound manual PENDING request through the real authenticated route", async () => {
+  await withFixture(async f => {
+    setNativeRevisionFixtures(f);
+    const auth = await f.login(STAFF), body = { ...manualRevisionBody(f), minutes: 89 };
+    const before = await retainManualForReload(f, auth, body);
+    const binding = { ...f.timerStore.db.prepare("SELECT * FROM support_multi_time_bindings").get() };
+    const ui = await realRouteTimerUi(f);
+    const state = ui.controller.getState(), retained = state.time.multi.active.find(row => row.requestId === body.requestId);
+    assert.equal(state.manualCommand, null);
+    assert.equal(retained.canRetryOriginal, true);
+    assert.equal(retained.saveState, "PENDING");
+    assert.equal(retained.elapsedSeconds, 89 * 60);
+    assert.equal(Object.hasOwn(retained, "body"), false);
+    assert.equal(Object.hasOwn(retained, "payload_json"), false);
+    assert.equal(f.timesheets.length, 0, "A new page/controller must not submit retained work.");
+    const otherDraft = { tasks: [{ taskId: OWN_TASK }], activity: "Development",
+      description: "A separate unsent draft", minutes: "5", endedAt: "2026-12-02T10:30" };
+    ui.controller.setTimeDraft("MANUAL", otherDraft);
+    const draft = ui.controller.getState().manualDraft;
+    const result = await ui.controller.multiAction("MANUAL", body.requestId, "retry");
+    assert.ok(result, ui.controller.getState().error);
+    assert.equal(result.verified, true);
+    assert.equal(result.id, before.session_id);
+    assert.equal(result.requestId, body.requestId);
+    assert.equal(result.elapsedSeconds, 89 * 60);
+    assert.equal(result.canRetryOriginal, false);
+    assert.deepEqual(ui.calls.at(-1).payload, {});
+    assert.equal(ui.calls.at(-1).path, "/api/support/time/manual/" + body.requestId + "/retry");
+    assert.deepEqual(ui.controller.getState().manualDraft, draft);
+    assert.equal(ui.controller.getState().manualCommand, null);
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 1);
+    const after = f.timerStore.db.prepare("SELECT * FROM support_timer_saves").get();
+    assert.equal(after.body_hash, before.body_hash);
+    assert.equal(after.body_json, before.body_json);
+    assert.deepEqual({ ...f.timerStore.db.prepare("SELECT * FROM support_multi_time_bindings").get() }, binding);
+    assert.equal(f.timesheets[0].user, STAFF);
+    assert.equal(f.timesheets[0].docstatus, 0);
+    assert.ok(f.timesheets[0].time_logs.every(line => line.is_billable === 0));
+    const repeated = await f.route("/api/support/time/manual/" + body.requestId + "/retry",
+      ui.request, { method: "POST", body: {}, realStream: true });
+    assert.equal(repeated.status, 409, repeated.text);
+    assert.equal(repeated.value.timer.canRetryOriginal, false);
+    assert.equal(f.timesheets.length, 1);
+    assert.equal((await queryReport(f, ui.request)).value.totals.seconds, 89 * 60);
+  }, { nativeTimer: true, nativeRevisionHistory: true });
+});
+
+test("manual recovery route keeps normal authentication, exact ownership and empty-body admission", async () => {
+  await withFixture(async f => {
+    setNativeRevisionFixtures(f);
+    const auth = await f.login(STAFF), body = manualRevisionBody(f);
+    const before = await retainManualForReload(f, auth, body);
+    const path = "/api/support/time/manual/" + body.requestId + "/retry";
+    for (const [name, request, expected] of [
+      ["signed out", {}, 401], ["client", (await f.login(CLIENT)).request, 403],
+      ["other staff", (await f.login(OTHER)).request, 404], ["admin is not the owner", (await f.login(ADMIN)).request, 404],
+    ]) {
+      const result = await f.route(path, request, { method: "POST", body: {}, realStream: true });
+      assert.equal(result.status, expected, name + ": " + result.text);
+      assert.equal(result.value.timer, undefined, "Foreign callers cannot receive retained owner details.");
+    }
+    for (const injected of [{ erpUser: OTHER }, { requestId: "replacement-request" }, { minutes: 1 },
+      { body: { doctype: "Timesheet" } }]) {
+      const result = await f.route(path, auth.request, { method: "POST", body: injected, realStream: true });
+      assert.equal(result.status, 422, result.text);
+    }
+    assert.equal((await f.route(path, auth.request)).status, 405);
+    const shared = await f.route(path.replace("/manual/", "/shared/"), auth.request, { method: "POST", body: {} });
+    assert.equal(shared.status, 422, shared.text);
+    f.users[STAFF].enabled = 0;
+    const revoked = await f.route(path, auth.request, { method: "POST", body: {} });
+    assert.ok([401,403].includes(revoked.status), revoked.text);
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 0);
+    assert.equal(f.timerStore.db.prepare("SELECT state FROM support_timer_saves").get().state, "PENDING");
+    assert.equal(f.timerStore.db.prepare("SELECT body_hash FROM support_timer_saves").get().body_hash, before.body_hash);
+  }, { nativeTimer: true, nativeRevisionHistory: true });
+});
+
+test("manual recovery refuses native uncertainty and reconciles the original receipt without replay", async () => {
+  await withFixture(async f => {
+    setNativeRevisionFixtures(f);
+    const auth = await f.login(STAFF), body = manualRevisionBody(f);
+    f.controls.timesheetMode = "lost";
+    const first = await f.route("/api/support/time/manual", auth.request, { method: "POST", body });
+    assert.equal(first.status, 200, first.text);
+    assert.equal(first.value.saveState, "UNCERTAIN");
+    assert.equal(first.value.canRetryOriginal, false);
+    const path = "/api/support/time/manual/" + body.requestId;
+    const retry = await f.route(path + "/retry", auth.request, { method: "POST", body: {}, realStream: true });
+    assert.equal(retry.status, 409, retry.text);
+    assert.equal(retry.value.timer.canRetryOriginal, false);
+    const fresh = await realRouteTimerUi(f);
+    assert.equal(fresh.controller.getState().time.multi.active[0].canRetryOriginal, false);
+    assert.equal(await fresh.controller.multiAction("MANUAL", body.requestId, "retry"), null);
+    const reconciled = await fresh.controller.multiAction("MANUAL", body.requestId, "reconcile");
+    assert.equal(reconciled.verified, true);
+    assert.equal(reconciled.id, first.value.id);
+    assert.equal(reconciled.requestId, body.requestId);
+    assert.equal(f.events.filter(row => row.method === "POST" && row.path === "/api/resource/Timesheet").length, 1);
+    assert.equal(f.timesheets.length, 1);
+  }, { nativeTimer: true, nativeRevisionHistory: true });
+});

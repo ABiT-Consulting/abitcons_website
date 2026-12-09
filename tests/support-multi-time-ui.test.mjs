@@ -715,3 +715,178 @@ test("late native manual completion cannot erase or populate the next identity's
   assert.equal(f.controller.getState().time, null);
   assert.equal(f.verified.length, 0);
 });
+
+const retainedManualRow = (patch = {}) => multiResult("MANUAL", {
+  requestId: "retained-manual-original-0001",
+  tasks: [{ taskId: "TASK-2", projectId: "PROJ-2", applicationId: "APP-2", weight: 2 },
+    { taskId: "TASK-1", projectId: "PROJ-1", applicationId: "APP-1", weight: 1 }],
+  activity: "Development", description: "Original missed timer work",
+  minutes: 89, endedAt: "2026-12-02T06:29:00.000Z",
+}, { id: "MANUAL-RETAINED-1", status: "syncing", verified: false, saveState: "PENDING",
+  timesheet: null, canRetryOriginal: true, ...patch });
+const completedRetainedManual = row => ({ ...structuredClone(row), status: "completed", verified: true,
+  saveState: "VERIFIED", timesheet: "TS-RETAINED-ORIGINAL", canRetryOriginal: false });
+async function retainedManualUi(row = retainedManualRow(), options = {}) {
+  return fixture({ ...options, handle: (path, args, data) => {
+    if (path === "/api/support/time" && !args.method) data.multi.active = [structuredClone(row)];
+    if (options.handle) {
+      const response = options.handle(path, args, data);
+      if (response !== undefined) return response;
+    }
+    if (path === "/api/support/time/manual/" + row.requestId + "/retry") return completedRetainedManual(row);
+  } });
+}
+
+test("fresh controller loads an original PENDING manual row and retries it only on explicit click", async () => {
+  const row = retainedManualRow(), f = await retainedManualUi(row);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.equal(f.calls.some(call => call.method === "POST"), false);
+  assert.match(renderSupportMultiTime(f.controller.getState()), /data-multi-action="retry"/);
+  const nextDraft = manualValues({ tasks: [{ taskId: "TASK-3" }], minutes: "15", endedAt: "2026-12-02T11:30" });
+  f.controller.setTimeDraft("MANUAL", nextDraft);
+  const draft = f.controller.getState().manualDraft;
+  const result = await f.controller.multiAction("MANUAL", row.requestId, "retry");
+  assert.equal(result.verified, true);
+  assert.equal(result.id, row.id);
+  assert.equal(result.requestId, row.requestId);
+  assert.equal(f.controller.getState().manualCommand, null, "Recovery must not generate another request ID.");
+  assert.deepEqual(f.controller.getState().manualDraft, draft, "Unrelated unsent work must survive recovery.");
+  const posts = f.calls.filter(call => call.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, "/api/support/time/manual/" + row.requestId + "/retry");
+  assert.deepEqual(posts[0].payload, {});
+  assert.equal(f.controller.getState().time.multi.active.length, 0);
+  assert.equal(f.verified.length, 1);
+  assert.doesNotMatch(renderSupportMultiTime(f.controller.getState()), /data-multi-action="retry"/);
+});
+
+test("retained manual retry suppresses duplicate clicks and requires fresh proof after a lost response", async () => {
+  const row = retainedManualRow(), response = deferred();
+  const f = await retainedManualUi(row, { handle: path => path.endsWith("/retry") ? response.promise : undefined });
+  const first = f.controller.multiAction("MANUAL", row.requestId, "retry");
+  assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+  response.reject(Object.assign(new Error("Synthetic lost response"), { status: 503 }));
+  assert.equal(await first, null);
+  assert.equal(f.controller.getState().time.multi.active[0].canRetryOriginal, false);
+  assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 1);
+  assert.doesNotMatch(renderSupportMultiTime(f.controller.getState()), /data-multi-action="retry"/);
+  await f.controller.loadTime();
+  assert.equal(f.controller.getState().time.multi.active[0].canRetryOriginal, true);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 1, "A status reload is read-only.");
+});
+
+test("fresh retained manual rows cannot retry uncertain, dispatched, recorded, unowned or unavailable work", async t => {
+  const cases = [
+    ["uncertain", { saveState: "UNCERTAIN" }], ["dispatched", { saveState: "DISPATCHED" }],
+    ["verified", { saveState: "VERIFIED", status: "completed", verified: true, timesheet: "TS-DONE" }],
+    ["unvalidated", { saveState: "NOT_RECORDED" }], ["no retry proof", { canRetryOriginal: false }],
+    ["other owner", { erpUser: "other@example.test" }], ["other site", { erpSite: "https://other.fixture.test" }],
+    ["completed inconsistent row", { status: "completed" }], ["native receipt exists", { timesheet: "TS-EXISTS" }],
+    ["manual unavailable", {}, data => { data.multi.manualAvailable = false; }],
+    ["writer unavailable", {}, data => { data.available = false; }],
+  ];
+  for (const [name, patch, change] of cases) await t.test(name, async () => {
+    const row = retainedManualRow(patch);
+    const f = await retainedManualUi(row, { handle: (path, args, data) => {
+      if (path === "/api/support/time" && !args.method) change?.(data);
+    } });
+    assert.doesNotMatch(renderSupportMultiTime(f.controller.getState()), /data-multi-action="retry"/);
+    assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+    assert.equal(f.calls.some(call => call.method === "POST"), false);
+    assert.equal(f.verified.length, 0);
+  });
+});
+
+test("retained manual retry accepts only the same frozen identity, selection and interval receipt", async t => {
+  for (const [name, mutate] of [
+    ["owner", result => { result.erpUser = "other@example.test"; }],
+    ["request", result => { result.requestId = "another-original-request"; }],
+    ["intent", result => { result.id = "DIFFERENT-SAVE-INTENT"; }],
+    ["selection", result => { result.tasks.reverse(); }],
+    ["duration", result => { result.elapsedSeconds++; }],
+    ["interval", result => { result.endedAt = "2026-12-02T06:30:00.000Z"; }],
+    ["description", result => { result.description = "Different work"; }],
+    ["unverified completion", result => { result.verified = false; }],
+  ]) await t.test(name, async () => {
+    const row = retainedManualRow(), receipt = completedRetainedManual(row);
+    mutate(receipt);
+    const f = await retainedManualUi(row, { handle: path => path.endsWith("/retry") ? receipt : undefined });
+    assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+    assert.equal(f.verified.length, 0);
+    assert.equal(f.controller.getState().time.multi.history.length, 0);
+    assert.equal(f.controller.getState().time.multi.active[0].id, row.id);
+  });
+});
+
+test("an uncertain retry receipt leaves the original manual row reconciliation-only", async () => {
+  const row = retainedManualRow(), uncertain = { ...row, status: "needs_review", saveState: "UNCERTAIN", canRetryOriginal: false };
+  const f = await retainedManualUi(row, { handle: path => path.endsWith("/retry") ? uncertain : undefined });
+  assert.equal((await f.controller.multiAction("MANUAL", row.requestId, "retry")).saveState, "UNCERTAIN");
+  const html = renderSupportMultiTime(f.controller.getState());
+  assert.match(html, /data-multi-action="reconcile"/);
+  assert.doesNotMatch(html, /data-multi-action="retry"/);
+  assert.equal(f.verified.length, 0);
+});
+
+test("retrying an older retained row preserves another pending manual command and draft", async () => {
+  const row = retainedManualRow();
+  const f = await retainedManualUi(row, { handle: path => {
+    if (path === "/api/support/time/manual") throw Object.assign(new Error("Synthetic pending other command"), { status: 503 });
+  } });
+  await f.controller.saveManual(manualValues({ description: "Separate newer work" }));
+  const before = f.controller.getState();
+  assert.ok(before.manualCommand);
+  assert.notEqual(before.manualCommand.requestId, row.requestId);
+  assert.equal((await f.controller.multiAction("MANUAL", row.requestId, "retry")).verified, true);
+  assert.deepEqual(f.controller.getState().manualCommand, before.manualCommand);
+  assert.deepEqual(f.controller.getState().manualDraft, before.manualDraft);
+});
+
+test("an account change during retained retry ignores the former account's late receipt", async () => {
+  const row = retainedManualRow(), response = deferred();
+  const f = await retainedManualUi(row, { handle: path => path.endsWith("/retry") ? response.promise : undefined });
+  const pending = f.controller.multiAction("MANUAL", row.requestId, "retry");
+  f.controller.setIdentity({ ...staff, erpUser: "next-worker@example.test" }, "next-session");
+  const next = { description: "Next account draft", minutes: "", endedAt: "2026-12-02T11:00" };
+  f.controller.setTimeDraft("MANUAL", next);
+  response.resolve(completedRetainedManual(row));
+  assert.equal(await pending, null);
+  assert.equal(f.controller.getState().time, null);
+  assert.deepEqual(f.controller.getState().manualDraft, next);
+  assert.equal(f.verified.length, 0);
+});
+
+test("error receipts cannot alter frozen manual work or restore retry without matching proof", async t => {
+  for (const [name, mutate] of [
+    ["selection", result => { result.tasks[0].applicationId = "OTHER-APP"; }],
+    ["interval", result => { result.startedAt = "2026-12-02T04:00:00.000Z"; }],
+    ["owner", result => { result.erpUser = "other@example.test"; }],
+  ]) await t.test(name, async () => {
+    const row = retainedManualRow(), changed = structuredClone(row); mutate(changed);
+    const f = await retainedManualUi(row, { handle: path => {
+      if (path.endsWith("/retry")) throw Object.assign(new Error("Pre-dispatch failure"), { status: 409, timer: changed });
+    } });
+    assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+    const retained = f.controller.getState().time.multi.active[0];
+    assert.deepEqual(retained.tasks, row.tasks);
+    assert.equal(retained.startedAt, row.startedAt);
+    assert.equal(retained.erpUser, row.erpUser);
+    assert.equal(retained.canRetryOriginal, false);
+    assert.equal(f.verified.length, 0);
+  });
+});
+
+test("a matching retained PENDING error receipt restores only the original manual retry", async () => {
+  const row = retainedManualRow();
+  const f = await retainedManualUi(row, { handle: path => {
+    if (path.endsWith("/retry")) throw Object.assign(new Error("Pre-dispatch history check failed"),
+      { status: 409, timer: structuredClone(row) });
+  } });
+  assert.equal(await f.controller.multiAction("MANUAL", row.requestId, "retry"), null);
+  assert.equal(f.controller.getState().time.multi.active[0].canRetryOriginal, true);
+  assert.equal(f.controller.getState().manualCommand, null);
+  assert.match(renderSupportMultiTime(f.controller.getState()), /data-multi-action="retry"/);
+  assert.equal(f.verified.length, 0);
+});

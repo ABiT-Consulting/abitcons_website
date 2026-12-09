@@ -2634,6 +2634,7 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
     applicationBody(rawBody, []);
     if (!timerAvailable() || !multi?.available) throw applicationError("Shared and manual time are not configured.", 503);
     if (mode === "manual" && action === "reconcile") return multi.reconcileManual(ctx, exactIdentifier(id, "manual request ID"));
+    if (mode === "manual" && action === "retry") return multi.retryManual(ctx, exactIdentifier(id, "manual request ID"));
     if (mode !== "shared" || !["pause", "resume", "stop", "reconcile"].includes(action)) throw applicationError("Invalid time action.");
     const methods = { pause: "pauseShared", resume: "resumeShared", stop: "stopShared", reconcile: "reconcileShared" };
     return multi[methods[action]](ctx, exactIdentifier(id, "shared timer ID"));

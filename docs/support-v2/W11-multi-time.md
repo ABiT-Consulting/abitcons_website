@@ -48,6 +48,11 @@ Before a native SaveIntent and again before its first native POST, the adapter c
 
 Adjacent intervals are allowed; overlapping intervals or incomplete native evidence are denied. The stable manual request ID binds the full original payload. A lost native response is reconciled by the common writer; repeating the entry cannot create another Timesheet.
 
+
+After a fresh page/controller reload, an owned manual row with an existing undispatched PENDING SaveIntent exposes **Retry original manual request**. Its empty-body `POST /api/support/time/manual/:requestId/retry` uses the existing authenticated `staff:time:record` authority and the original server-retained binding. It rechecks the original payload hash and 31-day interval, then uses the same native writer, ownership fence, frozen mapping, assignment history, activity and local/native overlap validation. It creates no new request ID, intake, allocation or native body and returns no raw native payload.
+
+Status/reload does not dispatch this action. Concurrent clicks still share the writer's one atomic dispatch. A lost response removes browser retry eligibility until fresh server proof is available; DISPATCHED, UNCERTAIN and VERIFIED intents cannot use this endpoint and retain their existing reconciliation behavior. An unvalidated NOT_RECORDED intake is not eligible. Recovery does not clear a different manual draft or pending command, and receipts must preserve the original owner, intent ID, selection and interval. These controls do not authorize missing historical assignment evidence or another user's time.
+
 ## Root integration contract
 
 Constructor:
@@ -62,6 +67,7 @@ Operations:
     stopShared(scope, sessionId)
     reconcileShared(scope, sessionId)
     manual(scope, { requestId, tasks, activity, description, minutes, endedAt })
+    retryManual(scope, requestId)
     reconcileManual(scope, requestId)
     startIndependent(scope, { requestId, taskId, projectId, applicationId, activity, description })
     status(scope)
@@ -95,7 +101,7 @@ Current catalog identity, task order, project/application mappings and same-Comp
 
 tests/support-multi-time.test.mjs covers pinned source identity; same-store enforcement; bounds and company/identity proof; idempotency and frozen selection; exact equal/weighted allocation; actual-schema serialization and rounded native readback; pause and immutable history; fresh Resume permission; atomic freeze; competing devices; restart/lost ACK; native rejection; zero/short duration; manual boundaries/history/local/native overlap; repeated and concurrent manual requests; eight independent clocks; mode exclusion; cross-user denial; native metadata changes; and preservation of legacy shared clocks.
 
-The 34 core cases are supplemented by 18 focused Staff multi-time controller/rendering cases in tests/support-multi-time-ui.test.mjs. All tests run through Azure DevOps definition 194. Test results and exact commits belong in the package evidence after native Azure run readback. These synthetic fixtures do not establish installed native workflow acceptance.
+The core cases are supplemented by Staff multi-time controller/rendering cases in tests/support-multi-time-ui.test.mjs. Recovery coverage includes store reopen and fresh controllers, original-ID HTTP routing and admission, duplicate dispatch, unchanged frozen details, uncertainty, wrong-owner rejection, every pre-dispatch gate and the compiled-page reload/lost-response journey in scripts/verify-support-login-browser.mjs. All tests run through Azure DevOps definition 194. Test results and exact commits belong in the package evidence after native Azure run readback. These synthetic fixtures do not establish installed native workflow acceptance.
 
 Still open: verified DEV ledger ownership/configuration; native ERP assignment/Employee/time permissions; installed historical assignment and complete overlap adapters; actual combined UI workflow; real native timer/readback; Client regression; cross-device sleep/offline behavior; migration/handoff rollback; and relevant T23–T25 acceptance. Native ERP validation remains authoritative. No production activation, real-recipient message or original DevPulse modification is part of this checkpoint.
 

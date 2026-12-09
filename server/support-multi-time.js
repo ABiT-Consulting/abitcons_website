@@ -34,7 +34,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     typeof providers.validate === "function");
   if (!available) return Object.freeze({
     available: false, startShared: unavailable, pauseShared: unavailable, resumeShared: unavailable,
-    stopShared: unavailable, reconcileShared: unavailable, manual: unavailable, reconcileManual: unavailable,
+    stopShared: unavailable, reconcileShared: unavailable, manual: unavailable, retryManual: unavailable, reconcileManual: unavailable,
     startIndependent: unavailable, status: async () => ({ available: false, active: [], history: [], complete: false }),
   });
   const db = store.db;
@@ -242,6 +242,8 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     try { return writer.get(scope, id); }
     catch (error) { if (error.status === 404) return null; throw error; }
   };
+  const manualRetryable = (intent, row) => intent?.state === "PENDING" &&
+    ["pending", "needs_review"].includes(row?.status) && !row.timesheet;
   const dto = (scope, b) => {
     const intent = save(scope, b.session_id);
     let raw;
@@ -276,6 +278,7 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       saveState: intent?.state || (raw.status === "discarded" ? "ZERO_DURATION" : "NOT_REQUESTED"),
       errorCode: intent?.errorCode || raw.errorCode || null, serverNow: new Date(now()).toISOString(),
       assignmentBoundary: timer.assignmentBoundaryFor?.(scope.erpUser, b.session_id) || null,
+      ...(b.mode === "MANUAL" ? { canRetryOriginal: manualRetryable(intent, raw) } : {}),
     };
   };
   const bodyFor = (scope, b, segments) => {
@@ -597,6 +600,25 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
       throw error;
     }
   };
+  const retryManual = async (raw, requestId) => {
+    const scope = scopeOf(raw);
+    await authorize(scope, "identity");
+    const b = findRequest(scope, requestKey(requestId));
+    if (!b || b.mode !== "MANUAL") fail(404, "Manual time request not found.");
+    const retained = dto(scope, b);
+    if (retained.canRetryOriginal !== true) {
+      throw Object.assign(new Error("Only an undispatched original manual request can retry. Verify the retained ERP result."),
+        { status: 409, timer: retained });
+    }
+    // Recover only the server's immutable command. Reapply the normal interval
+    // bounds and payload check; no new intake, ID, allocation or native body.
+    const { fromMs, toMs, ...original } = parse(b.payload_json);
+    if (original.requestId !== b.request_id || sha(normalize(original, true)) !== b.payload_hash) {
+      fail(409, "The retained manual request no longer matches its frozen details.");
+    }
+    await sendFrozen(scope, b);
+    return dto(scope, b);
+  };
   const reconcileManual = async (raw, requestId) => {
     const scope = scopeOf(raw);
     await authorize(scope, "identity");
@@ -651,6 +673,6 @@ export function createSupportMultiTime({ erpSite, store, timer, providers = {} }
     };
   };
   return Object.freeze({ available: true, startShared, pauseShared, resumeShared, stopShared,
-    reconcileShared, manual, reconcileManual, startIndependent, requestStatus, status,
+    reconcileShared, manual, retryManual, reconcileManual, startIndependent, requestStatus, status,
     freezeAssignment: (scope, boundary) => timer.freezeAssignment(scope, boundary) });
 }

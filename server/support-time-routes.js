@@ -3,7 +3,7 @@ export function createSupportTimeRoutes({ service, sendJson, readJsonBody = read
   return async (request, response, url) => {
     const collection = url.pathname === "/api/support/time";
     const mode = url.pathname.match(/^\/api\/support\/time\/(shared|independent|manual)$/);
-    const multiAction = url.pathname.match(/^\/api\/support\/time\/(shared|manual)\/([^/]+)\/(pause|resume|stop|reconcile)$/);
+    const multiAction = url.pathname.match(/^\/api\/support\/time\/(shared|manual)\/([^/]+)\/(pause|resume|stop|reconcile|retry)$/);
     const action = url.pathname.match(/^\/api\/support\/time\/([^/]+)\/(pause|resume|stop|reconcile)$/);
     if (!collection && !action && !mode && !multiAction) return false;
     if (!(collection ? ["GET","POST"] : ["POST"]).includes(request.method)) {

@@ -656,8 +656,9 @@ export function createSupportOperationsController({ request, onChange = () => {}
     return submitMulti("MANUAL", values);
   };
   const multiAction = (kind, id, action) => operation(false, async stamp => {
-    if (!["SHARED","MANUAL"].includes(kind) || !["pause","resume","stop","reconcile"].includes(action) ||
-        kind === "MANUAL" && action !== "reconcile") fail("Invalid multi-task time action.");
+    if (!["SHARED","MANUAL"].includes(kind) || !["pause","resume","stop","reconcile","retry"].includes(action) ||
+        kind === "MANUAL" && !["reconcile","retry"].includes(action) ||
+        kind === "SHARED" && action === "retry") fail("Invalid multi-task time action.");
     if (action !== "reconcile" && (state.time?.available !== true || state.time?.multi?.available !== true)) {
       fail("Only retained-request verification is available while time tracking is unavailable.");
     }
@@ -665,12 +666,30 @@ export function createSupportOperationsController({ request, onChange = () => {}
     const known = rows.find(row => row.mode === kind && (kind === "MANUAL" ? row.requestId === id : row.id === id));
     if (!known) fail("The time record is not available to this account.");
     if (action === "resume" && known.assignmentBoundary) fail(assignmentHandoffMessage(known));
+    if (action === "retry") {
+      if (!access().canRecordTime || state.time.multi.manualAvailable !== true ||
+          known.erpSite !== identity.erpSite || known.erpUser !== identity.erpUser ||
+          known.canRetryOriginal !== true || known.saveState !== "PENDING" ||
+          !["syncing","needs_review"].includes(known.status) || known.verified === true || known.timesheet) {
+        fail("Only this account's undispatched original manual request can retry. Refresh or verify its ERP result.");
+      }
+      // A lost response cannot grant another retry. A fresh server receipt must
+      // confirm PENDING again; reconciliation remains available in the meantime.
+      known.canRetryOriginal = false;
+      emit();
+    }
     const path = "/api/support/time/" + (kind === "SHARED" ? "shared" : "manual") + "/" + encodeURIComponent(id) + "/" + action;
+    const expected = { kind, requestId: known.requestId, ...(kind === "SHARED" || action === "retry" ? { id: known.id } : {}),
+      ...(action === "retry" ? { input: { tasks: known.tasks } } : {}) };
+    const acceptActionResult = result => {
+      if (action === "retry" && ["activity","description","company","elapsedSeconds","startedAt","endedAt"]
+        .some(key => result?.[key] !== known[key])) fail("The original manual work details could not be verified.");
+      return acceptMulti(result, expected);
+    };
     try {
       const result = await request(path, { method: "POST", payload: {} });
       if (!current(stamp)) return;
-      const expected = { kind, requestId: known.requestId, ...(kind === "SHARED" ? { id: known.id } : {}) };
-      const accepted = acceptMulti(result, expected);
+      const accepted = acceptActionResult(result);
       const commandKey = kind === "MANUAL" ? "manualCommand" : "multiCommand";
       if (state[commandKey]?.requestId === result.requestId &&
           (kind === "MANUAL" ? result.status === "completed" : ["completed","discarded"].includes(result.status))) {
@@ -680,7 +699,7 @@ export function createSupportOperationsController({ request, onChange = () => {}
       emit(); return accepted;
     } catch (error) {
       if (!current(stamp)) return;
-      if (error.timer?.id === known.id) acceptMulti(error.timer, { kind, requestId: known.requestId, id: known.id });
+      if (error.timer?.id === known.id) acceptActionResult(error.timer);
       throw error;
     }
   });
@@ -836,7 +855,11 @@ export function renderSupportMultiTime(state) {
     const button = (action, label) => '<button class="sp-plain-btn" type="button" data-multi-kind="'+esc(row.mode)+
       '" data-multi-id="'+esc(row.mode==="MANUAL"?row.requestId:row.id)+'" data-multi-action="'+action+'"'+locked+'>'+label+'</button> ';
     if (row.mode === "MANUAL") return ["syncing","needs_review"].includes(row.status)
-      ? button("reconcile", row.saveState==="NOT_RECORDED" ? "Check retained request" : "Verify ERP result") : "";
+      ? button("reconcile", row.saveState==="NOT_RECORDED" ? "Check retained request" : "Verify ERP result")+
+        (time.available === true && multi.available === true && multi.manualAvailable === true &&
+          row.erpSite === time.erpSite && row.erpUser === time.erpUser && row.canRetryOriginal === true &&
+          row.saveState === "PENDING" && row.verified !== true && !row.timesheet
+          ? button("retry", "Retry original manual request") : "") : "";
     return (row.status==="running" ? button("pause","Pause") : "")+
       (row.status==="paused" && !row.assignmentBoundary ? button("resume","Resume") : "")+
       (["running","paused"].includes(row.status) ? button("stop","Stop and save") : "")+

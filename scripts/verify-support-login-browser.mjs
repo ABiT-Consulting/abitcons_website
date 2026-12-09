@@ -38,6 +38,9 @@ const attachmentJourney = record.attachmentJourney = { schemaVersion: "support-a
   realCredentialsUsed: false, checks: [], downloads: [], passed: false };
 const draftJourney = record.draftJourney = { schemaVersion: "support-draft-journey-v1", synthetic: true,
   actualBundledApplication: true, nativeErpAcceptance: false, realCredentialsUsed: false, checks: [], passed: false };
+const manualRecoveryJourney = record.manualRecoveryJourney = { schemaVersion: "support-manual-recovery-browser-v1",
+  synthetic: true, actualBundledApplication: true, nativeErpAcceptance: false,
+  realCredentialsUsed: false, checks: [], screenshots: [], passed: false };
 const barrier = () => { let release; const promise = new Promise(done => { release = done; }); return { promise, release }; };
 const site = "https://login-fixture.example.test";
 const sessions = new Map();
@@ -49,6 +52,7 @@ Object.assign(state, { attachmentRegression: false, attachmentListGate: null, at
   intakeGate: null, attachmentRecovered: false, attachmentExecutable: false });
 Object.assign(state, { draftRegression: false, draftRevision: 0, draftTaskRevoked: false, draftCatalogPending: false,
   draftTimeStatus: 200, draftTimeReduced: false, draftTimeAvailable: true, draftTimeMutation: "uncertain", draftManualHistory: [] });
+state.manualRecovery = null;
 const draftTimePosts = [];
 const intakeReceipts = new Map();
 const fixtureAttachmentBytes = Buffer.from("Synthetic attachment bytes: اردو\n\x00\x01\xff", "utf8");
@@ -222,6 +226,49 @@ const server = createServer(async (req, res) => {
           const result=fixtureIntakeResult(user,requestId);return send(res,200,{...result.intake,result});
         }
       }
+
+      if (state.manualRecovery) {
+        const flow = state.manualRecovery, original = flow.original;
+        const owned = user.erpSite === original.erpSite && user.erpUser === original.erpUser;
+        if (path === "/api/support/time" && req.method === "GET") {
+          return send(res, 200, { erpSite: site, erpUser: user.erpUser, available: true, externalTimeTracking: null,
+            serverNow: "2026-12-05T08:00:00.000Z", active: [], history: [], catalog: draftCatalog(user),
+            activities: [{ name: "Development" }], multi: { erpSite: site, erpUser: user.erpUser,
+              available: true, complete: true, manualAvailable: true, serverNow: "2026-12-05T08:00:00.000Z",
+              active: owned && flow.row.status !== "completed" ? [flow.row] : [],
+              history: owned && flow.row.status === "completed" ? [flow.row] : [] } });
+        }
+        const action = path.match(/^\/api\/support\/time\/manual\/([^/]+)\/(retry|reconcile)$/);
+        if (action && req.method === "POST") {
+          if (!owned || decodeURIComponent(action[1]) !== original.requestId)
+            return send(res, 404, { error: "No retained manual request belongs to this account." });
+          let raw = ""; for await (const bytes of req) { raw += bytes; assert.ok(raw.length < 1000); }
+          const body = JSON.parse(raw); assert.deepEqual(body, {});
+          const received = { action: action[2], requestId: original.requestId, payload: body,
+            stateBefore: flow.row.saveState, responseStatus: null, outcome: "RECEIVED" };
+          flow.requests.push(received);
+          if (action[2] === "retry") {
+            if (flow.row.saveState !== "PENDING") {
+              received.responseStatus = 409; received.outcome = "REJECTED_WITHOUT_DISPATCH";
+              return send(res, 409, { error: "Verify the retained result.", timer: flow.row });
+            }
+            received.outcome = "DISPATCHED";
+            flow.row = { ...flow.row, status: "needs_review", saveState: "DISPATCHED", canRetryOriginal: false };
+            flow.dispatches.push({ requestId: original.requestId, intentId: original.id,
+              frozenIntentSha256: digest(JSON.stringify(original)) });
+            if (flow.gate) await flow.gate.promise;
+            if (flow.loseResponse) {
+              flow.row = { ...flow.row, saveState: "UNCERTAIN" };
+              received.outcome = "CONNECTION_DROPPED_BEFORE_HEADERS";
+              res.destroy(); return;
+            }
+          }
+          if (flow.row.saveState !== "PENDING") flow.row = { ...flow.row, status: "completed", saveState: "VERIFIED",
+            verified: true, timesheet: "TS-RETAINED-BROWSER-89", canRetryOriginal: false };
+          received.responseStatus = 200; received.outcome = "RETAINED_RECEIPT";
+          return send(res, 200, flow.row);
+        }
+      }
       if (state.draftRegression && path === "/api/support/time" && req.method === "GET") {
         if(state.draftTimeStatus!==200)return send(res,state.draftTimeStatus,{error:"Synthetic time read failed."});
         const currentCatalog=draftCatalog(user);if(state.draftTimeReduced)currentCatalog.tasks=currentCatalog.tasks.filter(row=>row.id!==fixtureTaskId(user));
@@ -374,6 +421,19 @@ try {
       assert.equal(response.error, undefined); const bytes = Buffer.from(response.result.data, "base64");
       const fileName = "support-login-" + name + ".png"; writeFileSync(join(output, fileName), bytes);
       collection.push({ fileName, sha256: digest(bytes), bytes: bytes.length, synthetic: true });
+    };
+    const captureManualRecord = async (name, { selector, receipt }) => {
+      await evaluate('(async()=>{const target=document.querySelector(' + JSON.stringify(selector) + ');if(!target)throw new Error("Missing manual capture target");target.closest("article").scrollIntoView({behavior:"instant",block:"center",inline:"nearest"});await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));return true})()');
+      const receiptSelector = receipt
+        ? '[...(card?.querySelectorAll("p")||[])].find(e=>e.textContent.includes(' + JSON.stringify(receipt) + '))' : "target";
+      const proofExpression = '(()=>{const target=document.querySelector(' + JSON.stringify(selector) + '),card=target?.closest("article"),v=window.visualViewport;const viewport={left:v?.offsetLeft||0,top:v?.offsetTop||0,width:v?.width||innerWidth,height:v?.height||innerHeight};const box=e=>{if(!e)return null;const r=e.getBoundingClientRect();return{left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height}};const inside=r=>!!r&&r.width>0&&r.height>0&&r.left>=viewport.left-1&&r.top>=viewport.top&&r.right<=viewport.left+viewport.width+1&&r.bottom<=viewport.top+viewport.height;const clear=(e,r)=>{const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!hit&&(e===hit||e.contains(hit))};const receiptNode=' + receiptSelector + ';const article=box(card),control=box(target),receiptBounds=box(receiptNode);return{viewport,article,control,receiptBounds,text:card?.textContent.trim().replace(/\\s+/g," ").slice(0,600),visible:inside(article)&&inside(control)&&inside(receiptBounds)&&clear(card,article)&&clear(target,control)&&clear(receiptNode,receiptBounds)&&card===document.elementFromPoint(article.left+article.width/2,article.top+6)?.closest("article")}})()';
+      await waitUi("(" + proofExpression + ").visible", "Manual capture target is fully visible and unobscured");
+      const proof = await evaluate(proofExpression);
+      assert.equal(proof.visible, true);
+      assert.match(proof.text, /1h\s+29m\s+0s/);
+      if (receipt) assert.ok(proof.text.includes(receipt));
+      (manualRecoveryJourney.captureTargets ||= []).push({ name, selector, receipt: receipt || null, ...proof });
+      await capture(name, manualRecoveryJourney.screenshots);
     };
     const freshLogin = async () => {
       state.totalsGate?.release(); state.totalsGate = null;
@@ -961,6 +1021,118 @@ try {
     assert.equal(await evaluate('document.querySelector("[data-time-shared-start]").elements.description.value'),rawDrafts.shared.description);
     draftCheck("Manual uncertainty preserves Dubai input and exposes a working original-request retry; verified completion removes it without clearing another draft");
 
+
+    // A real new document has no manualCommand. Only the retained owner-bound
+    // server row can expose this explicit recovery action; every API is synthetic.
+    const originalManual = {
+      erpSite: site, erpUser: "assignee@login-fixture.example.test", id: "manual:retained-browser-89",
+      requestId: "retained-browser-manual-original", mode: "MANUAL", status: "syncing",
+      verified: false, saveState: "PENDING", timesheet: null, canRetryOriginal: true,
+      company: "Company A", activity: "Development", description: "Original retained 89-minute work",
+      tasks: [{ taskId: "FIXTURE-LOGIN-TASK", projectId: "FIXTURE-PROJECT", applicationId: "fixture-app", weight: 1,
+        application: { applicationId: "fixture-app", name: "Fixture app", category: "WEB" } }],
+      elapsedSeconds: 89 * 60, startedAt: "2026-12-04T05:00:00.000Z", endedAt: "2026-12-04T06:29:00.000Z",
+      serverNow: "2026-12-05T08:00:00.000Z", allocation: null,
+    };
+    const flow = state.manualRecovery = { original: structuredClone(originalManual), row: structuredClone(originalManual),
+      requests: [], dispatches: [], gate: barrier(), loseResponse: true };
+    const recoveryCheck = label => manualRecoveryJourney.checks.push({ label, passed: true });
+    const recoveryPath = "/api/support/time/manual/" + originalManual.requestId;
+    const beforeRecoveryManualPosts = draftTimePosts.length;
+    state.timeActive = [];
+    await freshLogin(); await submit("fixture-assignee");
+    await wait(value => value.workspace && !value.personalLoading, "Retained manual owner signed in");
+    await draftGo("time");
+    await waitUi(`!!document.querySelector('[data-multi-action="retry"]:not(:disabled)')`, "Server-retained PENDING manual retry after a fresh page");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-time-multi-retry="MANUAL"]').length`), 0);
+    assert.equal(flow.requests.length, 0); assert.equal(flow.dispatches.length, 0);
+    recoveryCheck("A fresh compiled page loads retained PENDING work and exposes its row retry without an in-memory command or automatic POST");
+
+    const beforeRecoveryReload = await evaluate("performance.timeOrigin");
+    await call("Page.reload", { ignoreCache: true });
+    await waitUi(`performance.timeOrigin!==${beforeRecoveryReload}`, "Manual recovery uses a new browser document");
+    await wait(value => value.workspace && !value.personalLoading, "Manual recovery page reloaded");
+    await draftGo("time");
+    await waitUi(`!!document.querySelector('[data-multi-action="retry"]:not(:disabled)')`, "Original retry restored from server after reload");
+    assert.equal(flow.requests.length, 0); assert.equal(flow.dispatches.length, 0);
+    assert.equal(await evaluate(`document.querySelectorAll('[data-time-multi-retry="MANUAL"]').length`), 0);
+    await captureManualRecord("manual-retained-pending-mobile", { selector: '[data-multi-action="retry"]' });
+    recoveryCheck("Full browser reload restores the same pending row and preserves a read-only recovery path");
+
+    // Observe application calls without changing fetch arguments, receiver or
+    // return value. Chromium transport may retransmit a pre-header connection
+    // failure; that must still be refused by the retained-intent state guard.
+    await evaluate(`(()=>{const originalFetch=window.fetch;window.__manualRecoveryFetches=[];window.fetch=function(...args){const [input,options]=args;const requestPath=new URL(typeof input==="string"?input:input.url,location.href).pathname;if(requestPath===${JSON.stringify(recoveryPath + "/retry")})window.__manualRecoveryFetches.push({path:requestPath,method:options?.method||"GET"});return originalFetch.apply(this,args)};return true})()`);
+    await evaluate(`(()=>{const f=document.querySelector("[data-time-manual-save]");f.elements.description.value="Separate unsent browser work";f.elements.description.dispatchEvent(new Event("input",{bubbles:true}));const button=document.querySelector('[data-multi-action="retry"]');button.click();button.click();return true})()`);
+    for (let n = 0; n < 200 && flow.requests.length === 0; n++) await delay(25);
+    assert.equal(flow.requests.length, 1); assert.equal(flow.dispatches.length, 1);
+    assert.deepEqual(flow.requests[0], { action: "retry", requestId: originalManual.requestId, payload: {},
+      stateBefore: "PENDING", responseStatus: null, outcome: "DISPATCHED" });
+    manualRecoveryJourney.applicationFetches = await evaluate("window.__manualRecoveryFetches");
+    assert.deepEqual(manualRecoveryJourney.applicationFetches, [{ path: recoveryPath + "/retry", method: "POST" }]);
+    assert.deepEqual(flow.dispatches[0], { requestId: originalManual.requestId, intentId: originalManual.id,
+      frozenIntentSha256: digest(JSON.stringify(originalManual)) });
+    assert.equal(await evaluate(`document.querySelectorAll('[data-multi-action="retry"]:not(:disabled)').length`), 0);
+    recoveryCheck("An explicit double click sends one application fetch with the original empty-body request and one frozen synthetic native dispatch");
+
+    flow.gate.release(); flow.gate = null;
+    await waitUi(`!!document.querySelector("[data-time-refresh]")&&!document.querySelector("[data-time-refresh]").disabled&&!!document.querySelector("[data-time-operation-feedback]")?.textContent.trim()`, "Lost retry response settles without granting another POST");
+    assert.equal(flow.row.saveState, "UNCERTAIN");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-multi-action="retry"]:not(:disabled)').length`), 0);
+    assert.equal(await evaluate(`document.querySelector("[data-time-manual-save]").elements.description.value`), "Separate unsent browser work");
+    manualRecoveryJourney.applicationFetches = await evaluate("window.__manualRecoveryFetches");
+    assert.deepEqual(manualRecoveryJourney.applicationFetches, [{ path: recoveryPath + "/retry", method: "POST" }]);
+    const recoveryHttpAttempts = flow.requests.length;
+    assert.ok(recoveryHttpAttempts >= 1);
+    for (const received of flow.requests) {
+      assert.equal(received.action, "retry"); assert.equal(received.requestId, originalManual.requestId);
+      assert.deepEqual(received.payload, {});
+    }
+    for (const received of flow.requests.slice(1)) {
+      assert.ok(["DISPATCHED", "UNCERTAIN"].includes(received.stateBefore));
+      assert.equal(received.responseStatus, 409);
+      assert.equal(received.outcome, "REJECTED_WITHOUT_DISPATCH");
+    }
+    assert.equal(flow.requests[0].outcome, "CONNECTION_DROPPED_BEFORE_HEADERS");
+    assert.equal(flow.dispatches.length, 1);
+    manualRecoveryJourney.transportHttpAttempts = recoveryHttpAttempts;
+    manualRecoveryJourney.lostResponseStage = "before-headers";
+    recoveryCheck("Pre-header response loss retains the unrelated draft; any transport retransmission is rejected while application fetch and native dispatch stay at one");
+
+    const beforeUncertainReload = await evaluate("performance.timeOrigin");
+    await call("Page.reload", { ignoreCache: true });
+    await waitUi(`performance.timeOrigin!==${beforeUncertainReload}`, "Uncertain recovery uses another new document");
+    await wait(value => value.workspace && !value.personalLoading, "Uncertain retained request reload");
+    await draftGo("time");
+    await waitUi(`!!document.querySelector('[data-multi-action="reconcile"]:not(:disabled)')`, "Uncertain original request can only reconcile");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-multi-action="retry"]').length`), 0);
+    assert.equal(flow.requests.length, recoveryHttpAttempts); assert.equal(flow.dispatches.length, 1);
+    recoveryCheck("Reloading after an uncertain dispatch exposes reconciliation only and never repeats the native save");
+
+    await evaluate(`document.querySelector('[data-multi-action="reconcile"]').click();true`);
+    await waitUi(`document.querySelector("[data-time-multi-records]")?.textContent.includes("TS-RETAINED-BROWSER-89")`, "Original native receipt verified in the compiled page");
+    assert.equal(flow.row.id, originalManual.id); assert.equal(flow.row.requestId, originalManual.requestId);
+    for (const key of ["startedAt", "endedAt", "elapsedSeconds", "activity", "description"])
+      assert.equal(flow.row[key], originalManual[key]);
+    assert.deepEqual(flow.row.tasks, originalManual.tasks);
+    assert.equal(flow.row.saveState, "VERIFIED");
+    assert.equal(flow.requests.length, recoveryHttpAttempts + 1);
+    assert.deepEqual(flow.requests.slice(0, -1).map(row => row.action), Array(recoveryHttpAttempts).fill("retry"));
+    assert.equal(flow.requests.at(-1).action, "reconcile");
+    assert.equal(flow.dispatches.length, 1);
+    assert.equal(draftTimePosts.length, beforeRecoveryManualPosts);
+    assert.equal(count(recoveryPath + "/retry"), recoveryHttpAttempts);
+    assert.match(await evaluate(`document.querySelector("[data-time-multi-records]").textContent`), /1h\s+29m\s+0s/);
+    assert.equal(await evaluate(`document.querySelectorAll('[data-multi-action="retry"],[data-multi-action="reconcile"]').length`), 0);
+    await captureManualRecord("manual-retained-verified-mobile", {
+      selector: "[data-time-multi-records] article", receipt: "TS-RETAINED-BROWSER-89",
+    });
+    recoveryCheck("Reconciliation displays the original verified 89-minute receipt with unchanged identity, interval and one total dispatch");
+    assert.equal(manualRecoveryJourney.checks.length, 6);
+    manualRecoveryJourney.requests = structuredClone(flow.requests);
+    manualRecoveryJourney.nativeEquivalentDispatches = structuredClone(flow.dispatches);
+    manualRecoveryJourney.passed = true; state.manualRecovery = null;
+
     await freshLogin();
     const storageInit=await call("Page.addScriptToEvaluateOnNewDocument",{source:'Object.defineProperty(window,"localStorage",{configurable:true,get(){throw new DOMException("Synthetic storage blocked","SecurityError")}});'});
     const blockedTarget=baseUrl+"/?fixture-case=blocked-storage#support-portal";
@@ -1044,10 +1216,15 @@ try {
 } catch (error) {
   record.error = error.stack || error.message; throw error;
 } finally {
-  for (const gate of [state.bundleGate, state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate]) gate?.release();
+  if (state.manualRecovery) {
+    manualRecoveryJourney.requests = structuredClone(state.manualRecovery.requests);
+    manualRecoveryJourney.nativeEquivalentDispatches = structuredClone(state.manualRecovery.dispatches);
+    manualRecoveryJourney.retainedSaveState = state.manualRecovery.row.saveState;
+  }
+  for (const gate of [state.bundleGate, state.signInGate, state.overviewGate, state.personalGate, state.totalsGate, state.logoutGate, state.attachmentListGate, state.attachmentContentGate, state.intakeGate, state.manualRecovery?.gate]) gate?.release();
   managerFixture.release();
   server.closeAllConnections(); await new Promise(done => server.close(done));
   rmSync(directory, { recursive: true, force: true });
   writeFileSync(join(output, "support-login-browser.json"), JSON.stringify(record, null, 2) + "\n");
-  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, publicSurfaceChecks: publicSurface.checks.length, bootstrapSafetyChecks: bootstrapSafety.checks.length, synthetic: true }));
+  console.log(JSON.stringify({ passed: record.passed, checks: record.checks.length, screenshots: record.screenshots.length, immediateLoginUxChecks: immediateLoginUx.checks.length, immediateLoginUxScreenshots: immediateLoginUx.screenshots.length, identityBoundaryChecks: identityBoundary.checks.length, attachmentJourneyChecks: attachmentJourney.checks.length, draftJourneyChecks: draftJourney.checks.length, manualRecoveryJourneyChecks: manualRecoveryJourney.checks.length, publicSurfaceChecks: publicSurface.checks.length, bootstrapSafetyChecks: bootstrapSafety.checks.length, synthetic: true }));
 }

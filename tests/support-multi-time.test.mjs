@@ -732,3 +732,160 @@ test("Shared Start/Resume and manual commit retain the exact fresh native guards
     assert.ok(history.every(proof=>!Object.hasOwn(proof,"taskStatusGuard")));
   });
 });
+
+async function pendingOriginalManual(t, patch = {}) {
+  const f = fixture(t), input = f.manualInput({ minutes: 89, ...patch });
+  const toMs = Date.parse(input.endedAt);
+  f.state.onOverlaps = async () => ({
+    complete: true, erpSite: SITE, erpUser: USER,
+    intervals: f.state.overlapReads > 1
+      ? [{ id: "PRE-DISPATCH-OVERLAP", fromMs: toMs - 1000, toMs, docstatus: 0 }] : [],
+  });
+  await assert.rejects(f.multi.manual(SCOPE, input), { status: 409 });
+  f.state.onOverlaps = null;
+  const b = f.store.db.prepare("SELECT * FROM support_multi_time_bindings WHERE request_id=?").get(input.requestId);
+  assert.equal(f.intent(b.session_id).state, "PENDING");
+  assert.equal(f.state.posted.length, 0);
+  return { ...f, fixture: f, input, originalBinding: copy(b), originalIntent: copy(f.intent(b.session_id)) };
+}
+
+test("retained manual retry survives store reopen and uses the identical original native intent", async t => {
+  const retained = await pendingOriginalManual(t, {
+    tasks: [{ ...task(2), weight: 2 }, { ...task(1), weight: 1 }],
+  });
+  const { fixture: f, input, originalBinding, originalIntent } = retained;
+  f.reopen();
+  const visible = (await f.multi.status(SCOPE)).active.find(row => row.requestId === input.requestId);
+  assert.equal(visible.canRetryOriginal, true);
+  assert.equal(visible.saveState, "PENDING");
+  assert.equal(visible.elapsedSeconds, 89 * 60);
+  assert.equal(f.state.posted.length, 0, "Reload must never dispatch a retained manual intent.");
+  assert.equal(Object.hasOwn(visible, "body"), false);
+  assert.equal(Object.hasOwn(visible, "payload_json"), false);
+  const completed = await f.multi.retryManual(SCOPE, input.requestId);
+  assert.equal(completed.id, originalBinding.session_id);
+  assert.equal(completed.requestId, input.requestId);
+  assert.equal(completed.verified, true);
+  assert.equal(completed.canRetryOriginal, false);
+  assert.equal(completed.elapsedSeconds, visible.elapsedSeconds);
+  assert.deepEqual(f.state.posted, [JSON.parse(originalIntent.body_json)]);
+  assert.deepEqual(copy(f.binding(completed.id)), originalBinding);
+  assert.equal(f.intent(completed.id).body_json, originalIntent.body_json);
+  assert.equal(f.intent(completed.id).body_hash, originalIntent.body_hash);
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_saves").get().n, 1);
+});
+
+test("retained manual retry rejects other owners, sites, unknown IDs and revoked access without dispatch", async t => {
+  const { fixture: f, input } = await pendingOriginalManual(t);
+  await assert.rejects(f.multi.retryManual({ ...SCOPE, erpUser: "other@example.test" }, input.requestId), { status: 404 });
+  await assert.rejects(f.multi.retryManual({ ...SCOPE, erpSite: "https://other.fixture.test" }, input.requestId), { status: 401 });
+  await assert.rejects(f.multi.retryManual(SCOPE, "manual-missing-original"), { status: 404 });
+  await assert.rejects(f.multi.retryManual(SCOPE, "bad"), { status: 422 });
+  f.state.allowed = false;
+  await assert.rejects(f.multi.retryManual(SCOPE, input.requestId), { status: 403 });
+  assert.equal(f.state.posted.length, 0);
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_multi_time_bindings").get().n, 1);
+});
+
+test("retained manual retry cannot promote an unvalidated intake or a shared request", async t => {
+  const f = fixture(t), input = f.manualInput();
+  f.state.historical = false;
+  await assert.rejects(f.multi.manual(SCOPE, input), { status: 409 });
+  await assert.rejects(f.multi.retryManual(SCOPE, input.requestId), { status: 404 });
+  assert.equal(f.store.db.prepare("SELECT COUNT(*) AS n FROM support_timer_saves").get().n, 0);
+  f.state.historical = true;
+  const shared = await f.multi.startShared(SCOPE, sharedInput());
+  await assert.rejects(f.multi.retryManual(SCOPE, shared.requestId), { status: 404 });
+  assert.equal(f.state.posted.length, 0);
+});
+
+test("two concurrent original manual retries share one atomic dispatch and unchanged frozen body", async t => {
+  const { fixture: f, input, originalIntent } = await pendingOriginalManual(t);
+  const both = deferred(); let reached = 0;
+  f.state.onValidate = async (_scope, meta) => {
+    if (meta.stage === "manual" && meta.taskId === task(1).taskId) {
+      if (++reached === 2) both.resolve();
+      await both.promise;
+    }
+  };
+  const results = await Promise.all([
+    f.multi.retryManual(SCOPE, input.requestId), f.multi.retryManual(SCOPE, input.requestId),
+  ]);
+  assert.equal(reached, 2);
+  assert.ok(results.some(result => result.verified));
+  const verified = await f.multi.reconcileManual(SCOPE, input.requestId);
+  assert.equal(verified.verified, true);
+  assert.equal(f.state.posted.length, 1);
+  assert.deepEqual(f.state.posted[0], JSON.parse(originalIntent.body_json));
+  assert.equal(f.intent(verified.id).body_hash, originalIntent.body_hash);
+});
+
+test("manual retry refuses an already dispatched or verified intent and never repeats its native POST", async t => {
+  const { fixture: f, input } = await pendingOriginalManual(t);
+  const dispatched = deferred(), release = deferred();
+  f.state.onPost = async (_scope, body) => {
+    dispatched.resolve();
+    await release.promise;
+    const name = "TS-ORIGINAL-RETRY";
+    f.state.docs.set(name, { ...copy(body), name });
+    return { name };
+  };
+  const first = f.multi.retryManual(SCOPE, input.requestId);
+  await dispatched.promise;
+  await assert.rejects(f.multi.retryManual(SCOPE, input.requestId),
+    error => error.status === 409 && error.timer.saveState === "DISPATCHED" && !error.timer.canRetryOriginal);
+  release.resolve();
+  const completed = await first;
+  assert.equal(completed.verified, true);
+  await assert.rejects(f.multi.retryManual(SCOPE, input.requestId),
+    error => error.status === 409 && error.timer.saveState === "VERIFIED" && !error.timer.canRetryOriginal);
+  assert.equal(f.state.posted.length, 1);
+});
+
+test("uncertain original manual retry exposes reconciliation only and preserves one native create", async t => {
+  const { fixture: f, input } = await pendingOriginalManual(t);
+  f.state.onPost = async (_scope, body) => {
+    f.state.docs.set("TS-ORIGINAL-UNCERTAIN", { ...copy(body), name: "TS-ORIGINAL-UNCERTAIN" });
+    throw new Error("Synthetic lost native response");
+  };
+  const pending = await f.multi.retryManual(SCOPE, input.requestId);
+  assert.equal(pending.saveState, "UNCERTAIN");
+  assert.equal(pending.canRetryOriginal, false);
+  f.reopen();
+  await assert.rejects(f.multi.retryManual(SCOPE, input.requestId), { status: 409 });
+  assert.equal((await f.multi.reconcileManual(SCOPE, input.requestId)).verified, true);
+  assert.equal(f.state.posted.length, 1);
+});
+
+test("original manual retry preserves every pre-dispatch time validation gate", async t => {
+  const gates = [
+    ["active timer", 409, async f => f.multi.startIndependent(SCOPE, {
+      ...task(3), requestId: "retained-retry-active-clock", activity: "Development", description: "Current assigned work",
+    })],
+    ["assignment history", 409, f => { f.state.historical = false; }],
+    ["local overlap", 409, (f, input) => {
+      const toMs = Date.parse(input.endedAt);
+      f.store.recordManual({ user: USER, project: task(1).projectId, task: task(1).taskId,
+        activity: "Development", description: "Verified earlier native work", fromMs: toMs - 1000,
+        toMs, timesheet: "TS-LOCAL-OVERLAP" });
+    }],
+    ["native overlap", 409, (f, input) => {
+      const toMs = Date.parse(input.endedAt);
+      f.state.nativeIntervals = [{ id: "TS-NEW-NATIVE-OVERLAP", fromMs: toMs - 1000, toMs, docstatus: 0 }];
+    }],
+    ["native mapping", 503, f => { f.state.schemaRevision = "changed-native-schema"; }],
+    ["frozen company", 409, f => { f.state.company = "Changed Fixture Company"; }],
+    ["exclusive writer", 503, f => { f.state.writer = false; }],
+    ["activity", 422, f => { f.providers.listActivities = async () => ({ complete: true, activities: [] }); }],
+    ["31-day interval", 422, f => { f.advance(32 * 86400000); }],
+  ];
+  for (const [label, status, change] of gates) await t.test(label, async t => {
+    const { fixture: f, input, originalBinding, originalIntent } = await pendingOriginalManual(t);
+    await change(f, input);
+    await assert.rejects(f.multi.retryManual(SCOPE, input.requestId), { status });
+    assert.equal(f.intent(originalBinding.session_id).state, "PENDING");
+    assert.equal(f.intent(originalBinding.session_id).body_hash, originalIntent.body_hash);
+    assert.deepEqual(copy(f.binding(originalBinding.session_id)), originalBinding);
+    assert.equal(f.state.posted.length, 0);
+  });
+});
