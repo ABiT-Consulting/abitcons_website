@@ -142,8 +142,16 @@ jobs:
             disk = min(shutil.disk_usage(source).free, shutil.disk_usage(temp).free)
             mem = next((int(line.split()[1])*1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
                         if line.startswith("MemAvailable:")), 0)
-            if disk < 5*1024**3 or mem < 2*1024**3:
-                raise SystemExit("Existing validation agent needs 5GiB disk and 2GiB available RAM; no cleanup attempted")
+            os_release = {}
+            for line in pathlib.Path("/etc/os-release").read_text().splitlines():
+                key, separator, value = line.partition("=")
+                if separator and key in ("ID", "VERSION_ID", "VERSION_CODENAME"):
+                    os_release[key] = value.strip().strip('"')[:80]
+            resource_shortfalls = []
+            if disk < 5*1024**3:
+                resource_shortfalls.append("disk_below_5GiB")
+            if mem < 2*1024**3:
+                resource_shortfalls.append("available_memory_below_2GiB")
             versions = {}
             missing = []
             for name, args in (("node", ["--version"]), ("google-chrome", ["--version"]),
@@ -179,7 +187,12 @@ jobs:
             print("SUPPORT_EXISTING_AGENT_PREFLIGHT " + json.dumps({
                 "agentId": 244, "agentName": "UBUNTU-CODEX-BUILD", "definitionId": 194,
                 "diskFreeBytes": disk, "availableMemoryBytes": mem, "toolVersions": versions,
+                "operatingSystem": os_release, "architecture": os.uname().machine,
+                "requiredDiskBytes": 5*1024**3, "requiredAvailableMemoryBytes": 2*1024**3,
+                "resourceShortfalls": resource_shortfalls,
                 "missingTools": missing, "hostPackagesChanged": False, "servicesChanged": False}))
+            if resource_shortfalls:
+                raise SystemExit("Existing validation agent capacity is insufficient: " + ", ".join(resource_shortfalls) + "; no cleanup attempted")
             if missing:
                 raise SystemExit("Missing required official build prerequisites: " + ", ".join(missing))
             print("##vso[task.setvariable variable=JAVA_HOME_17_X64]" + str(java_home))
