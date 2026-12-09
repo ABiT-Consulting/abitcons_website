@@ -26,8 +26,14 @@ const safeJoin = (urlPath) => {
   return target === root || target.startsWith(`${root}${sep}`) ? target : root;
 };
 
-createServer((request, response) => {
-  let filePath = safeJoin(request.url || "/");
+const server = createServer((request, response) => {
+  let filePath;
+  try { filePath = safeJoin(request.url || "/"); }
+  catch {
+    response.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+    response.end("Bad request");
+    return;
+  }
   if (existsSync(filePath) && statSync(filePath).isDirectory()) {
     filePath = join(filePath, "index.html");
   }
@@ -43,5 +49,5 @@ createServer((request, response) => {
   });
   createReadStream(filePath).pipe(response);
 }).listen(port, "127.0.0.1", () => {
-  console.log(`Serving dist at http://127.0.0.1:${port}`);
+  console.log(`Serving dist at http://127.0.0.1:${server.address().port}`);
 });

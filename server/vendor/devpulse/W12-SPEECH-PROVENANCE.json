@@ -1,0 +1,28 @@
+{
+  "reference": "Existing DevPulse offline speech worker and segmented microphone fallback",
+  "captured_utc": "2026-12-02",
+  "source_application_changed": false,
+  "modules": [
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/speech-transcription.mjs",
+      "file": "speech-transcription.mjs",
+      "sha256": "d76366e193368ab9d5626897ec6795f3a1e97c771032fd2c26cc5be63a2835ad",
+      "changes": "none; exact byte-for-byte reuse, with reviewed existing-script selection and sanitized environment supplied through the existing executor injection"
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/public/speech-fallback.js",
+      "sha256": "1dc5d77c3699233f0c4cb055f9696aa1fd6193ef8c45c1f9fc7099417ef9d7b9",
+      "reuse": "Segmented 18-second two-tap MediaRecorder and sequential transcription contract ported into src/support-speech-ui.js; Support adds fresh identity proof, bounded pending segments and disposal. Original unchanged."
+    },
+    {
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/scripts/transcribe-speech.py",
+      "sha256": "646fc4d2d30d810b7a51e46593c9527dbffc9d8970fe4f82f518d516f1d43163",
+      "reuse": "Read-only exact existing file reference; not copied or altered. Memory-only BytesIO, offline existing faster-whisper model, local_files_only=true. Runtime configuration and device acceptance remain pending."
+    }
+  ],
+  "python_path": "/srv/abit-dev-linux/abit-ai/venv/bin/python",
+  "model_snapshots_path": "/srv/abit-dev-linux/abit-ai/data/cache/whisper/models/models--Systran--faster-whisper-base/snapshots",
+  "worker_network": "HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1 and existing script local_files_only=true; no model download path.",
+  "credential_handling": "No browser, relay, ERP, SMTP or messaging credential value is passed to the speech child. No new service, browser or profile.",
+  "verification": "Original source and vendor SHA-256 readback only. Tests use a synthetic executor in Azure; no local build/test/audio recognition was executed. No actual microphone/model readiness or native device acceptance claim."
+}

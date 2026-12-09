@@ -1,0 +1,89 @@
+{
+  "capturedAtUtc": "2026-12-02T07:47:26.100149+00:00",
+  "purpose": "Read-only W13 reuse source inventory; not installed Support packages or device acceptance",
+  "referenceRepository": null,
+  "referenceCheckout": "/srv/abit-dev-linux/abit-devpulse",
+  "referenceHead": "2b8d1e82942ac4bf84407d63d06287260dfd7ba3",
+  "uncommittedChangesPreserved": true,
+  "sources": [
+    {
+      "path": "desktop/package.json",
+      "sha256": "f39e4fca4ddf6282a6aa92cd01edfdaa52ecdcefe30f78a7d7400c216aa9f5a2",
+      "bytes": 1882
+    },
+    {
+      "path": "desktop/main.cjs",
+      "sha256": "1bae1d27b9f63578f63ae7c0068e55c8b610cee42b878d34cd64a93e130d7918",
+      "bytes": 7513
+    },
+    {
+      "path": "desktop/preload.cjs",
+      "sha256": "2911f155cbd819fca902a7e40ec41432936ba6d6ea5efa17e58c19a1fc3ba2a8",
+      "bytes": 285
+    },
+    {
+      "path": "desktop/speech.ps1",
+      "sha256": "5507217201d12526bc47c74b8d959eb7425ea8957e0a05dc66172814446e9351",
+      "bytes": 1127
+    },
+    {
+      "path": "mobile/android/app/build.gradle",
+      "sha256": "0858ed4c1040ed53865bdee281e5f54fdc938d3312620c7d0c49f785911742cd",
+      "bytes": 1046
+    },
+    {
+      "path": "mobile/android/app/src/main/AndroidManifest.xml",
+      "sha256": "ed2026bdec28631012ef011406a9f1b451ea2d1ad430046591838b6e8566d9b1",
+      "bytes": 927
+    },
+    {
+      "path": "mobile/android/app/src/main/java/ai/abit/devpulse/timelog/MainActivity.java",
+      "sha256": "a045197199ee38aa0691eb28a608f36f5f59efe5c192db468fb3afea1dd86f98",
+      "bytes": 8057
+    },
+    {
+      "path": "mobile/android/README.md",
+      "sha256": "3a74d79c5151bf7e1cb6729b3b161356e75bfc56a33f86f59c6e2e26ade62dfd",
+      "bytes": 1799
+    },
+    {
+      "path": "public/manifest.webmanifest",
+      "sha256": "1394b4906bc9859376c626ee26018770608d2650636d44d178fe998256da9018",
+      "bytes": 701
+    },
+    {
+      "path": "public/sw.js",
+      "sha256": "e632ba057ddf65f1f88dd5c9669a17f826b890485fe43aa027cb8cf02eb79640",
+      "bytes": 1469
+    },
+    {
+      "path": "public/ios.html",
+      "sha256": "48712154d933b2621dabcbe2bf72ec911f1d3c460670e8f9f88c1e9adbaa84f9",
+      "bytes": 2090
+    },
+    {
+      "path": "public/macos.html",
+      "sha256": "bc28564bc3b18069ed1de9072f5b3e791d1064ec19dede74b9048befa6f93af0",
+      "bytes": 2440
+    },
+    {
+      "path": "config/release.json",
+      "sha256": "7391f211a9cf62354b53d3f9b8a58d976d60d7857c01a4e067f8cf903c396aa1",
+      "bytes": 1023
+    }
+  ],
+  "azureCommonRelevantDefinitions": [
+    {
+      "id": 194,
+      "name": "SUPPORT_PORTAL_DEV_VALIDATION",
+      "nativeBuildDefinition": false
+    }
+  ],
+  "nativeIosSourceFound": false,
+  "nativeIosSourceSearchScope": "Existing DevPulse checkout desktop/mobile/public and tracked source listing; not a claim no other repository exists",
+  "supportPackageIdentityDecision": "D05_OPEN",
+  "physicalDeviceAcceptance": "PENDING",
+  "signingAcceptance": "PENDING",
+  "productionDeployment": false,
+  "referenceRemote": "No remote.origin.url configured in inspected existing checkout; do not invent repository identity"
+}

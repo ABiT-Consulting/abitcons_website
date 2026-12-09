@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "application": "support",
+  "recordedAt": "2026-12-03T03:29:43.940576+00:00",
+  "failedBuild": {
+    "id": 10821,
+    "definitionId": 194,
+    "sourceCommit": "49178c2b4b791727ccdd01d9e389c3588a895cc8",
+    "result": "failed",
+    "failedGate": "npm audit --package-lock-only --ignore-scripts --json",
+    "applicationTestsExecuted": false,
+    "candidateProduced": false,
+    "artifactId": 5995,
+    "artifactName": "support-dev-evidence",
+    "artifactDownload": "TF400813; original audit bytes not retrieved"
+  },
+  "advisory": {
+    "id": "GHSA-7cfw-w2rf-f3jc",
+    "cve": "CVE-2026-141469",
+    "severity": "moderate",
+    "title": "Quadratic-time denial of service in fast-xml-parser XMLValidator attribute scanner",
+    "maintainerUrl": "https://github.com/NaturalIntelligence/fast-xml-parser/security/advisories/GHSA-7cfw-w2rf-f3jc",
+    "publishedAt": "2026-12-01T23:35:22Z",
+    "vulnerableRange": "<=5.12.0",
+    "firstPatchedVersion": "5.12.1",
+    "dependencyPath": [
+      "mailauth@8.2.0",
+      "fast-xml-parser@5.12.0"
+    ]
+  },
+  "remediation": {
+    "override": {
+      "mailauth": {
+        "fast-xml-parser": "5.12.1"
+      }
+    },
+    "directRuntimeVersionsPreserved": true,
+    "existingFastXmlBuilder": "1.3.2",
+    "lockMetadataSource": "https://registry.npmjs.org/fast-xml-parser/5.12.1",
+    "nodeModulesInstalled": false,
+    "localBuildOrTestsRun": false,
+    "installedLockSha256": "b54c2cbf1cd89215705378b47d5719092454c9e39c33604ce6c1536765a21009"
+  },
+  "officialRegistryReadOnlyCheck": {
+    "endpoint": "https://registry.npmjs.org/-/npm/v1/security/advisories/bulk",
+    "exactPublicPackagesQueried": 139,
+    "underlyingAdvisoriesBefore": 1,
+    "underlyingAdvisoryPackagesAfter": 0,
+    "responseAfter": {},
+    "notEquivalentToAzureAuditOrTests": true
+  },
+  "azureRevalidation": "pending exact corrective commit",
+  "productionDeployment": false
+}

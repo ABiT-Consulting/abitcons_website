@@ -1,0 +1,386 @@
+{
+  "schemaVersion": 1,
+  "project": "PROJ-0189",
+  "capturedAtUtc": "2026-12-02T09:46:20.062902+00:00",
+  "buildId": 10750,
+  "definitionId": 194,
+  "buildUrl": "https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10750",
+  "sourceCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+  "sourceBranch": "refs/heads/dev/support-v2-w01-20261201",
+  "testRun": {
+    "id": 1001848,
+    "state": "Completed",
+    "totalTests": 731,
+    "passedTests": 731,
+    "failedTests": null,
+    "incompleteTests": 0,
+    "buildId": "10750"
+  },
+  "outcomes": {
+    "Passed": 731
+  },
+  "frontendBuild": "SUCCEEDED",
+  "fullStaffPwaBuild": "SUCCEEDED",
+  "candidatePackaging": "SUCCEEDED",
+  "publishedCandidate": {
+    "capturedAtUtc": "2026-12-02T09:40:24.098784+00:00",
+    "buildId": 10750,
+    "definitionId": 194,
+    "sourceCommit": "5544a51554a7e3e9613f76b2cf729d1efb28ae49",
+    "sourceBranch": "refs/heads/dev/support-v2-w01-20261201",
+    "buildStatus": "completed",
+    "buildResult": "succeeded",
+    "artifactName": "support-dev-candidate",
+    "artifactId": 5951,
+    "artifactType": "PipelineArtifact",
+    "azureArtifactBytes": 30817455,
+    "summedPublishedBytes": 30817455,
+    "publishedItemCount": 674,
+    "contentFileCount": 672,
+    "completeStorageInventoryVerified": true,
+    "storageManifestSha256": "820fccc86937d5bdbac6bf8bd406643c854244476326c4414533a2bc53e6e8af",
+    "candidateManifestSha256": "b03bf57d3155a0bb9297e2f69c55159d7214457bd8a56e828785b6ffbbf0d61c",
+    "checksumsSha256": "67659e22c38cef51c30d3218de0847493cf66e07adaf3ea4c3d558e940902340",
+    "candidateContentDigest": "7d6f89bf22d863564f66510da778e90b1c32e2354fc9ecac75fdd4fb469101dd",
+    "allStorageSizesMatchManifest": true,
+    "checksumListMatchesManifest": true,
+    "selectedPublishedFilesRehashed": 34,
+    "allPublishedFilesIndependentlyRehashed": false,
+    "nonSelectedHashBasis": "published CI candidate manifest; every path and byte size checked against Azure storage",
+    "sameBuildPublishedPwa": {
+      "artifactId": 5950,
+      "candidateEmbeddedEvidenceMatchesPublishedPwa": true,
+      "buildEvidenceSha256": "cb6bf0a50f15f053cbef4fe0bfa93e91110dd67363e0ee71221ba84aba50c218"
+    },
+    "runtime": {
+      "nodeVersion": "v24.22.3",
+      "entrypoint": "server/index.js",
+      "externalConfigurationRequired": true
+    },
+    "disabledConfigurations": [
+      {
+        "path": "platforms/support-dev/configuration.example.json",
+        "environment": "DEV",
+        "reviewed": false,
+        "origin": "",
+        "applicationId": "ai.abit.supportportal.dev"
+      },
+      {
+        "path": "platforms/support-dev/desktop/configuration.json",
+        "environment": "DEV",
+        "reviewed": false,
+        "origin": "",
+        "applicationId": "ai.abit.supportportal.dev"
+      },
+      {
+        "path": "platforms/support-dev/android/app/src/main/assets/configuration.json",
+        "environment": "DEV",
+        "reviewed": false,
+        "origin": "",
+        "applicationId": "ai.abit.supportportal.dev"
+      },
+      {
+        "path": "platforms/support-dev/ios/SupportPortalDev/configuration.json",
+        "environment": "DEV",
+        "reviewed": false,
+        "origin": "",
+        "applicationId": "ai.abit.supportportal.dev"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/configuration.json",
+        "environment": "DEV",
+        "reviewed": false,
+        "origin": "",
+        "applicationId": "ai.abit.supportportal.dev"
+      }
+    ],
+    "frontendAssets": [
+      {
+        "path": "dist/assets/index-BEo32ykj.js",
+        "bytes": 182143,
+        "sha256": "78eab0e0ce938ebe9ed1c71ad251f081334a45daceb43b54aa3e34407bc928fd"
+      },
+      {
+        "path": "dist/assets/index-BZiqXx71.css",
+        "bytes": 107063,
+        "sha256": "a91aa24554babaf8575df66e22c6e7c6be203d369f6ac0ff98c5b2995b052898"
+      },
+      {
+        "path": "dist/assets/seo-landing.css",
+        "bytes": 7681,
+        "sha256": "0e1e210f87d806e039e778ba0d47cf4ead57ef4df78369ca3584f9efee453283"
+      }
+    ],
+    "selectedFiles": [
+      {
+        "path": "dist/assets/index-BEo32ykj.js",
+        "bytes": 182143,
+        "sha256": "78eab0e0ce938ebe9ed1c71ad251f081334a45daceb43b54aa3e34407bc928fd",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "82A7EB9926450668C4EB23BD70F9657C8AA8B462175F5EC37039B8F2377D0ED101"
+      },
+      {
+        "path": "dist/assets/index-BZiqXx71.css",
+        "bytes": 107063,
+        "sha256": "a91aa24554babaf8575df66e22c6e7c6be203d369f6ac0ff98c5b2995b052898",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "B1C322E07B1C0346C6084E0BCB2497CAF0B728901170E4C68539BA98E1807E5201"
+      },
+      {
+        "path": "dist/assets/seo-landing.css",
+        "bytes": 7681,
+        "sha256": "0e1e210f87d806e039e778ba0d47cf4ead57ef4df78369ca3584f9efee453283",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "F35C2C4212E2BA0D877BF718F504ACA583AAFFAA17FDAD6082D7809B1F6F0E2801"
+      },
+      {
+        "path": "dist/index.html",
+        "bytes": 74606,
+        "sha256": "669a474914ded26c93237359e55a8463ca9130cf9e3533a31408c320940e5c1f",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "B6E65250113DE2BC89B8435631AD30A6E704BD789037B9AF32107613E74531DD01"
+      },
+      {
+        "path": "dist/wp-content/cache/min/1/wp-content/uploads/elementor/google-fonts/css/literata.css",
+        "bytes": 38264,
+        "sha256": "5299047d7a6b90ed27c6d5a81aa4ea3aeb2b1e3bc5f728d2ea38296aea84e37f",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "A02A5DC44CBDDEBC0A169E8335B71D530CE3060D7B4442EC173E95444538FF0C01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "dist/wp-content/uploads/elementor/thumbs/logotrans-Copy-pde59vn84mktqlym2neqdg4j9q9v1oeah66r4fwh8g.png",
+        "bytes": 27122,
+        "sha256": "24b64958566a6c7f6823bc303992ac60ffea2042c3dea6d3e178df0da00feefb",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "F101089A646C7C2CBFCFEAFA55AA8412BEEA0C5C142568DA62959DAB706D3DF601",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "docs/support-v2/W16-release-runbook.md",
+        "bytes": 25898,
+        "sha256": "0d9ba57b5dfcdcd4eeebfcc200d5c1a592b510e862f162be84b716a499360b3f",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "7F136E3E93CDE2FAB6747AAD547B7BCB4BD4CEEA8A2587EF87F27558AB29892C01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "evidence/frontend-validation.json",
+        "bytes": 949,
+        "sha256": "57a8abcf6868649a57887de1472309528dceb224725471ef55ecb66101773d61",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "ECDFF852D7E1ECB231DDDB4519AFFF57311D98DCDEFA6A8B155BDAD0CDFB9BE701"
+      },
+      {
+        "path": "evidence/pwa-build-evidence.json",
+        "bytes": 1813,
+        "sha256": "cb6bf0a50f15f053cbef4fe0bfa93e91110dd67363e0ee71221ba84aba50c218",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "60BE7487D21DF13E8201F5FCFCAEF3FC010BEDCED39B0EA73C4FB7B4F67A62E201"
+      },
+      {
+        "path": "package-lock.json",
+        "bytes": 30715,
+        "sha256": "cfb90a8620e29cd25a5d23e796db970148423c1ec71729e14e1a747a2d8bd432",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "69741B33E30547A95FB2B5A7D20E6FCC8AEAF6378EF23838EE707B6B44E3E8C401",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "package.json",
+        "bytes": 483,
+        "sha256": "1eb6095e13827b30b260871000cc194d5bb6a11ed88c1139f68984cbdc8df2e1",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "9459E1435581BFC1F9502EB812FD7BA217595DB4843B3EA6225E9C1D7F0D187E01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "platforms/support-dev/android/app/src/main/assets/configuration.json",
+        "bytes": 194,
+        "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "platforms/support-dev/configuration.example.json",
+        "bytes": 194,
+        "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "platforms/support-dev/desktop/configuration.json",
+        "bytes": 194,
+        "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "platforms/support-dev/ios/SupportPortalDev/configuration.json",
+        "bytes": 194,
+        "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/bootstrap.js",
+        "bytes": 7574,
+        "sha256": "eb00118b3844001a8c3bd8dca57fb65fc85be9622d8a693c23f2ab2da06070d4",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "0315D47FF91A98D5D7AC57601B36F5759BF2003376281824D76B55C360B29AA201"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/configuration.json",
+        "bytes": 194,
+        "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/icon-192.png",
+        "bytes": 10713,
+        "sha256": "ab653e2278677d5895ea329257e2c59deee6a49efb598eee2eb3bf9fc795736c",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "E881892AD9A1E277F2D20411CAAF8E993897C8C4A071A96F581C114034CC42A101"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/icon-512.png",
+        "bytes": 45311,
+        "sha256": "c5b603df933c1731e26c5b8bb5d13c21830706ccee3f648a42b6caa3bfdc00b5",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "7FC4206B3C9361173E55D19C37B25F392BAD3693C8A6BCF4928C46311DB968B401"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/manifest.webmanifest",
+        "bytes": 479,
+        "sha256": "1cacdc9909452e43afee0fa44af1e4dc40ccce61f6cd18316c5c00c01a0bb241",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "B7FE66C415F0F0B970AC356C932B586D0CD034C974CCEBF8F893385110CBF9AB01"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/sw.js",
+        "bytes": 1788,
+        "sha256": "97301020dc5f4298ee1f0edf74ffe7bc7d0001897c32a0a71d02f5c7975d95a5",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "F682136829AE1D199C358754EDAB2F2522B7B6A64633BEDDFA42347E1FEFDE7D01"
+      },
+      {
+        "path": "platforms/support-dev/pwa/dist/unconfigured.html",
+        "bytes": 461,
+        "sha256": "9e5b90eecd4cf47d0921c6a5229e4a887172b656e04142a52143e44b8525d11a",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "E2254A003BCFBA7FAA55C73E76EB5202EC612313CF0B634C5F499806BAC7BA5A01"
+      },
+      {
+        "path": "scripts/package-support-candidate.mjs",
+        "bytes": 15378,
+        "sha256": "33ef8bce7fa9adb1971cc8ae017fdf63f5feb7c6dd241340285d4cb1c4a5eff7",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "958D44C13256D4DEFD8E46D70A32B0BBB2BBDEF1E12433FDD325582CF7C8B5A001",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/erp-support.js",
+        "bytes": 130389,
+        "sha256": "ba5c70d355da3b6630a331a1eb0c5a5f6ab00a70ea228e7ca236972fe257e854",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "F78A93BAF27EFCF05D3B6679681969455C5C2F1FE9DCC6760B59B0D9284050C101",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/index.js",
+        "bytes": 42740,
+        "sha256": "e60a5bb103c68d0b2568bed386ebfd3e4ae296537180455e9629dcaa718be20b",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "A34283271F078CE911C0EF9DC8D318DA128B760D07BE61A515ABBC48CBA404E001",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-assignment-workflow.js",
+        "bytes": 36441,
+        "sha256": "fdbabd391496a149771d97a201a38a24e7c1cbb2a43bd25a81d7f71324612eb7",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "F450D81EE51536575386DA1BBEAFECB45EDD2B353A16C77FE313D024A53A85D501",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-devpulse-config.js",
+        "bytes": 8394,
+        "sha256": "e0585f368309b14b7c18407f4f1d4c12768caa409ab3f6bdfa71f275098d583c",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "841661579CB85C548579216AC09A78C342B13681202679A4345B25C3550DAE8101",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-devpulse-timer.js",
+        "bytes": 37637,
+        "sha256": "89b2d54a9dcf2e72221afdfbd1700f4720d610a5826fec456478ace006a7ae9b",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "0861B1BBDC705CE7FD341236D5ACF8521662960E4F79DF7F3C61364458609E5001",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-multi-time.js",
+        "bytes": 36813,
+        "sha256": "37b78d6f02a982f70aa13770c067e83c9529a7e10235969a9798c0e43c7d8e3e",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "CDA57DCC9E24528323D4EE90A54BFC9277F2EFF68594166FA539265DE473DF6801",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-native-time.js",
+        "bytes": 3785,
+        "sha256": "95075a7dbb458305478b5c91f0eb5179f4295a7f82815923fb6255120254e360",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "485FA3E848C53315F2D32908C17AD75BFD5A71812C2CBA2A967ADEC624C6EBDD01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-report-service.js",
+        "bytes": 4260,
+        "sha256": "147ff398c476212ef38603490346070e1b4f93a24779af3b7c4061b7c72a78be",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "156AED16E261B5A8FD026777B1101D5E3F758E4C34D802DE0B2C8EA0EC7C74AE01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-speech.js",
+        "bytes": 10646,
+        "sha256": "8e47b6fcfa7ebf5160fb4049cb928dceb4c83930694d0d45c574893455c782ee",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "61CED4120EFCFF59CC9A7249029A29418556F3EC39ECC1055FF4BD60CA3753DA01",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/support-time-writer.js",
+        "bytes": 18147,
+        "sha256": "26fa1a6ff065a93c2a9fbbb73c017ef151bb061335f218aac9de66c354643e4d",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "2C1EB0B37E090364114CFB3721B9A4FBCCA340616F3EB7522047C1045DC4A77001",
+        "exactGitBlobMatch": true
+      },
+      {
+        "path": "server/vendor/devpulse/speech-transcription.mjs",
+        "bytes": 3650,
+        "sha256": "d76366e193368ab9d5626897ec6795f3a1e97c771032fd2c26cc5be63a2835ad",
+        "hashBasis": "downloaded-published-file",
+        "azureContentId": "53D6FCB53DC65DBCA516D13CC4B3ADC370DC6A121C6C369046BA5097808C1CE101",
+        "exactGitBlobMatch": true
+      }
+    ],
+    "preservedExactGitPublicAssetCount": 338,
+    "productionDeployed": false,
+    "installedWorkflowAcceptance": "pending",
+    "nativeIntegrationAcceptance": "pending",
+    "deviceAcceptance": "pending",
+    "method": "Authorized Azure Build Artifacts get_file; each downloaded file bounded to 4 MiB; no execution or installation"
+  },
+  "fullAcceptanceCompleted": 0,
+  "installedAcceptancePassed": 0,
+  "productionDeployed": false,
+  "realRecipientTestMessagesSent": false
+}

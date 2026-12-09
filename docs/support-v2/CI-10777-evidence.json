@@ -1,0 +1,865 @@
+{
+  "schemaVersion": 1,
+  "project": "PROJ-0189",
+  "capturedAtUtc": "2026-12-02T13:33:49.878327+00:00",
+  "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+  "sourceBranch": "refs/heads/dev/support-v2-w01-20261201",
+  "buildId": 10777,
+  "definitionId": 194,
+  "buildUrl": "https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10777",
+  "buildResult": "succeeded",
+  "testRun": {
+    "id": 1001924,
+    "state": "Completed",
+    "totalTests": 902,
+    "passedTests": 902,
+    "failedTests": 0,
+    "incompleteTests": 0,
+    "individualResultsReadBack": true,
+    "failureCountBasis": "902 Passed individual results; no failed results; Azure summary failedTests field is null.",
+    "syntheticWorkflowEvidenceOnly": true
+  },
+  "installedAzurePreview": {
+    "passed": 10,
+    "checks": [
+      "installed-candidate-health",
+      "exact-runtime-build-and-source",
+      "served-frontend-matches-sealed-artifact",
+      "installed-browser-support-login-visible",
+      "preview-native-and-message-writes-denied",
+      "foreign-origin-denied",
+      "normal-authentication-route-retained",
+      "listener-unreachable-on-nonloopback-interfaces",
+      "graceful-private-store-shutdown",
+      "native-mode-refuses-alternate-backend-fallback"
+    ],
+    "installedAzurePreview": true,
+    "installedAbitDevLinux": false,
+    "synthetic": true,
+    "authenticated": false,
+    "nativeErpAcceptance": false
+  },
+  "publishedCandidate": {
+    "artifactId": 5986,
+    "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+    "fileCount": 692,
+    "contentDigest": "56a9077bd51721323f07e7a670c9c9325d73102b762b1a15059796c29e0eb1c8",
+    "downloadComplete": true,
+    "fullManifestVerified": true
+  },
+  "actualLinuxActivation": {
+    "stage": "LOOPBACK_DEV_PREVIEW_ACTIVE",
+    "buildId": 10777,
+    "artifactId": 5986,
+    "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+    "previousBuildId": 10770,
+    "mode": "READ_ONLY_PREVIEW",
+    "entry": "http://127.0.0.1:18189/#support-portal",
+    "expiresAt": "2026-12-02T15:06:37.904113+00:00",
+    "loopbackHealthVerified": true,
+    "nativeAndMessageMutationBlocked": true,
+    "existingServicesUnchanged": true,
+    "nativeErpAcceptance": false,
+    "productionDeployed": false,
+    "recovery": {
+      "reason": "After the previous preview shut down gracefully, an initial raw-bind probe reported the port unavailable. The coordinator verified that the old processes were gone, no LISTEN socket remained and a reuse-address bind succeeded, then resumed activation safely.",
+      "previousShutdownVerified": true,
+      "stateAndRollbackPreserved": true,
+      "newProcessPreviouslyStarted": false
+    },
+    "activationAttemptStartedAt": "2026-12-02T13:25:16.854309+00:00",
+    "activeVisibleConfirmedAt": "2026-12-02T13:27:16.319Z",
+    "timestampQualification": "The receipt timestamp precedes shutdown/probe recovery and is the attempt start, not successful activation completion. Existing Chrome confirms the active visible preview at activeVisibleConfirmedAt."
+  },
+  "actualLinuxBrowser": {
+    "at": "2026-12-02T13:27:16.319Z",
+    "url": "http://127.0.0.1:18189/#support-portal",
+    "ready": "complete",
+    "title": "ABiT Support — DEV",
+    "portalVisible": true,
+    "loginVisible": true,
+    "authenticated": false,
+    "viewport": {
+      "width": 1050,
+      "height": 605
+    },
+    "buildId": 10777,
+    "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+    "existingTabsPreserved": true,
+    "nativeErpAcceptance": false,
+    "productionDeployed": false,
+    "existingChromeCdpPort": 9228,
+    "existingViewerConnection": 2,
+    "newBrowserOrProfileCreated": false
+  },
+  "installedNativeReadEvidence": {
+    "stage": "INSTALLED_READ_ONLY_LEGACY_ADAPTER",
+    "verified": true,
+    "evidenceBuildId": 10775,
+    "evidenceSourceCommit": "976fc857a4bae48de70531747609b8484a2fdf6d",
+    "reusedForBuildId": 10777,
+    "moduleSha256": "c17eea2e8367746f1f89dd325af799e06ccb89bd0c31ca48dcc6f12b07d3e27a",
+    "reuseBasis": {
+      "sealedModuleIdentical": true,
+      "backendAndDependencySourceUnchanged": true,
+      "backendDiffVerification": "Coordinator compared the complete backend and dependency source between the verified 10775 commit and 10777.",
+      "duplicateNativeReadPerformedFor10777": false
+    },
+    "scope": {
+      "checkpointRecords": 20,
+      "adapterProvenRecords": 20,
+      "completeQueryRecords": 20,
+      "segmentedRecords": 13,
+      "storedSingleIntervalRecords": 7
+    },
+    "correspondence": {
+      "originalIdentityAndExactNativeIdVerified": true,
+      "allEmittedClockEndpointsMatched": true,
+      "nativeIntervalHoursPredicatePassedRecords": 20,
+      "nativeDetailRows": 20,
+      "toleranceSeconds": 0.01836,
+      "submittedHoursByteIdentityClaimed": false,
+      "sourceModeInferred": false
+    },
+    "chronology": {
+      "sourceTimeZone": "Asia/Dubai",
+      "currentNativeTimeZone": "America/Adak",
+      "observedDifferenceHours": [
+        14
+      ],
+      "divergentDocuments": 20,
+      "limitation": "Exact original identity/native-ID and emitted endpoint correspondence plus native interval-hour reconciliation; original submitted millisecond hours are not identical to stored native hours, and original UTC is not equal to current native-timezone interpretation.",
+      "historicalNativeTimeZoneInferred": false,
+      "nativeTimestampChanges": 0
+    },
+    "stability": {
+      "fullNativeDocuments": true,
+      "originalRowsAndSchema": true,
+      "nativeCoverage": true,
+      "originalWriterProcessAndServices": true,
+      "originalSourceFiles": true,
+      "physicalLedgerIdentity": true,
+      "originalRowsBeforeHash": "9a92b7347817bd6a38c6059a427bc85808d94b5b062081a56c37125cb0db4a98",
+      "originalRowsAfterHash": "9a92b7347817bd6a38c6059a427bc85808d94b5b062081a56c37125cb0db4a98",
+      "sourceProofRevisionHash": "c42b838dd826d0c350ada23421517f1553eb7f7549cba7710a6be6486e5a6d86"
+    },
+    "boundaries": {
+      "nativeMutationCalls": 0,
+      "originalLedgerReadOnly": true,
+      "businessRowsPrinted": false,
+      "nativeCreateAssignmentTimerJourneyAccepted": false,
+      "productionReleased": false
+    },
+    "completedAt": "2026-12-02T13:15:42.253Z",
+    "qualification": "Read-only native evidence for exactly the inspected historical scope; not a new create/assignment/timer journey, global legacy completeness, assignment-history proof or full package acceptance."
+  },
+  "pdfEvidence": {
+    "reviewBuildId": 10765,
+    "reviewSourceCommit": "911b045a68a703f1804423b0562a94cd8e8bb348",
+    "renderedPagesVisuallyReviewed": 6,
+    "reportsWithExactLogicalTextAndSnapshotVerified": 4,
+    "reportCount": 4,
+    "reviewPath": "docs/support-v2/evidence/azure-10765-pdf-visual-review.json",
+    "synthetic": true,
+    "rawPopplerRtlExtractionMismatchReports": 3,
+    "supportedViewerCopyAndNativeParityAccepted": false
+  },
+  "acceptance": {
+    "fullAcceptanceCompleted": 0,
+    "totalPackages": 16,
+    "installedAcceptancePassed": 0,
+    "totalAcceptanceTests": 28,
+    "allAcceptanceIdsPending": [
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12",
+      "T13",
+      "T14",
+      "T15",
+      "T16",
+      "T17",
+      "T18",
+      "T19",
+      "T20",
+      "T21",
+      "T22",
+      "T23",
+      "T24",
+      "T25",
+      "T26",
+      "T27",
+      "T28"
+    ],
+    "auditAreasAccepted": 0,
+    "totalAuditAreas": 20,
+    "allReleaseGateIdsPending": [
+      "G1",
+      "G2",
+      "G3",
+      "G4",
+      "G5",
+      "G6"
+    ],
+    "registryPath": "docs/support-v2/acceptance-register.json",
+    "registrySha256AtReview": "f241494834f87f69047606aa3ebfb00d8a5c0d820fc73d10e0328de9cc350ae7",
+    "requirementsDigest": "577cd30424426e9a39a630d821b42ccd60ac477ba5184340c8742dba2779aa8c",
+    "policyDigest": "6b07d214c9aa48b8ff583b24139e1c6859a447aa5533c07d6fb8fb55a19952db",
+    "structureDigest": "97c8ddf5df7a28200a4bfdccc2b2f34b437997144c2934266da2387ce4bd9799",
+    "originalAcceptanceRegistryUnchanged": true
+  },
+  "planningPartition": {
+    "totalPackages": 16,
+    "fullAcceptanceCompleted": {
+      "count": 0,
+      "packages": []
+    },
+    "devCheckpointsReadyAcceptancePending": {
+      "count": 8,
+      "packages": [
+        "W02",
+        "W03",
+        "W04",
+        "W06",
+        "W08",
+        "W09",
+        "W13",
+        "W14"
+      ]
+    },
+    "currentlyWorking": {
+      "count": 7,
+      "packages": [
+        "W05",
+        "W07",
+        "W10",
+        "W11",
+        "W12",
+        "W15",
+        "W16"
+      ]
+    },
+    "remainingBaselineInvestigation": {
+      "count": 1,
+      "packages": [
+        "W01"
+      ]
+    },
+    "remainingFullAcceptance": {
+      "count": 16,
+      "packages": [
+        "W01",
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13",
+        "W14",
+        "W15",
+        "W16"
+      ]
+    },
+    "qualification": "Disjoint current planning partition; this is not an ERP status rewrite. Ready packages may retain Working, Pending Review or Overdue ERP statuses and original dates. All 16 still need full acceptance."
+  },
+  "packageAcceptanceMap": [
+    {
+      "id": "W01",
+      "taskId": "TASK-2026-06500",
+      "tests": [
+        "T01",
+        "T02"
+      ],
+      "dependencies": [],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W02",
+      "taskId": "TASK-2026-04651",
+      "tests": [
+        "T03",
+        "T04",
+        "T05"
+      ],
+      "dependencies": [
+        "W01"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W03",
+      "taskId": "TASK-2026-06501",
+      "tests": [
+        "T06",
+        "T07"
+      ],
+      "dependencies": [
+        "W01"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W04",
+      "taskId": "TASK-2026-06502",
+      "tests": [
+        "T08"
+      ],
+      "dependencies": [
+        "W02",
+        "W03"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W05",
+      "taskId": "TASK-2026-06503",
+      "tests": [
+        "T09",
+        "T10"
+      ],
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W06",
+      "taskId": "TASK-2026-04668",
+      "tests": [
+        "T11",
+        "T12"
+      ],
+      "dependencies": [
+        "W02",
+        "W03"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W07",
+      "taskId": "TASK-2026-06504",
+      "tests": [
+        "T13",
+        "T14",
+        "T15"
+      ],
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W08",
+      "taskId": "TASK-2026-06505",
+      "tests": [
+        "T16",
+        "T17",
+        "T18"
+      ],
+      "dependencies": [
+        "W06",
+        "W07"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W09",
+      "taskId": "TASK-2026-06506",
+      "tests": [
+        "T19",
+        "T20"
+      ],
+      "dependencies": [
+        "W06",
+        "W07"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W10",
+      "taskId": "TASK-2026-06507",
+      "tests": [
+        "T21",
+        "T22"
+      ],
+      "dependencies": [
+        "W02",
+        "W03",
+        "W04",
+        "W05"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W11",
+      "taskId": "TASK-2026-06508",
+      "tests": [
+        "T23",
+        "T24",
+        "T25"
+      ],
+      "dependencies": [
+        "W10"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W12",
+      "taskId": "TASK-2026-06509",
+      "tests": [
+        "T26"
+      ],
+      "dependencies": [
+        "W05",
+        "W10",
+        "W11"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W13",
+      "taskId": "TASK-2026-06510",
+      "tests": [
+        "T27",
+        "T28"
+      ],
+      "dependencies": [
+        "W02",
+        "W05",
+        "W10",
+        "W11",
+        "W12"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W14",
+      "taskId": "TASK-2026-06511",
+      "tests": [
+        "T07",
+        "T15",
+        "T22",
+        "T25"
+      ],
+      "dependencies": [
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W15",
+      "taskId": "TASK-2026-06512",
+      "tests": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26",
+        "T27",
+        "T28"
+      ],
+      "dependencies": [
+        "W01",
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W08",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13",
+        "W14"
+      ],
+      "fullAcceptance": "PENDING"
+    },
+    {
+      "id": "W16",
+      "taskId": "TASK-2026-06513",
+      "tests": [],
+      "dependencies": [
+        "W14",
+        "W15"
+      ],
+      "fullAcceptance": "PENDING"
+    }
+  ],
+  "erpReadbacks": {
+    "mutationsPerformedByThisArtifact": false,
+    "working": [
+      {
+        "package": "W05",
+        "taskId": "TASK-2026-06503",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9et5tfo2o5",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W07",
+        "taskId": "TASK-2026-06504",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9g6qrarvh1",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W10",
+        "taskId": "TASK-2026-06507",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9gqnmqt2kk",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W11",
+        "taskId": "TASK-2026-06508",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9horsqoat9",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W12",
+        "taskId": "TASK-2026-06509",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9i04grlstg",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W15",
+        "taskId": "TASK-2026-06512",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9ivvasohco",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      },
+      {
+        "package": "W16",
+        "taskId": "TASK-2026-06513",
+        "status": "Working",
+        "statusReadbackVerified": true,
+        "progressNoteId": "9l5th56m4i",
+        "progressNoteReadbackVerified": true,
+        "source": "erp-10777-checkpoint-results.json"
+      }
+    ],
+    "baseline": {
+      "package": "W01",
+      "taskId": "TASK-2026-06500",
+      "status": "Pending Review",
+      "statusReadbackVerified": true,
+      "progressNoteId": "25ub0o1djj",
+      "progressNoteReadbackVerified": true,
+      "source": "erp-10775-checkpoint-results.json"
+    },
+    "assignmentsDescriptionsDatesCollaboratorsHistoryPreserved": true
+  },
+  "remainingInputs": [
+    {
+      "id": "INPUT-NATIVE-SCOPE",
+      "owners": [
+        "ERPNext administrator",
+        "DEV environment owner"
+      ],
+      "affectedPackages": [
+        "W02",
+        "W03",
+        "W04",
+        "W05",
+        "W06",
+        "W07",
+        "W10",
+        "W11",
+        "W12"
+      ],
+      "acceptanceIds": [
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T13",
+        "T14",
+        "T15",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26"
+      ],
+      "requiredAction": "Confirm the exact permitted DEV Project/Company/canonical User scope and authorized owner login. Review the actual installed assignment/ToDo/share/comment hooks using the prepared read-only collector; a source-viable direct ToDo route is not a verified no-notification contract. Then activate the isolated DEV writer and execute create/assign/My Tasks/Start/Stop/exact Draft readback. Employee absence alone is not a blocker under the reviewed optional-Employee schema.",
+      "nativeAcceptance": "PENDING"
+    },
+    {
+      "id": "INPUT-BASELINE",
+      "owners": [
+        "Hosting/application owner",
+        "Authorized Client owner",
+        "QA"
+      ],
+      "affectedPackages": [
+        "W01",
+        "W02",
+        "W03",
+        "W06",
+        "W15"
+      ],
+      "acceptanceIds": [
+        "T01",
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T11"
+      ],
+      "requiredAction": "Reconcile the existing frontend/bridge/backend active hosting, revisions, source/local changes and actual database engine/schema through the approved read-only route. Complete the authorized existing Client session baseline and before/after workflow comparison. Existing DNS needs no new setup; preview login visibility is not Client workflow acceptance.",
+      "nativeAcceptance": "PENDING"
+    },
+    {
+      "id": "INPUT-HISTORY-OUTCOMES",
+      "owners": [
+        "ERPNext history/Operations owner"
+      ],
+      "affectedPackages": [
+        "W07",
+        "W10",
+        "W11",
+        "W12",
+        "W14"
+      ],
+      "acceptanceIds": [
+        "T07",
+        "T13",
+        "T14",
+        "T15",
+        "T21",
+        "T22",
+        "T24",
+        "T26"
+      ],
+      "requiredAction": "Provide complete authoritative past assignment intervals and exact native operation outcomes wherever manual-time validation or reassignment recovery requires them. The verified 20-record original DevPulse read proof covers only its explicit scope and does not prove past assignment history, global legacy ownership or original manual/timer mode. Current assignment and unverified marker text cannot replace history; uncertain reassignment must not blindly restore an old ToDo.",
+      "nativeAcceptance": "PENDING"
+    },
+    {
+      "id": "INPUT-MESSAGING",
+      "owners": [
+        "Hafilat messaging/mail owner",
+        "Authorized real-recipient test approver"
+      ],
+      "affectedPackages": [
+        "W06",
+        "W08",
+        "W09",
+        "W14",
+        "W15"
+      ],
+      "acceptanceIds": [
+        "T12",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20"
+      ],
+      "requiredAction": "Verify Support-only routing, existing authorized credential references, sender identity mappings, signature/trusted-email boundary and durable consumer ownership without modifying Hafilat. Obtain named recipient/channel approval before actual sends; then verify delivery/threaded ACK and exact native assignment readback.",
+      "nativeAcceptance": "PENDING"
+    },
+    {
+      "id": "INPUT-DEVICE-VOICE",
+      "owners": [
+        "Platform signing/distribution owner",
+        "Device QA",
+        "Central relay/speech owner"
+      ],
+      "affectedPackages": [
+        "W12",
+        "W13",
+        "W15"
+      ],
+      "acceptanceIds": [
+        "T26",
+        "T27",
+        "T28"
+      ],
+      "requiredAction": "Confirm existing Support package/upgrade identity and authorized signing/distribution references; execute physical Windows/Android/macOS/iPhone/iPad/PWA journeys. Verify the existing relay and reviewed speech/model references plus microphone English/Urdu/Roman-Urdu workflows. Run installed screen/CSV/PDF parity; Unicode source and synthetic PDF inspection are available, while native record and device evidence remain pending.",
+      "nativeAcceptance": "PENDING"
+    },
+    {
+      "id": "INPUT-CUTOVER-RELEASE",
+      "owners": [
+        "Operations",
+        "Business/ERP reviewer",
+        "Production release approver"
+      ],
+      "affectedPackages": [
+        "W14",
+        "W15",
+        "W16"
+      ],
+      "acceptanceIds": [
+        "T07",
+        "T15",
+        "T22",
+        "T25",
+        "T26"
+      ],
+      "requiredAction": "For actual live cutover only, verify the authoritative writer handoff, active/uncertain time reconciliation, migration and rollback rehearsal, load/retention/recovery policy and sign-offs. Approve the exact accepted production artifact/target/cutover plan afterward. Live handoff is not a prerequisite for a separately approved isolated DEV ledger.",
+      "nativeAcceptance": "PENDING"
+    }
+  ],
+  "historicalBlockerClarifications": [
+    {
+      "registryBlockerId": "B04",
+      "clarification": "Live handoff is reserved for W14/W16 cutover. Safe first-time ISOLATED_DEV initialization, actual OS ownership and expiry/shutdown cleanup have validated synthetic CI evidence; actual native-scope initialization/journey remains pending."
+    },
+    {
+      "registryBlockerId": "B03",
+      "clarification": "Use the installed optional-Employee policy: canonical User and permitted Company must match; do not invent an Employee or Company. Actual authorized native scope and notification contract remain open."
+    },
+    {
+      "registryBlockerId": "B12",
+      "clarification": "Unicode/Urdu PDF implementation and synthetic visual evidence now exist. Installed native report/CSV/PDF parity, physical viewer behavior and voice/speech acceptance remain open."
+    },
+    {
+      "registryBlockerId": "B11",
+      "clarification": "Admin recovery source is implemented. Native verification of actual dispatched/rejected outcomes is still required; no blind restore or dispatch-flag reset is permitted."
+    },
+    {
+      "registryBlockerId": "LEGACY-TIME-READ",
+      "clarification": "Exact original DevPulse provenance now verifies 20 inspected native records read-only. The source Asia/Dubai/current native America/Adak interpretation differs by 14 hours for this scope; original timestamps and hours are preserved, the diagnostic is explicit, and historical site timezone is not inferred."
+    }
+  ],
+  "nativeErpAcceptance": false,
+  "authenticatedClientBaselineVerified": false,
+  "productionDeployed": false,
+  "realRecipientTestMessagesSent": false,
+  "disclosurePolicy": "Only sanitized counts, scope limitations, build/source identities, task checkpoints and protected evidence digests. No native business identifiers, User or Company values, raw business rows, credentials, private configuration, screenshots or process inventories.",
+  "evidenceDigests": [
+    {
+      "label": "Azure build summary",
+      "protectedEvidenceFile": "ci-10777-summary.json",
+      "sha256": "ee2c3b753e66b3d359d0e850554a2d6ca2a3600f094e07a69d621dcd61a4b9b7",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Azure TestRun readback",
+      "protectedEvidenceFile": "ci-10777-test-run-1001924.json",
+      "sha256": "100f1d852c34d20b74a42c1fff7844a620febc4536c462ebdcae88c8536f3917",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "902 individual Azure results",
+      "protectedEvidenceFile": "ci-10777-test-results-1001924.json",
+      "sha256": "46d012f839036b31308ad0429e3ac53b74e97952dc969bfa70c9d77bf6421d61",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Installed Azure preview checks",
+      "protectedEvidenceFile": "ci-10777-installed-preview-verification.json",
+      "sha256": "ce22f362bfec3c73190568fe500f2c3aa4e5c1583d752774918733cd5ac0d0a6",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Complete candidate manifest and reused module verification",
+      "protectedEvidenceFile": "candidate-10777-verification.json",
+      "sha256": "b2df26ba21d5d9f84039ac4b1ac3f897244bc44aa4c88b9271f4a5437ef6f0d3",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Actual Linux activation receipt",
+      "protectedEvidenceFile": "activation-10777.json",
+      "sha256": "6249dfcfa60e718c79b84ccc76d048e7bcb2dd2f1fad55f256718b48e1680ae0",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Existing Linux Chrome browser observation",
+      "protectedEvidenceFile": "preview-10777-browser.json",
+      "sha256": "2af3c59d271dec5c2b288850d86461473d50f516ee596e996880ed27872f419a",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Reused installed native legacy read proof",
+      "protectedEvidenceFile": "sanitized-proof.json",
+      "sha256": "e7fa6c0a530759aaa01a543907d1877ca6df5bb9cc4f80af1361ae04db740ac5",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Seven current ERP Working checkpoints",
+      "protectedEvidenceFile": "erp-10777-checkpoint-results.json",
+      "sha256": "995958804963293d4fc7b7fb427124baf7b5d390dcb6d479404088ff4069dc5d",
+      "rawEvidenceExcludedFromRepository": true
+    },
+    {
+      "label": "Latest W01 Pending Review checkpoint",
+      "protectedEvidenceFile": "erp-10775-checkpoint-results.json",
+      "sha256": "b72b77bffe490b44176afff15b735f5f759184c548df31d7e88c75b20079ed0e",
+      "rawEvidenceExcludedFromRepository": true
+    }
+  ]
+}
