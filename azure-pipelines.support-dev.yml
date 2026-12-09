@@ -284,12 +284,20 @@ jobs:
                                 privateSourcesSha256=sha_file(sources), dpkgStatusSnapshotSha256=sha_file(state/"status"))
                 effective = execute(["apt-config", "dump"], apt_env, maximum=15, log="apt-effective-config.log")
                 parsed_config = {}
+                config_entries = []
                 for line in effective.splitlines():
                     match = re.fullmatch(r'([^ ]+) "(.*)";', line)
                     if match:
+                        config_entries.append((match.group(1), match.group(2)))
                         parsed_config[match.group(1)] = match.group(2)
+                language_entries = [(name, value) for name, value in config_entries
+                                    if name == "Acquire::Languages" or name.startswith("Acquire::Languages::")]
                 for name, value in values.items():
-                    if parsed_config.get(name) != value:
+                    if name == "Acquire::Languages":
+                        # APT normalizes the scalar "none" into a single anonymous list child.
+                        if language_entries not in ([(name, value)], [(name, ""), (name + "::", value)]):
+                            raise RuntimeError("Private APT configuration mismatch: " + name)
+                    elif parsed_config.get(name) != value:
                         raise RuntimeError("Private APT configuration mismatch: " + name)
                 if any(re.match(r"^(DPkg::(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs)|APT::Update::Post-Invoke)", name)
                        for name in parsed_config):
