@@ -174,12 +174,14 @@ jobs:
             audit = evidence/"existing-agent-tools"
             audit.mkdir(mode=0o700)
             manifest_path = audit/"manifest.json"
-            deadline = time.monotonic() + 360
+            bootstrap_started = time.monotonic()
+            deadline = bootstrap_started + 600
             manifest = {"version": 1, "buildId": int(build_id), "definitionId": 194,
                         "sourceRevision": os.environ["BUILD_SOURCEVERSION"], "agentId": 244, "cache": str(cache),
                         "operatingSystem": os_release, "resourceBudget": resources,
                         "hostPackagesChanged": False, "hostAptStateChanged": False, "servicesChanged": False,
-                        "downloadOnly": True, "maintainerScriptsExecuted": False, "passed": False}
+                        "downloadOnly": True, "maintainerScriptsExecuted": False, "passed": False,
+                        "bootstrapTimeoutSeconds": 600, "packageDownloadTimeoutSeconds": 420}
             def sha_file(path):
                 h = hashlib.sha256()
                 with path.open("rb") as stream:
@@ -189,16 +191,50 @@ jobs:
             def remaining(maximum=60):
                 value = min(maximum, deadline-time.monotonic())
                 if value <= 0:
-                    raise TimeoutError("Official tool bootstrap exceeded6minutes")
+                    raise TimeoutError("Official tool bootstrap exceeded 10 minutes")
                 return value
             def execute(args, env=None, maximum=60, log=None):
-                process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                command_started = time.monotonic()
+                process = None
+                timeout_seconds = None
                 try:
-                    output, _ = process.communicate(timeout=remaining(maximum))
-                except BaseException:
-                    if process.poll() is None:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+                    timeout_seconds = remaining(maximum)
+                    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                    output, _ = process.communicate(timeout=timeout_seconds)
+                except BaseException as error:
+                    output = getattr(error, "output", None) or b""
+                    cleanup_error = None
+                    if process is not None:
+                        try:
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            process.wait(timeout=5)
+                            drained, _ = process.communicate(timeout=5)
+                            if drained is not None:
+                                output = drained
+                        except BaseException as cleanup:
+                            cleanup_error = type(cleanup).__name__
+                            output = getattr(cleanup, "output", None) or output
+                    if isinstance(output, str):
+                        output = output.encode("utf-8", "replace")
+                    retained = output[-8*1024*1024:]
+                    failure_log = log or ("failed-command-" + str(len(list(audit.glob("failed-command-*")))) + "-" + pathlib.Path(args[0]).name + ".log")
+                    failure = {"program": pathlib.Path(args[0]).name, "log": failure_log,
+                               "exitCode": process.returncode if process is not None else None,
+                               "errorType": type(error).__name__, "timedOut": isinstance(error, (TimeoutError, subprocess.TimeoutExpired)),
+                               "timeoutSeconds": timeout_seconds, "elapsedSeconds": round(time.monotonic()-command_started, 3),
+                               "capturedOutputBytes": len(output), "retainedOutputBytes": len(retained),
+                               "outputTruncated": len(output) > len(retained), "logSha256": hashlib.sha256(retained).hexdigest(),
+                               "childReaped": process is not None and process.returncode is not None}
+                    if cleanup_error:
+                        failure["cleanupErrorType"] = cleanup_error
+                    manifest["lastCommandFailure"] = failure
+                    try:
+                        (audit/failure_log).write_bytes(retained)
+                    except BaseException as log_error:
+                        failure["logWriteErrorType"] = type(log_error).__name__
                     raise
                 if len(output) > 8*1024*1024:
                     raise RuntimeError("Build-tool command exceeded output bound")
@@ -335,11 +371,11 @@ jobs:
                     downloads.append({"url": url, "file": name, "bytes": int(size)})
                 if not 1 <= len(downloads) <= 100 or sum(d["bytes"] for d in downloads) > 768*1024**2:
                     raise RuntimeError("Official package download plan exceeded its bounded size")
-                execute(["apt-get", *install], apt_env, maximum=180, log="apt-download.log")
+                manifest["downloadPlan"] = downloads
+                execute(["apt-get", *install], apt_env, maximum=420, log="apt-download.log")
                 debs = sorted(archives.glob("*.deb"))
                 if len(debs) != len(downloads) or sum(p.stat().st_size for p in debs) > 768*1024**2:
                     raise RuntimeError("Downloaded package set differs from reviewed APT plan")
-                manifest["downloadPlan"] = downloads
                 manifest["packages"] = []
                 forbidden = re.compile(r"^(libc6(?:-|$)|libc-bin$|libc-dev-bin$|musl(?:-|$))")
                 total_unpacked = 0
@@ -476,7 +512,7 @@ jobs:
                 manifest["error"] = {"type": type(error).__name__, "message": str(error)[:1000]}
                 raise
             finally:
-                manifest["elapsedSeconds"] = round(360-(deadline-time.monotonic()), 3)
+                manifest["elapsedSeconds"] = round(time.monotonic()-bootstrap_started, 3)
                 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
                 print("SUPPORT_OFFICIAL_TOOL_MANIFEST " + json.dumps({"path": str(manifest_path),
                       "sha256": sha_file(manifest_path), "passed": manifest["passed"]}), flush=True)
