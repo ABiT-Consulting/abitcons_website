@@ -17,6 +17,11 @@ parameters:
     default: full
     values: [full, platforms]
 
+  - name: validationPool
+    type: string
+    default: hosted
+    values: [hosted, dev02Linux]
+
 name: support-dev-$(Date:yyyyMMdd).$(Rev:r)
 
 pool:
@@ -72,6 +77,14 @@ jobs:
             artifact: support-dependency-audit
   - job: ValidateSupportCandidate
     displayName: Validate isolated Support candidate
+    ${{ if eq(parameters.validationPool, 'dev02Linux') }}:
+      pool:
+        name: DEV02
+        demands:
+          - Agent.Name -equals UBUNTU-CODEX-BUILD
+          - Agent.OS -equals Linux
+      workspace:
+        clean: outputs
     condition: and(succeeded(), eq('${{ parameters.auditDependencies }}', 'false'))
     timeoutInMinutes: 20
     steps:
@@ -95,6 +108,7 @@ jobs:
             test "${{ parameters.packagePlatforms }}" != "True"
             test "${{ parameters.packagePlatforms }}" != "true"
           fi
+          test "${BUILD_REASON:-}" = "Manual"
           mkdir -p "$(Build.ArtifactStagingDirectory)/support-dev-evidence"
           mkdir -p "$(Agent.TempDirectory)/support-dev-fixtures"
         displayName: Verify isolated definition and branch
@@ -105,6 +119,75 @@ jobs:
         inputs:
           version: $(node_version)
         displayName: Use Node 24 with built-in SQLite support
+
+      - ${{ if eq(parameters.validationPool, 'dev02Linux') }}:
+        - bash: |
+            set -euo pipefail
+            python3 - <<'PYSUPPORTBUILD'
+            import json, os, pathlib, re, shutil, socket, subprocess
+            expected = {"AGENT_ID": "244", "AGENT_NAME": "UBUNTU-CODEX-BUILD",
+                        "AGENT_OS": "Linux", "AGENT_OSARCHITECTURE": "X64",
+                        "SYSTEM_DEFINITIONID": "194", "BUILD_REASON": "Manual",
+                        "BUILD_SOURCEBRANCH": "refs/heads/dev/support-v2-w01-20261201"}
+            for key, value in expected.items():
+                if os.environ.get(key) != value:
+                    raise SystemExit("Existing Support validation agent identity mismatch: " + key)
+            if socket.gethostname().casefold() != "ubuntu-codex":
+                raise SystemExit("Unexpected existing validation machine")
+            root = pathlib.Path(os.environ["AGENT_BUILDDIRECTORY"]).resolve()
+            source = pathlib.Path(os.environ["BUILD_SOURCESDIRECTORY"]).resolve()
+            temp = pathlib.Path(os.environ["AGENT_TEMPDIRECTORY"]).resolve()
+            if root not in source.parents or not source.is_dir() or not temp.is_dir():
+                raise SystemExit("Validation paths are not the current Azure job workspace")
+            disk = min(shutil.disk_usage(source).free, shutil.disk_usage(temp).free)
+            mem = next((int(line.split()[1])*1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
+                        if line.startswith("MemAvailable:")), 0)
+            if disk < 5*1024**3 or mem < 2*1024**3:
+                raise SystemExit("Existing validation agent needs 5GiB disk and 2GiB available RAM; no cleanup attempted")
+            versions = {}
+            missing = []
+            for name, args in (("node", ["--version"]), ("google-chrome", ["--version"]),
+                               ("pdftoppm", ["-v"]), ("pdftotext", ["-v"])):
+                executable = shutil.which(name)
+                if executable is None:
+                    missing.append(name); continue
+                result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=10)
+                value = (result.stdout + result.stderr).strip().splitlines()
+                versions[name] = value[0][:180] if value else ""
+                if result.returncode != 0:
+                    missing.append(name + ":unusable")
+            if not re.match(r"^v24\.", versions.get("node", "")):
+                missing.append("node24")
+            homes = [os.environ.get("JAVA_HOME_17_X64"), os.environ.get("JAVA_HOME"),
+                     "/usr/lib/jvm/java-17-openjdk-amd64"]
+            javac = shutil.which("javac")
+            if javac:
+                homes.append(str(pathlib.Path(javac).resolve().parent.parent))
+            java_home = None
+            for value in dict.fromkeys(item for item in homes if item):
+                home = pathlib.Path(value).resolve()
+                compiler = home/"bin"/"javac"
+                runtime = home/"bin"/"java"
+                if not compiler.is_file() or not runtime.is_file():
+                    continue
+                result = subprocess.run([str(compiler), "-version"], capture_output=True, text=True, timeout=10)
+                version = (result.stdout + result.stderr).strip()
+                if result.returncode == 0 and re.match(r"^javac 17(?:\.|$)", version):
+                    java_home = home; versions["javac"] = version[:180]; break
+            if java_home is None:
+                missing.append("JDK17")
+            print("SUPPORT_EXISTING_AGENT_PREFLIGHT " + json.dumps({
+                "agentId": 244, "agentName": "UBUNTU-CODEX-BUILD", "definitionId": 194,
+                "diskFreeBytes": disk, "availableMemoryBytes": mem, "toolVersions": versions,
+                "missingTools": missing, "hostPackagesChanged": False, "servicesChanged": False}))
+            if missing:
+                raise SystemExit("Missing required official build prerequisites: " + ", ".join(missing))
+            print("##vso[task.setvariable variable=JAVA_HOME_17_X64]" + str(java_home))
+            print("##vso[task.setvariable variable=JAVA_HOME]" + str(java_home))
+            print("##vso[task.prependpath]" + str(java_home/"bin"))
+            print("##vso[task.setvariable variable=supportExistingAgentPreflightPassed]true")
+            PYSUPPORTBUILD
+          displayName: Verify existing Linux build agent and required official tools
 
       - task: JavaToolInstaller@0
         inputs:
@@ -173,7 +256,13 @@ jobs:
           fi
           # Bound the full runner as well as inherited file timeouts; individual
           # dispatch-wait tests also bound their individual awaited checkpoints.
-          node --test --test-timeout=300000 --test-reporter=spec --test-reporter=junit \
+          runner_options=()
+          if [ "$SUPPORT_VALIDATION_POOL" = "dev02Linux" ]; then
+            runner_options+=(--test-concurrency=2)
+            export NODE_OPTIONS="--max-old-space-size=1024"
+            export JAVA_TOOL_OPTIONS="-Xmx512m"
+          fi
+          node --test "${runner_options[@]}" --test-timeout=300000 --test-reporter=spec --test-reporter=junit \
             --test-reporter-destination=stdout \
             --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/node-tests.xml" \
             "${test_files[@]}"
@@ -181,6 +270,7 @@ jobs:
         env:
           TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
           SUPPORT_VALIDATION_SCOPE: ${{ parameters.validationScope }}
+          SUPPORT_VALIDATION_POOL: ${{ parameters.validationPool }}
 
       - bash: |
           set -eu
@@ -255,6 +345,10 @@ jobs:
           set -eu
           destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pdf-fixtures"
           if ! command -v pdftoppm >/dev/null || ! command -v pdftotext >/dev/null; then
+            if [ "$SUPPORT_VALIDATION_POOL" = "dev02Linux" ]; then
+              echo "Required PDF tools disappeared after existing-agent preflight; no host package changes attempted."
+              exit 1
+            fi
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends poppler-utils
           fi
@@ -264,11 +358,13 @@ jobs:
             pdftoppm -r 110 -png "$fixture" "${fixture%.pdf}-page"
             pdftotext -raw -enc UTF-8 "$fixture" "${fixture%.pdf}.txt"
           done
-        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'))
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'), or(ne('${{ parameters.validationPool }}', 'dev02Linux'), eq(variables['supportExistingAgentPreflightPassed'], 'true')))
         displayName: Render synthetic English Urdu and mixed PDF fixtures for visual review
+        env:
+          SUPPORT_VALIDATION_POOL: ${{ parameters.validationPool }}
 
       - task: PublishPipelineArtifact@1
-        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'))
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'), or(ne('${{ parameters.validationPool }}', 'dev02Linux'), eq(variables['supportExistingAgentPreflightPassed'], 'true')))
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)/support-pdf-fixtures
           artifact: support-pdf-fixtures
