@@ -85,8 +85,10 @@ jobs:
           - Agent.OS -equals Linux
       workspace:
         clean: outputs
+      timeoutInMinutes: 30
+    ${{ if ne(parameters.validationPool, 'dev02Linux') }}:
+      timeoutInMinutes: 20
     condition: and(succeeded(), eq('${{ parameters.auditDependencies }}', 'false'))
-    timeoutInMinutes: 20
     steps:
       - checkout: self
         clean: true
@@ -124,81 +126,352 @@ jobs:
         - bash: |
             set -euo pipefail
             python3 - <<'PYSUPPORTBUILD'
-            import json, os, pathlib, re, shutil, socket, subprocess
-            expected = {"AGENT_ID": "244", "AGENT_NAME": "UBUNTU-CODEX-BUILD",
-                        "AGENT_OS": "Linux", "AGENT_OSARCHITECTURE": "X64",
-                        "SYSTEM_DEFINITIONID": "194", "BUILD_REASON": "Manual",
+            import hashlib, json, os, pathlib, re, shlex, shutil, signal, socket, stat, subprocess, tarfile, time, urllib.parse, urllib.request
+            expected = {"AGENT_ID": "244", "AGENT_NAME": "UBUNTU-CODEX-BUILD", "AGENT_OS": "Linux",
+                        "AGENT_OSARCHITECTURE": "X64", "SYSTEM_DEFINITIONID": "194", "BUILD_REASON": "Manual",
                         "BUILD_SOURCEBRANCH": "refs/heads/dev/support-v2-w01-20261201"}
             for key, value in expected.items():
                 if os.environ.get(key) != value:
                     raise SystemExit("Existing Support validation agent identity mismatch: " + key)
-            if socket.gethostname().casefold() != "ubuntu-codex":
-                raise SystemExit("Unexpected existing validation machine")
-            root = pathlib.Path(os.environ["AGENT_BUILDDIRECTORY"]).resolve()
+            if socket.gethostname().casefold() != "ubuntu-codex" or os.geteuid() == 0:
+                raise SystemExit("Expected existing unprivileged Ubuntu build agent")
+            job = pathlib.Path(os.environ["AGENT_BUILDDIRECTORY"]).resolve()
             source = pathlib.Path(os.environ["BUILD_SOURCESDIRECTORY"]).resolve()
             temp = pathlib.Path(os.environ["AGENT_TEMPDIRECTORY"]).resolve()
-            if root not in source.parents or not source.is_dir() or not temp.is_dir():
+            evidence = pathlib.Path(os.environ["BUILD_ARTIFACTSTAGINGDIRECTORY"]).resolve()/"support-dev-evidence"
+            if job not in source.parents or not source.is_dir() or not temp.is_dir() or not evidence.is_dir():
                 raise SystemExit("Validation paths are not the current Azure job workspace")
-            disk = min(shutil.disk_usage(source).free, shutil.disk_usage(temp).free)
-            mem = next((int(line.split()[1])*1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
-                        if line.startswith("MemAvailable:")), 0)
             os_release = {}
             for line in pathlib.Path("/etc/os-release").read_text().splitlines():
                 key, separator, value = line.partition("=")
                 if separator and key in ("ID", "VERSION_ID", "VERSION_CODENAME"):
                     os_release[key] = value.strip().strip('"')[:80]
-            resource_shortfalls = []
-            if disk < 5*1024**3:
-                resource_shortfalls.append("disk_below_5GiB")
-            if mem < 2*1024**3:
-                resource_shortfalls.append("available_memory_below_2GiB")
-            versions = {}
-            missing = []
-            for name, args in (("node", ["--version"]), ("google-chrome", ["--version"]),
-                               ("pdftoppm", ["-v"]), ("pdftotext", ["-v"])):
-                executable = shutil.which(name)
-                if executable is None:
-                    missing.append(name); continue
-                result = subprocess.run([executable, *args], capture_output=True, text=True, timeout=10)
-                value = (result.stdout + result.stderr).strip().splitlines()
-                versions[name] = value[0][:180] if value else ""
-                if result.returncode != 0:
-                    missing.append(name + ":unusable")
-            if not re.match(r"^v24\.", versions.get("node", "")):
-                missing.append("node24")
-            homes = [os.environ.get("JAVA_HOME_17_X64"), os.environ.get("JAVA_HOME"),
-                     "/usr/lib/jvm/java-17-openjdk-amd64"]
-            javac = shutil.which("javac")
-            if javac:
-                homes.append(str(pathlib.Path(javac).resolve().parent.parent))
-            java_home = None
-            for value in dict.fromkeys(item for item in homes if item):
-                home = pathlib.Path(value).resolve()
-                compiler = home/"bin"/"javac"
-                runtime = home/"bin"/"java"
-                if not compiler.is_file() or not runtime.is_file():
-                    continue
-                result = subprocess.run([str(compiler), "-version"], capture_output=True, text=True, timeout=10)
-                version = (result.stdout + result.stderr).strip()
-                if result.returncode == 0 and re.match(r"^javac 17(?:\.|$)", version):
-                    java_home = home; versions["javac"] = version[:180]; break
-            if java_home is None:
-                missing.append("JDK17")
-            print("SUPPORT_EXISTING_AGENT_PREFLIGHT " + json.dumps({
-                "agentId": 244, "agentName": "UBUNTU-CODEX-BUILD", "definitionId": 194,
-                "diskFreeBytes": disk, "availableMemoryBytes": mem, "toolVersions": versions,
-                "operatingSystem": os_release, "architecture": os.uname().machine,
-                "requiredDiskBytes": 5*1024**3, "requiredAvailableMemoryBytes": 2*1024**3,
-                "resourceShortfalls": resource_shortfalls,
-                "missingTools": missing, "hostPackagesChanged": False, "servicesChanged": False}))
-            if resource_shortfalls:
-                raise SystemExit("Existing validation agent capacity is insufficient: " + ", ".join(resource_shortfalls) + "; no cleanup attempted")
-            if missing:
-                raise SystemExit("Missing required official build prerequisites: " + ", ".join(missing))
-            print("##vso[task.setvariable variable=JAVA_HOME_17_X64]" + str(java_home))
-            print("##vso[task.setvariable variable=JAVA_HOME]" + str(java_home))
-            print("##vso[task.prependpath]" + str(java_home/"bin"))
-            print("##vso[task.setvariable variable=supportExistingAgentPreflightPassed]true")
+            if os_release != {"VERSION_ID": "24.04", "VERSION_CODENAME": "noble", "ID": "ubuntu"}:
+                raise SystemExit("This reviewed tool cache supports only Ubuntu24.04 noble")
+            def capacity():
+                disk = min(shutil.disk_usage(source).free, shutil.disk_usage(temp).free)
+                mem = next((int(line.split()[1])*1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
+                            if line.startswith("MemAvailable:")), 0)
+                return {"diskFreeBytes": disk, "availableMemoryBytes": mem,
+                        "requiredDiskBytes": 5*1024**3, "requiredAvailableMemoryBytes": 1536*1024**2}
+            resources = capacity()
+            print("SUPPORT_EXISTING_AGENT_RESOURCES " + json.dumps({**resources, "operatingSystem": os_release,
+                  "architecture": os.uname().machine, "testConcurrency": 1, "nodeHeapMiB": 512, "javaHeapMiB": 256}), flush=True)
+            if resources["diskFreeBytes"] < resources["requiredDiskBytes"] or resources["availableMemoryBytes"] < resources["requiredAvailableMemoryBytes"]:
+                raise SystemExit("Existing validation capacity below reviewed budget; no cleanup or service changes")
+            node = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=10)
+            if node.returncode != 0 or not re.match(r"^v24\.", node.stdout.strip()):
+                raise SystemExit("The existing Azure Node24 task must succeed first")
+            build_id = os.environ.get("BUILD_BUILDID", "")
+            if not build_id.isdigit():
+                raise SystemExit("Actual Azure build ID required")
+            cache = temp/("support-official-tools-" + build_id)
+            cache.mkdir(mode=0o700)
+            rootfs = cache/"rootfs"
+            rootfs.mkdir(mode=0o700)
+            bin_dir = cache/"bin"
+            bin_dir.mkdir(mode=0o700)
+            audit = evidence/"existing-agent-tools"
+            audit.mkdir(mode=0o700)
+            manifest_path = audit/"manifest.json"
+            deadline = time.monotonic() + 360
+            manifest = {"version": 1, "buildId": int(build_id), "definitionId": 194,
+                        "sourceRevision": os.environ["BUILD_SOURCEVERSION"], "agentId": 244, "cache": str(cache),
+                        "operatingSystem": os_release, "resourceBudget": resources,
+                        "hostPackagesChanged": False, "hostAptStateChanged": False, "servicesChanged": False,
+                        "downloadOnly": True, "maintainerScriptsExecuted": False, "passed": False}
+            def sha_file(path):
+                h = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024*1024), b""):
+                        h.update(chunk)
+                return h.hexdigest()
+            def remaining(maximum=60):
+                value = min(maximum, deadline-time.monotonic())
+                if value <= 0:
+                    raise TimeoutError("Official tool bootstrap exceeded6minutes")
+                return value
+            def execute(args, env=None, maximum=60, log=None):
+                process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                try:
+                    output, _ = process.communicate(timeout=remaining(maximum))
+                except BaseException:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                    raise
+                if len(output) > 8*1024*1024:
+                    raise RuntimeError("Build-tool command exceeded output bound")
+                if log:
+                    (audit/log).write_bytes(output)
+                if process.returncode != 0:
+                    failure_log = log or ("failed-command-" + str(len(list(audit.glob("failed-command-*")))) + "-" + pathlib.Path(args[0]).name + ".log")
+                    (audit/failure_log).write_bytes(output)
+                    manifest["lastCommandFailure"] = {"program": pathlib.Path(args[0]).name, "log": failure_log, "exitCode": process.returncode}
+                    raise RuntimeError("Official tool prerequisite command failed: " + pathlib.Path(args[0]).name + "; see " + failure_log)
+                return output.decode("utf-8", "replace")
+            def inside(path):
+                resolved = path.resolve()
+                if resolved != rootfs and rootfs not in resolved.parents:
+                    raise RuntimeError("Extracted tool entry escaped private root")
+                return resolved
+            class GoogleKeyRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, request, fp, code, message, headers, newurl):
+                    u = urllib.parse.urlsplit(newurl)
+                    if u.scheme != "https" or u.hostname != "dl.google.com" or u.username or u.password or u.port not in (None, 443):
+                        raise RuntimeError("Unexpected official-key redirect")
+                    return super().redirect_request(request, fp, code, message, headers, newurl)
+            try:
+                for program in ("apt-get", "apt-cache", "apt-config", "dpkg-deb", "ldd"):
+                    if shutil.which(program) is None:
+                        raise RuntimeError("Missing existing system prerequisite: " + program)
+                state = cache/"apt-state"
+                archives = cache/"archives"
+                lists = state/"lists"
+                empty = cache/"empty-config"
+                for directory in (state, archives, lists, empty, archives/"partial", lists/"partial", cache/"apt-log"):
+                    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.copyfile("/var/lib/dpkg/status", state/"status")
+                if (state/"status").stat().st_size > 32*1024*1024:
+                    raise RuntimeError("Unexpected dpkg status size")
+                ubuntu_key = pathlib.Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+                key_stat = ubuntu_key.stat()
+                if not ubuntu_key.is_file() or key_stat.st_uid != 0 or key_stat.st_mode & 0o022:
+                    raise RuntimeError("Existing Ubuntu archive trust is not root-controlled")
+                google_key = cache/"google-active.asc"
+                opener = urllib.request.build_opener(GoogleKeyRedirect())
+                with opener.open("https://dl.google.com/linux/linux_signing_key.pub", timeout=remaining(30)) as response:
+                    u = urllib.parse.urlsplit(response.url)
+                    if u.scheme != "https" or u.hostname != "dl.google.com":
+                        raise RuntimeError("Official signing-key host mismatch")
+                    key = response.read(128*1024+1)
+                if len(key) > 128*1024 or not key.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+                    raise RuntimeError("Invalid bounded official Google public key")
+                google_key.write_bytes(key)
+                active_fingerprint = "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"
+                sources = cache/"sources.sources"
+                sources.write_text(
+                    "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\n"
+                    "Components: main universe\nArchitectures: amd64\nSigned-By: " + str(ubuntu_key) + "\n\n"
+                    "Types: deb\nURIs: https://security.ubuntu.com/ubuntu/\nSuites: noble-security\n"
+                    "Components: main universe\nArchitectures: amd64\nSigned-By: " + str(ubuntu_key) + "\n\n"
+                    "Types: deb\nURIs: https://dl.google.com/linux/chrome/deb/\nSuites: stable\n"
+                    "Components: main\nArchitectures: amd64\nSigned-By: " + str(google_key) + " " + active_fingerprint + "\n")
+                config = cache/"apt.conf"
+                values = {
+                    "Dir::State": str(state), "Dir::State::status": str(state/"status"),
+                    "Dir::State::extended_states": str(state/"extended_states"), "Dir::State::lists": str(lists),
+                    "Dir::Cache": str(cache), "Dir::Cache::archives": str(archives),
+                    "Dir::Cache::pkgcache": str(cache/"pkgcache.bin"), "Dir::Cache::srcpkgcache": str(cache/"srcpkgcache.bin"),
+                    "Dir::Etc::main": str(config), "Dir::Etc::parts": str(empty),
+                    "Dir::Etc::sourcelist": str(sources), "Dir::Etc::sourceparts": str(empty),
+                    "Dir::Etc::preferences": str(cache/"preferences"), "Dir::Etc::preferencesparts": str(empty),
+                    "Dir::Etc::trusted": str(cache/"unused-trust.gpg"), "Dir::Etc::trustedparts": str(empty),
+                    "Dir::Log": str(cache/"apt-log"), "Dir::Log::History": "history.log", "Dir::Log::Terminal": "term.log",
+                    "APT::Architecture": "amd64", "APT::Get::Download-Only": "true",
+                    "APT::Install-Recommends": "false", "APT::Install-Suggests": "false",
+                    "Acquire::Retries": "0", "Acquire::Languages": "none",
+                    "Acquire::http::Timeout": "30", "Acquire::https::Timeout": "30",
+                    "Acquire::http::AllowRedirect": "false", "Acquire::https::AllowRedirect": "false",
+                    "Acquire::Check-Valid-Until": "true", "APT::Update::Error-Mode": "any"}
+                config.write_text("\n".join(k + " " + json.dumps(v) + ";" for k, v in values.items()) + "\n"
+                    "#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n"
+                    "#clear DPkg::Pre-Invoke;\n#clear DPkg::Post-Invoke;\n#clear DPkg::Pre-Install-Pkgs;\n")
+                apt_env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "LANG": "C.UTF-8",
+                           "APT_CONFIG": str(config), "DEBIAN_FRONTEND": "noninteractive"}
+                manifest.update(googlePrimaryFingerprint=active_fingerprint, googleKeySha256=sha_file(google_key),
+                                ubuntuKeySha256=sha_file(ubuntu_key), privateAptConfigSha256=sha_file(config),
+                                privateSourcesSha256=sha_file(sources), dpkgStatusSnapshotSha256=sha_file(state/"status"))
+                effective = execute(["apt-config", "dump"], apt_env, maximum=15, log="apt-effective-config.log")
+                parsed_config = {}
+                for line in effective.splitlines():
+                    match = re.fullmatch(r'([^ ]+) "(.*)";', line)
+                    if match:
+                        parsed_config[match.group(1)] = match.group(2)
+                for name, value in values.items():
+                    if parsed_config.get(name) != value:
+                        raise RuntimeError("Private APT configuration mismatch: " + name)
+                if any(re.match(r"^(DPkg::(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs)|APT::Update::Post-Invoke)", name)
+                       for name in parsed_config):
+                    raise RuntimeError("APT invocation hooks must be absent")
+                if any(value.lower() == "true" for name, value in parsed_config.items()
+                       if re.search(r"AllowUnauthenticated|AllowInsecure|AllowDowngradeToInsecure", name)):
+                    raise RuntimeError("APT repository authentication must remain mandatory")
+                if any(value.lower() == "false" for name, value in parsed_config.items()
+                       if re.search(r"Verify-Peer|Verify-Host", name)):
+                    raise RuntimeError("Normal HTTPS certificate checks are required")
+                manifest["privateAptConfigurationVerified"] = True
+                manifest["aptHooksAbsent"] = True
+                execute(["apt-get", "update"], apt_env, maximum=120, log="apt-update.log")
+                signed_indexes = sorted(lists.glob("*InRelease"))
+                if len(signed_indexes) != 4:
+                    raise RuntimeError("All four fresh signed repository indexes are required")
+                manifest["signedIndexes"] = [{"file": p.name, "sha256": sha_file(p)} for p in signed_indexes]
+                packages = ["openjdk-17-jdk-headless", "openjdk-17-jre-headless", "poppler-utils", "google-chrome-stable"]
+                install = ["--yes", "--download-only", "--no-install-recommends", "--reinstall", "install", *packages]
+                uri_plan = execute(["apt-get", "--print-uris", *install], apt_env, maximum=30, log="apt-download-plan.log")
+                downloads = []
+                allowed_hosts = {"archive.ubuntu.com", "security.ubuntu.com", "dl.google.com"}
+                for line in uri_plan.splitlines():
+                    if not line.startswith("'"):
+                        continue
+                    fields = shlex.split(line)
+                    if len(fields) != 4:
+                        raise RuntimeError("Unexpected APT download plan")
+                    url, name, size, _ = fields
+                    parsed = urllib.parse.urlsplit(url)
+                    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.port not in (None, 443):
+                        raise RuntimeError("Non-official package download host")
+                    if pathlib.PurePosixPath(name).name != name or not name.endswith(".deb") or not size.isdigit():
+                        raise RuntimeError("Invalid private-cache package name")
+                    downloads.append({"url": url, "file": name, "bytes": int(size)})
+                if not 1 <= len(downloads) <= 100 or sum(d["bytes"] for d in downloads) > 768*1024**2:
+                    raise RuntimeError("Official package download plan exceeded its bounded size")
+                execute(["apt-get", *install], apt_env, maximum=180, log="apt-download.log")
+                debs = sorted(archives.glob("*.deb"))
+                if len(debs) != len(downloads) or sum(p.stat().st_size for p in debs) > 768*1024**2:
+                    raise RuntimeError("Downloaded package set differs from reviewed APT plan")
+                manifest["downloadPlan"] = downloads
+                manifest["packages"] = []
+                forbidden = re.compile(r"^(libc6(?:-|$)|libc-bin$|libc-dev-bin$|musl(?:-|$))")
+                total_unpacked = 0
+                for package in debs:
+                    fields = execute(["dpkg-deb", "--field", str(package), "Package", "Version", "Architecture", "Installed-Size"],
+                                     maximum=15)
+                    control = dict(line.split(": ", 1) for line in fields.splitlines() if ": " in line)
+                    name, version, arch = control["Package"], control["Version"], control["Architecture"]
+                    if forbidden.search(name) or arch not in ("amd64", "all"):
+                        raise RuntimeError("Refusing a bundled libc/loader or foreign-architecture package")
+                    total_unpacked += int(control["Installed-Size"])*1024
+                    if total_unpacked > 2*1024**3:
+                        raise RuntimeError("Private extracted tool size exceeded2GiB")
+                    digest = sha_file(package)
+                    metadata = execute(["apt-cache", "show", name + "=" + version], apt_env, maximum=15)
+                    records = []
+                    for paragraph in metadata.split("\n\n"):
+                        record = {}
+                        for line in paragraph.splitlines():
+                            if line and not line.startswith(" ") and ": " in line:
+                                k, v = line.split(": ", 1); record[k] = v
+                        if record.get("Package") == name and record.get("Version") == version and record.get("SHA256") == digest and record.get("Size") == str(package.stat().st_size):
+                            records.append(record)
+                    if not records:
+                        raise RuntimeError("DEB SHA256/size is not bound to the verified repository package index")
+                    manifest["packages"].append({"name": name, "version": version, "architecture": arch,
+                                                  "bytes": package.stat().st_size, "sha256": digest})
+                total_entries = 0
+                for package in debs:
+                    process = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(package)],
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                    entries = []
+                    try:
+                        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                            for entry in archive:
+                                remaining()
+                                name = pathlib.PurePosixPath(entry.name)
+                                if name.is_absolute() or ".." in name.parts or not (entry.isfile() or entry.isdir() or entry.issym() or entry.islnk()):
+                                    raise RuntimeError("Unsafe official-package archive entry")
+                                if re.search(r"(^|/)(libc\.so(?:\..*)?|ld-linux[^/]*|ld-[^/]*\.so[^/]*)$", str(name)):
+                                    raise RuntimeError("Refusing a bundled libc or dynamic loader")
+                                if entry.islnk() and (pathlib.PurePosixPath(entry.linkname).is_absolute() or ".." in pathlib.PurePosixPath(entry.linkname).parts):
+                                    raise RuntimeError("Unsafe package hard link")
+                                entries.append((name, entry.issym(), entry.linkname))
+                                total_entries += 1
+                                if total_entries > 60000:
+                                    raise RuntimeError("Tool archive entry count exceeded bound")
+                        if process.wait(timeout=remaining(20)) != 0:
+                            raise RuntimeError("Official package archive inspection failed")
+                    finally:
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGKILL); process.wait()
+                    links = {n for n, symlink, _ in entries if symlink}
+                    for name, _, _ in entries:
+                        if any(parent in links for parent in name.parents):
+                            raise RuntimeError("Package writes below its own symlink are refused")
+                        inside(rootfs/name)
+                    execute(["dpkg-deb", "--extract", str(package), str(rootfs)], maximum=60)
+                    # Rebase every absolute target before resolving any package link chain.
+                    for name, symlink, target in entries:
+                        if symlink and target.startswith("/"):
+                            path = rootfs/name
+                            destination = rootfs/target.lstrip("/")
+                            if ".." in pathlib.PurePosixPath(target).parts:
+                                raise RuntimeError("Unsafe absolute tool symlink")
+                            path.unlink()
+                            path.symlink_to(os.path.relpath(destination, path.parent))
+                    for name, symlink, _ in entries:
+                        path = rootfs/name
+                        inside(path)
+                        if not symlink and path.exists():
+                            os.chmod(path, stat.S_IMODE(path.stat().st_mode) & ~0o6022)
+                private_libs = ":".join(str(rootfs/p) for p in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu"))
+                jdk = rootfs/"usr/lib/jvm/java-17-openjdk-amd64"
+                for required in ("bin/java", "bin/javac", "conf/security/java.security", "conf/security/java.policy"):
+                    if not inside(jdk/required).is_file():
+                        raise RuntimeError("Private JDK configuration is incomplete: " + required)
+                executables = {"google-chrome": rootfs/"opt/google/chrome/chrome",
+                               "pdftoppm": rootfs/"usr/bin/pdftoppm", "pdftotext": rootfs/"usr/bin/pdftotext"}
+                tool_env = {**apt_env, "LD_LIBRARY_PATH": private_libs, "JAVA_TOOL_OPTIONS": "-Xmx256m"}
+                for name, binary in executables.items():
+                    if not inside(binary).is_file():
+                        raise RuntimeError("Missing extracted tool executable: " + name)
+                    libs = execute(["ldd", str(binary)], tool_env, maximum=15, log="ldd-" + name + ".log")
+                    if "not found" in libs:
+                        raise RuntimeError("Extracted tool has an unresolved shared library: " + name)
+                    wrapper = bin_dir/name
+                    wrapper.write_text("#!/bin/sh\nset -eu\nexport LD_LIBRARY_PATH=" + shlex.quote(private_libs) +
+                                       "\nexec " + shlex.quote(str(binary)) + " \"$@\"\n")
+                    wrapper.chmod(0o700)
+                tool_env["PATH"] = str(bin_dir) + ":" + str(jdk/"bin") + ":" + os.environ["PATH"]
+                versions = {}
+                for name, command in (("java", [str(jdk/"bin/java"), "-version"]),
+                                      ("javac", [str(jdk/"bin/javac"), "-version"]),
+                                      ("google-chrome", [str(bin_dir/"google-chrome"), "--version"]),
+                                      ("pdftoppm", [str(bin_dir/"pdftoppm"), "-v"]),
+                                      ("pdftotext", [str(bin_dir/"pdftotext"), "-v"])):
+                    value = execute(command, tool_env, maximum=15)
+                    version_lines = [line for line in value.strip().splitlines() if not line.startswith("Picked up JAVA_TOOL_OPTIONS:")]
+                    if not version_lines:
+                        raise RuntimeError("Build tool produced no version: " + name)
+                    versions[name] = version_lines[0][:200]
+                if not re.search(r'\bversion "17(?:\.|")', versions["java"]):
+                    raise RuntimeError("Verified private runtime is not Java17")
+                if not re.search(r"\bjavac 17(?:\.|$)", versions["javac"]):
+                    raise RuntimeError("Verified private compiler is not JDK17")
+                compiler_probe = cache/"SupportToolProbe.java"
+                compiler_probe.write_text('public final class SupportToolProbe { public static void main(String[] args) { System.out.println("SUPPORT_PRIVATE_JDK_OK"); } }\n')
+                execute([str(jdk/"bin/javac"), str(compiler_probe)], tool_env, maximum=30)
+                probe = execute([str(jdk/"bin/java"), "-cp", str(cache), "SupportToolProbe"], tool_env, maximum=15)
+                if "SUPPORT_PRIVATE_JDK_OK" not in probe:
+                    raise RuntimeError("Private Java runtime/compile verification failed")
+                after = capacity()
+                if after["diskFreeBytes"] < 3*1024**3 or after["availableMemoryBytes"] < 1536*1024**2:
+                    raise RuntimeError("Reviewed test headroom unavailable after tool setup")
+                manifest.update(passed=True, toolVersions=versions, resourcesAfter=after,
+                                extractedEntries=total_entries, installedSizeBound=total_unpacked,
+                                toolHashes={name: sha_file(binary) for name, binary in executables.items()},
+                                javaHash=sha_file(jdk/"bin/java"), javacHash=sha_file(jdk/"bin/javac"),
+                                wrapperHashes={name: sha_file(bin_dir/name) for name in executables})
+                print("SUPPORT_EXISTING_AGENT_PREFLIGHT " + json.dumps({
+                      "agentId": 244, "definitionId": 194, "toolVersions": versions, "resourceBudget": after,
+                      "officialPackages": len(debs), "jobScopedExtractionOnly": True,
+                      "hostPackagesChanged": False, "servicesChanged": False}), flush=True)
+                print("##vso[task.setvariable variable=JAVA_HOME_17_X64]" + str(jdk))
+                print("##vso[task.setvariable variable=JAVA_HOME]" + str(jdk))
+                print("##vso[task.setvariable variable=LD_LIBRARY_PATH]" + private_libs)
+                print("##vso[task.setvariable variable=NODE_OPTIONS]--max-old-space-size=512")
+                print("##vso[task.setvariable variable=JAVA_TOOL_OPTIONS]-Xmx256m")
+                print("##vso[task.prependpath]" + str(jdk/"bin"))
+                print("##vso[task.prependpath]" + str(bin_dir))
+                print("##vso[task.setvariable variable=supportExistingAgentPreflightPassed]true")
+            except BaseException as error:
+                manifest["error"] = {"type": type(error).__name__, "message": str(error)[:1000]}
+                raise
+            finally:
+                manifest["elapsedSeconds"] = round(360-(deadline-time.monotonic()), 3)
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+                print("SUPPORT_OFFICIAL_TOOL_MANIFEST " + json.dumps({"path": str(manifest_path),
+                      "sha256": sha_file(manifest_path), "passed": manifest["passed"]}), flush=True)
             PYSUPPORTBUILD
           displayName: Verify existing Linux build agent and required official tools
 
@@ -271,9 +544,9 @@ jobs:
           # dispatch-wait tests also bound their individual awaited checkpoints.
           runner_options=()
           if [ "$SUPPORT_VALIDATION_POOL" = "dev02Linux" ]; then
-            runner_options+=(--test-concurrency=2)
-            export NODE_OPTIONS="--max-old-space-size=1024"
-            export JAVA_TOOL_OPTIONS="-Xmx512m"
+            runner_options+=(--test-concurrency=1)
+            export NODE_OPTIONS="--max-old-space-size=512"
+            export JAVA_TOOL_OPTIONS="-Xmx256m"
           fi
           node --test "${runner_options[@]}" --test-timeout=300000 --test-reporter=spec --test-reporter=junit \
             --test-reporter-destination=stdout \
