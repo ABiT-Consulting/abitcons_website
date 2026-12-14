@@ -74,6 +74,8 @@ function checkedReceipt(value, record) {
       (value.taskId !== null && !exactText(value.taskId)) || (value.state === "COMPLETE" && !value.taskId) ||
       (record.knownTaskId && value.taskId !== record.knownTaskId) ||
       (value.retryable !== undefined && typeof value.retryable !== "boolean") ||
+      (value.taskAccepted !== undefined && (typeof value.taskAccepted !== "boolean" ||
+        (value.taskAccepted && !value.taskId))) ||
       (value.attachmentRecoveryAvailable !== undefined && typeof value.attachmentRecoveryAvailable !== "boolean")) {
     throw failure("The ticket receipt could not be verified. Keep the original ticket details and check again.", "CLIENT_INTAKE_RECEIPT_INVALID");
   }
@@ -303,6 +305,15 @@ export function createClientIntakeController({
             remember(key, record, receipt);
             assertCurrent(context);
             if (receipt.state === "COMPLETE") return finish(key, record, receipt, receipt.result, context, matchesPayload);
+            if (!matchesPayload && receipt.taskAccepted === true) {
+              // The server verified the original ERP Task and atomic Client
+              // mapping. Keep attachment recovery independently, then release
+              // only the earlier request key; never send this edited form yet.
+              updateAttachments(key, { requestId: record.requestId, taskId: receipt.taskId }, true);
+              clear(key, record);
+              throw failure("Earlier ticket " + receipt.taskId + " is already created in ERPNext. Its attachments are pending separately. Your new form has been kept. Press Submit again to create the new ticket.",
+                "CLIENT_INTAKE_PREVIOUS_ACCEPTED", { requestId: record.requestId, taskId: receipt.taskId });
+            }
             if (!matchesPayload) throw pending(record, "An earlier ticket is still syncing. Restore the original subject, details, project, priority and attachments before retrying.");
             if (receipt.retryable !== true) throw pending(record);
             // The current Submit click is an explicit retry. The server alone

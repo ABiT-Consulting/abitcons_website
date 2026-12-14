@@ -355,6 +355,11 @@ export function createClientIntakeWorkflow({
   const receipt = row => ({
     requestId: row.request_id, state: row.state === "COMPLETE" ? "COMPLETE" : "PENDING_SYNC",
     attachmentRecoveryAvailable: attachmentRecoveryAvailable(row),
+    // A verified, atomically committed ticket may release an edited Client form
+    // even when its original attachments still need separate reconciliation.
+    taskAccepted: ["ACCEPTED", "COMPLETE"].includes(row.state) && Boolean(row.task_id) && Boolean(
+      db.prepare("SELECT 1 FROM support_client_tickets WHERE erp_site=? AND request_id=? AND ticket_id=? AND erp_task_id=? LIMIT 1")
+        .get(erpSite, row.request_id, row.ticket_id, row.task_id)),
     taskId: row.task_id,
     retryable: !active(row) && !["COMPLETE", "CONFLICT", "CREATING"].includes(row.state) &&
       (row.state !== "UNCERTAIN" || typeof providers.resolveCreatedTask === "function"),

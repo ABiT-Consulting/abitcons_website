@@ -3596,7 +3596,8 @@ forgotPasswordButton?.addEventListener("click", async () => {
     } catch (error) {
       if (isSubmittingClientCurrent() && error?.name !== "AbortError") {
         setAlert(error instanceof Error ? error.message : "Support ticket could not be created.", true);
-        if (error?.code === "CLIENT_INTAKE_PREVIOUS_COMPLETE") void refreshAttachmentRecoveries();
+        if (["CLIENT_INTAKE_PREVIOUS_COMPLETE", "CLIENT_INTAKE_PREVIOUS_ACCEPTED"].includes(error?.code))
+          void refreshAttachmentRecoveries();
       }
     } finally {
       // Drop prepared attachment bytes even when an identity change aborted transport.

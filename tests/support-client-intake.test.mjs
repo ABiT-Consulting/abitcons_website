@@ -181,6 +181,19 @@ test("a lost native POST acknowledgement reconciles immediately without a second
   assert.equal(f.count("fixture_outbox"), 1);
 });
 
+test("accepted ticket receipt proves the stored native mapping even when attachments remain pending", async t => {
+  const f = fixture(t);
+  f.state.onUpload = async () => { throw Error("Attachment delivery unavailable"); };
+  const input={...INPUT, attachments:[file()]};
+  const result=await f.workflow.execute(CTX,input);
+  assert.equal(result.intake.state,"COMPLETE");
+  const row=f.row();
+  const receipt=await f.workflow.status(CTX,ID);
+  assert.equal(receipt.taskAccepted,true);
+  assert.equal(receipt.taskId,row.task_id);
+  assert.equal(f.count("support_client_tickets"),1);
+});
+
 test("same UUID/payload returns the existing Client shape and complete status recovers lost success without another POST", async t => {
   const f = fixture(t);
   const first = await f.workflow.execute(CTX, INPUT);

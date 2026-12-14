@@ -304,6 +304,40 @@ test("A completed earlier request with edited form is reported without submittin
   assert.equal(posts, 2);
 });
 
+test("accepted ERP ticket with pending attachment releases edited form without reposting the old request", async () => {
+  let postCount = 0, next = 0;
+  const accepted = pending({ taskId: "TASK-ACCEPTED", taskAccepted: true, retryable: true,
+    attachmentRecoveryAvailable: false });
+  const { controller, storage } = makeController({ newRequestId: () => next++ ? nextId : requestId,
+    request: async (_path, options) => {
+      if (options.method === "GET") return { status: 200, data: accepted };
+      postCount++;
+      if (postCount === 1) throw new Error("Original Task created but acknowledgement lost");
+      return { status: 201, data: complete(nextId, "TASK-NEW") };
+    },
+  });
+  await assert.rejects(controller.submit(payload()), { code: "CLIENT_INTAKE_PENDING" });
+  await assert.rejects(controller.submit(payload({subject:"A new support issue"})), {
+    code:"CLIENT_INTAKE_PREVIOUS_ACCEPTED", taskId:"TASK-ACCEPTED"
+  });
+  assert.equal(postCount, 1, "No second POST for the original Task");
+  assert.deepEqual(await controller.attachmentRecoveries(), [{requestId,taskId:"TASK-ACCEPTED"}]);
+  assert.equal(storage.length, 1, "Only the attachment recovery reference remains");
+  const created = await controller.submit(payload({subject:"A new support issue"}));
+  controller.acknowledge(created);
+  assert.equal(created.task.id, "TASK-NEW");
+  assert.equal(postCount, 2);
+  assert.deepEqual(await controller.attachmentRecoveries(), [{requestId,taskId:"TASK-ACCEPTED"}]);
+});
+test("unverified accepted marker cannot free a pending previous request", async () => {
+  const {controller,storage}=makeController({request:async(_path,opts)=>opts.method==="GET"
+    ? {status:200,data:pending({taskId:"TASK-UNKNOWN",taskAccepted:false,retryable:false})}
+    : Promise.reject(Error("Unknown outcome"))});
+  await assert.rejects(controller.submit(payload()),{code:"CLIENT_INTAKE_PENDING"});
+  await assert.rejects(controller.submit(payload({subject:"Different issue"})),{code:"CLIENT_INTAKE_PENDING"});
+  assert.equal(storage.length,1);
+});
+
 test("Concurrent submits are coalesced by refusing a second request while the original is running", async () => {
   const sent = deferred();
   const response = deferred();
