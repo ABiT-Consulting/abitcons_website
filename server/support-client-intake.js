@@ -342,7 +342,8 @@ export function createClientIntakeWorkflow({
   const envelope = row => ({
     erpSite, requestId: row.request_id, ticketId: row.ticket_id, taskId: row.task_id,
     creator: row.creator, customer: row.customer, company: row.company,
-    projectId: row.project_id, projectTitle: row.project_title, payload: effectivePayload(row),
+    projectId: row.project_id, projectTitle: row.project_title,
+    createdAtMs: row.created_ms, payload: effectivePayload(row),
   });
   const attachmentRecoveryAvailable = row => ["ACCEPTED", "COMPLETE"].includes(row.state) &&
     typeof providers.resolveAttachment === "function" &&
@@ -463,6 +464,12 @@ export function createClientIntakeWorkflow({
     } catch (error) {
       if (owned(id, token)) change(id, token, { state: "UNCERTAIN", error_code: "CREATE_UNCERTAIN" }, "NATIVE_CREATE_UNCERTAIN");
       authorityError(error);
+      // A failed acknowledgement does not prove that the ERP Task was not
+      // created. Reconcile by verified read-only identity before returning a
+      // pending response. This never re-dispatches the native POST.
+      if (owned(id, token) && typeof providers.resolveCreatedTask === "function") {
+        await resolveNative(ctx, id, token);
+      }
       return;
     }
     try {

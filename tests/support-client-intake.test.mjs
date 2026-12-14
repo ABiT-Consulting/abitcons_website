@@ -165,6 +165,22 @@ test("durable intent precedes POST; known Task ID precedes verification and atom
     ["NATIVE_TASK_VERIFIED", "TICKET_MAPPING_AND_EVENT_COMMITTED"]]) assert.ok(events.indexOf(a) < events.indexOf(b));
 });
 
+test("a lost native POST acknowledgement reconciles immediately without a second Task create", async t => {
+  const f = fixture(t);
+  f.taskResolver();
+  f.state.onCreate = async () => { throw new Error("Native Task committed but response was lost"); };
+  const completed = await f.workflow.execute(CTX, INPUT);
+  assert.equal(completed.success, true);
+  assert.equal(completed.intake.state, "COMPLETE");
+  assert.equal(f.state.calls.create.length, 1);
+  assert.equal(f.state.calls.resolve.length, 1);
+  assert.equal(f.state.calls.verify.length, 1);
+  assert.equal(f.state.calls.commit.length, 1);
+  assert.equal(f.row().state, "COMPLETE");
+  assert.equal(f.count("support_client_tickets"), 1);
+  assert.equal(f.count("fixture_outbox"), 1);
+});
+
 test("same UUID/payload returns the existing Client shape and complete status recovers lost success without another POST", async t => {
   const f = fixture(t);
   const first = await f.workflow.execute(CTX, INPUT);

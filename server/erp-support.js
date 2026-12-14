@@ -1,4 +1,5 @@
 import { createSupportErpTransport } from "./support-erp-transport.js";
+import { resolveExistingClientTaskByReadback } from "./support-client-create-readback.js";
 import { supportActivityDateMetadata } from "./support-activity-time.js";
 import { createSupportTaskStatusWorkflow, supportTaskStatusError, supportTaskStatusRevisionKey, SUPPORT_TASK_STATUS_ERRORS } from "./support-task-status.js";
 import { mapSupportReads } from "./support-read-concurrency.js";
@@ -3081,7 +3082,15 @@ export function createErpSupportService({ rootDir, internalTaskTimer = null,
       return clientIntakeAdapter.resolveCreatedTask({ request: ctx.request, erpSite, creator: ctx.erpUser,
         customer: value.customer, company: value.company, projectId: value.projectId,
         requestId: value.requestId });
-    } } : {}),
+    } } : nativeMutationRuntimeIdentity?.environment === "PRODUCTION" && clientMutationScope
+      ? { resolveCreatedTask: async (ctx, value) => {
+          // This recovery is read-only and available only for the current reviewed
+          // production Client mutation scope; it cannot issue a second native POST.
+          await validateClientIntake(ctx, { ...value, stage: "reconcile" });
+          return resolveExistingClientTaskByReadback({ value, erpSite,
+            read: path => erpRequest("GET", path) });
+        } }
+      : {}),
   } });
   const getClientIntake = async (request, requestId) =>
     clientIntake.status(await clientIntakeContext(request), requestId);
