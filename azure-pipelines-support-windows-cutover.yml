@@ -1,0 +1,149 @@
+# Manual Support origin control on the already registered Windows agent.
+# The historical IIS release is not used.
+trigger: none
+pr: none
+
+parameters:
+  - name: operation
+    type: string
+    default: Readiness
+    values: [Readiness, QuiesceCapture, RestoreReviewedOrigin]
+  - name: reconciliationSha256
+    type: string
+    default: NONE
+
+name: support-windows-$(Date:yyyyMMdd).$(Rev:r)
+
+pool:
+  name: Default
+  demands:
+    - Agent.Name -equals DEV-02
+    - Agent.OS -equals Windows_NT
+
+jobs:
+  - job: SupportWindowsOrigin
+    displayName: Guard the exact existing Windows Support origin
+    timeoutInMinutes: 10
+    steps:
+      - checkout: none
+      - task: PowerShell@2
+        displayName: Run exact sealed Support origin operation
+        inputs:
+          targetType: inline
+          script: |
+            $ErrorActionPreference = 'Stop'
+            if ($env:COMPUTERNAME -cne 'DEV-02' -or $env:AGENT_ID -ne '206') {
+              throw 'Unexpected Windows host or Azure agent.'
+            }
+            if ([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-18') {
+              throw 'Unexpected existing agent identity.'
+            }
+            if ($env:SUPPORT_ORIGIN_OPERATION -notin @('Readiness','QuiesceCapture','RestoreReviewedOrigin')) {
+              throw 'Unknown fixed operation.'
+            }
+            function Assert-RegularCanonicalFile([string]$Path) {
+              $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+              if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Regular sealed file required.'
+              }
+              if ([IO.Path]::GetFullPath($Path) -cne $item.FullName) { throw 'Noncanonical file path.' }
+              $parent = $item.Directory
+              while ($null -ne $parent) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse ancestor rejected.' }
+                $parent = $parent.Parent
+              }
+            }
+            function Seal-PrivateFile([string]$Path) {
+              $security = New-Object System.Security.AccessControl.FileSecurity
+              $security.SetAccessRuleProtection($true,$false)
+              $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+              $security.SetOwner($system)
+              foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+                $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity,'FullControl','Allow')
+                $security.AddAccessRule($rule)
+              }
+              Set-Acl -LiteralPath $Path -AclObject $security
+            }
+            if ($env:SUPPORT_ORIGIN_OPERATION -eq 'RestoreReviewedOrigin') {
+              # This branch deliberately does not require the old origin to be running.
+              # A fresh independent reconciliation, not a synthesized success claim, is mandatory.
+              $restore = 'C:\ProgramData\ABiT\support-original-origin-restore-20261203.ps1'
+              $review = 'C:\ProgramData\ABiT\support-production-restore-reconciliation-20261203.json'
+              $restoreHash = '93d1db4b42926d0fbdaf509a94071c91e0225245264f5ef2bf80e38cc78cff8c'
+              $expectedReviewHash = $env:SUPPORT_RECONCILIATION_SHA256
+              if ($expectedReviewHash -cnotmatch '^[a-f0-9]{64}$') { throw 'An exact reviewed reconciliation hash is required.' }
+              Assert-RegularCanonicalFile $restore
+              Assert-RegularCanonicalFile $review
+              if ((Get-Item -LiteralPath $review).Length -gt 65536) { throw 'Oversized reconciliation.' }
+              if ((Get-FileHash -LiteralPath $restore -Algorithm SHA256).Hash.ToLowerInvariant() -cne $restoreHash) {
+                throw 'Sealed restore helper differs.'
+              }
+              if ((Get-FileHash -LiteralPath $review -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedReviewHash) {
+                throw 'Reconciliation differs from the exact reviewed bytes.'
+              }
+              $record = Get-Content -LiteralPath $review -Raw | ConvertFrom-Json
+              if ($record.sourceRevision -cne '01a87bd5947b0baff37a9ac747d88be197ee4c97') {
+                throw 'Reconciliation source differs.'
+              }
+              if ($record.releaseId -cne 'support-prod-20261203-01a87bd5') { throw 'Reconciliation release differs.' }
+              Seal-PrivateFile $review
+              $global:LASTEXITCODE = 0
+              & $restore -ReconciliationFile $review -ExpectedReconciliationSha256 $expectedReviewHash -ExpectedReleaseId 'support-prod-20261203-01a87bd5' -Restore
+              $callSucceeded = $?
+              if (-not $callSucceeded -or $LASTEXITCODE -ne 0) { throw 'Reviewed origin restoration failed.' }
+              exit 0
+            }
+            if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) { throw 'Azure job token missing.' }
+            if ($env:SUPPORT_RECONCILIATION_SHA256 -cne 'NONE') {
+              throw 'Reconciliation input is valid only for reviewed restore.'
+            }
+            $source = 'C:\Code\ABiT-Consulting-Global\abitcons_website\scripts\support-windows-cutover-20261203.ps1'
+            $target = 'C:\ProgramData\ABiT\support-windows-cutover-20261203.ps1'
+            $expected = '147b7ff98cfef8b0c8c79804c736f5523f8580b8db1309135c9e3cbfa5fdcbba'
+            $prior = '2d620eb97e1a0b6c2affd07d9b4885f8bc42e48bb255272b8ff32423c37a643d'
+            $backup = 'C:\ProgramData\ABiT\support-windows-cutover-before-health-retry-20261203.ps1'
+            Assert-RegularCanonicalFile $source
+            $parent = Get-Item -LiteralPath (Split-Path -Parent $target)
+            if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Sealed operational directory required.'
+            }
+            if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'Reviewed helper source hash differs.'
+            }
+            if (Test-Path -LiteralPath $target) {
+              Assert-RegularCanonicalFile $target
+              $existing = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($existing -ceq $prior) {
+                if (Test-Path -LiteralPath $backup) {
+                  Assert-RegularCanonicalFile $backup
+                  if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $prior) {
+                    throw 'Prior helper backup differs.'
+                  }
+                } else {
+                  Copy-Item -LiteralPath $target -Destination $backup -ErrorAction Stop
+                }
+                Seal-PrivateFile $backup
+                if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $prior) {
+                  throw 'Prior helper backup verification failed.'
+                }
+                Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction Stop
+              } elseif ($existing -cne $expected) {
+                throw 'Unreviewed existing helper; no overwrite.'
+              }
+            } else {
+              Copy-Item -LiteralPath $source -Destination $target -ErrorAction Stop
+            }
+            Seal-PrivateFile $target
+            Assert-RegularCanonicalFile $target
+            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+              throw 'Sealed helper hash differs.'
+            }
+            $global:LASTEXITCODE = 0
+            & $target -Operation $env:SUPPORT_ORIGIN_OPERATION
+            $callSucceeded = $?
+            if (-not $callSucceeded -or $LASTEXITCODE -ne 0) { throw 'Fixed Support origin operation failed.' }
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          SUPPORT_ORIGIN_OPERATION: ${{ parameters.operation }}
+          SUPPORT_RECONCILIATION_SHA256: ${{ parameters.reconciliationSha256 }}

@@ -1,0 +1,74 @@
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
+plugins { id 'com.android.application' }
+
+def profileFile = rootProject.file('support-build-profile.json')
+if (!profileFile.isFile()) throw new GradleException('Prepared Support package profile is missing')
+def supportProfile = new JsonSlurper().parse(profileFile)
+def supportProduction = supportProfile.environment == 'PRODUCTION'
+if (supportProfile.schemaVersion != 1 || !(supportProfile.environment in ['DEV', 'PRODUCTION']) ||
+    !(supportProfile.applicationId instanceof String) ||
+    !(supportProfile.applicationId ==~ /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/) ||
+    (!supportProduction && supportProfile.applicationId != 'ai.abit.supportportal.dev') ||
+    (supportProduction && supportProfile.applicationId == 'ai.abit.supportportal.dev'))
+    throw new GradleException('Package environment and identity must be prepared explicitly')
+if (supportProduction && (!(supportProfile.origin instanceof String) || !supportProfile.origin.startsWith('https://') ||
+    !(supportProfile.configurationSha256 ==~ /^[a-f0-9]{64}$/) || !supportProfile.reviewId))
+    throw new GradleException('A reviewed production package profile is required')
+
+def signingPath = System.getenv('SUPPORT_ANDROID_KEYSTORE_FILE')
+def signingPassword = System.getenv('SUPPORT_ANDROID_KEYSTORE_PASSWORD')
+def signingAlias = System.getenv('SUPPORT_ANDROID_KEY_ALIAS')
+def signingKeyPassword = System.getenv('SUPPORT_ANDROID_KEY_PASSWORD')
+def signingAvailable = supportProduction && signingPath && signingPassword && signingAlias && signingKeyPassword
+
+android {
+    namespace 'ai.abit.supportportal.dev'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    buildFeatures { buildConfig true }
+    defaultConfig {
+        applicationId supportProfile.applicationId
+        minSdk 26
+        targetSdk 35
+        versionCode supportProduction && supportProfile.versionCode ? supportProfile.versionCode : 1
+        versionName supportProduction && supportProfile.version ? supportProfile.version : '0.1.0'
+        manifestPlaceholders = [supportAppLabel: supportProduction ? 'ABiT Support' : 'ABiT Support DEV']
+        buildConfigField 'String', 'SUPPORT_ENVIRONMENT', JsonOutput.toJson(supportProfile.environment)
+        buildConfigField 'String', 'SUPPORT_ORIGIN', JsonOutput.toJson(supportProfile.origin ?: '')
+        buildConfigField 'String', 'SUPPORT_CONFIGURATION_SHA256', JsonOutput.toJson(supportProfile.configurationSha256 ?: '')
+    }
+    signingConfigs {
+        if (signingAvailable) {
+            reviewedProduction {
+                storeFile file(signingPath)
+                storePassword signingPassword
+                keyAlias signingAlias
+                keyPassword signingKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        debug { debuggable true }
+        release {
+            minifyEnabled false
+            if (signingAvailable) signingConfig signingConfigs.reviewedProduction
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.name.toLowerCase().contains('release') }) {
+        if (!supportProduction || !signingAvailable || !file(signingPath).isFile() ||
+            System.getenv('SUPPORT_PLATFORM_RELEASE_REVIEW_ID') != supportProfile.reviewId)
+            throw new GradleException('Production release requires the prepared profile, matching release review and approved signing references')
+    }
+}
+
+// Exact-origin WebMessageListener; no generic JavaScript interface or storage permission.
+dependencies {
+    implementation 'androidx.webkit:webkit:1.18.0'
+}

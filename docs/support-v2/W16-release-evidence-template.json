@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "project": "PROJ-0189",
+  "task": "TASK-2026-06513",
+  "state": "PENDING_REVIEW",
+  "productionDeployed": false,
+  "accountableImplementer": {
+    "name": "Syed Ruman Ahmad",
+    "erpUser": "rumanahmadpk123@gmail.com"
+  },
+  "candidate": {
+    "repository": "ABiT-Consulting/abitcons_website",
+    "branch": "dev/support-v2-w01-20261201",
+    "commit": null,
+    "buildId": null,
+    "testRunId": null,
+    "artifactName": "support-dev-candidate",
+    "manifestSha256": null,
+    "contentDigest": null
+  },
+  "target": {
+    "environment": null,
+    "hostname": null,
+    "platform": null,
+    "application": null,
+    "service": null,
+    "physicalPath": null,
+    "bridgeDestination": null,
+    "databaseEngine": null,
+    "schemaIdentity": null,
+    "privateConfigReferenceNames": []
+  },
+  "gates": {
+    "G1": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    },
+    "G2": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    },
+    "G3": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    },
+    "G4": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    },
+    "G5": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    },
+    "G6": {
+      "accepted": false,
+      "evidence": [],
+      "signOff": null
+    }
+  },
+  "nativeAcceptance": {
+    "devProjectIds": [],
+    "employeeMappingEvidence": null,
+    "assignmentReadback": [],
+    "timeReadback": [],
+    "reassignmentCutoffEvidence": null,
+    "allModesAccepted": false,
+    "clientRegressionEvidence": null,
+    "reportParityEvidence": null
+  },
+  "writerHandoff": {
+    "performed": false,
+    "oldWriter": null,
+    "newWriter": null,
+    "ledgerIdentity": null,
+    "oldSupervisorFenceEvidence": null,
+    "activeClockDisposition": null,
+    "nativeReconciliationEvidence": null,
+    "exactlyOneWriterVerified": false
+  },
+  "messaging": {
+    "realRecipientApproval": null,
+    "approvedRecipientsReference": null,
+    "whatsappAcceptance": null,
+    "emailAcceptance": null,
+    "hafilatConsumerPreservationEvidence": null
+  },
+  "platforms": {
+    "windows": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "android": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "macosIntel": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "macosAppleSilicon": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "pwa": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "iphoneNative": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    },
+    "ipadNative": {
+      "artifactSha256": null,
+      "signingReference": null,
+      "deviceEvidence": null,
+      "accepted": false
+    }
+  },
+  "rollback": {
+    "knownGoodArtifactDigest": null,
+    "engineSpecificBackupReference": null,
+    "rehearsalEvidence": null,
+    "acceptedErpWritesReconciled": false,
+    "restorationMeasuredSeconds": null,
+    "rpo": null,
+    "rto": null,
+    "clientIntakeSchemaCompatibility": {
+      "version": 1,
+      "purpose": "SUPPORT_CLIENT_INTAKE_SCHEMA_RECOVERY",
+      "schema": "support_client_intake",
+      "store": "SUPPORT_SESSION_DB",
+      "reviewed": false,
+      "candidate": null,
+      "prior": null,
+      "beforeVersion": null,
+      "afterVersion": 2,
+      "candidateReopenVerified": false,
+      "priorSourceReopenCompatible": null,
+      "priorRefusalPreservesState": null,
+      "automaticDatabaseRestore": false,
+      "automaticPriorRestart": false,
+      "reviewedBy": null,
+      "reviewedAt": null,
+      "expiresAt": null,
+      "rehearsalEvidenceSha256": null,
+      "recoveryArtifact": null
+    }
+  },
+  "signOffs": {
+    "business": {
+      "owner": null,
+      "approved": false,
+      "record": null
+    },
+    "erp": {
+      "owner": null,
+      "approved": false,
+      "record": null
+    },
+    "technical": {
+      "owner": null,
+      "approved": false,
+      "record": null
+    },
+    "operations": {
+      "owner": null,
+      "approved": false,
+      "record": null
+    },
+    "qa": {
+      "owner": null,
+      "approved": false,
+      "record": null
+    }
+  },
+  "productionApproval": {
+    "approver": null,
+    "record": null,
+    "approvedDigest": null,
+    "approvedTarget": null,
+    "window": null,
+    "approved": false
+  },
+  "deployment": {
+    "releaseId": null,
+    "operator": null,
+    "startedAt": null,
+    "finishedAt": null,
+    "liveSourceParityEvidence": null
+  },
+  "handover": {
+    "runtimeOwner": null,
+    "exceptionsOwner": null,
+    "observationPeriod": null,
+    "stabilityAcceptance": null,
+    "viewerCleanupEvidence": null,
+    "complete": false
+  },
+  "erpProgress": {
+    "status": null,
+    "noteId": null,
+    "statusReadback": null,
+    "assignmentPreserved": null
+  },
+  "remainingInputs": []
+}

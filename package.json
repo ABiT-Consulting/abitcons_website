@@ -14,6 +14,18 @@
     "start": "node server/index.js"
   },
   "devDependencies": {
-    "vite": "^5.4.0"
+    "vite": "6.4.6"
+  },
+  "dependencies": {
+    "imapflow": "2.12.2",
+    "mailauth": "8.2.0",
+    "mailparser": "3.15.2",
+    "nodemailer": "10.6.3",
+    "undici": "7.30.2"
+  },
+  "overrides": {
+    "mailauth": {
+      "fast-xml-parser": "5.12.1"
+    }
   }
 }

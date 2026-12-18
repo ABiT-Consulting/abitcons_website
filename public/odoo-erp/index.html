@@ -122,7 +122,7 @@ img:is([sizes=auto i],[sizes^="auto," i]){contain-intrinsic-size:3000px 1500px}
 <link data-minify="1" rel="stylesheet" id="elementor-icons-fa-brands-css" href="../wp-content/cache/min/1/wp-content/plugins/elementor/assets/lib/font-awesome/css/brands.min.css?ver=1768924855" media="all" />
 <script type="rocketlazyloadscript" src="../wp-includes/js/jquery/jquery.min.js?ver=3.7.1" id="jquery-core-js" defer></script>
 <script type="rocketlazyloadscript" src="../wp-includes/js/jquery/jquery-migrate.min.js?ver=3.4.1" id="jquery-migrate-js" defer></script>
-<link rel="https://api.w.org/" href="../wp-json/index.html" /><link rel="alternate" title="JSON" type="application/json" href="../wp-json/wp/v2/pages/39492/index.html" /><link rel="EditURI" type="application/rsd+xml" title="RSD" href="../xmlrpc.php?rsd" />
+
 <meta name="generator" content="WordPress 6.9" />
 <link rel="shortlink" href="../index.html?p=39492" />
 <!-- start Simple Custom CSS and JS -->
@@ -1671,26 +1671,46 @@ Sports City, Dubai						</span>
 <script data-cfasync="false" src="../cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script><script type="speculationrules">
 {"prefetch":[{"source":"document","where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/wp-*.php","/wp-admin/*","/wp-content/uploads/*","/wp-content/*","/wp-content/plugins/*","/wp-content/themes/astra/*","/*\\?(.+)"]}},{"not":{"selector_matches":"a[rel~=\"nofollow\"]"}},{"not":{"selector_matches":".no-prefetch, .no-prefetch a"}}]},"eagerness":"conservative"}]}
 </script>
-        <script type="rocketlazyloadscript" data-rocket-type="text/javascript">window.addEventListener('DOMContentLoaded', function() {
-            var widgetIds = [];
-            var cf7srLoadCallback = function() {
-                var cf7srWidgets = document.querySelectorAll('.cf7sr-g-recaptcha');
-                for (var i = 0; i < cf7srWidgets.length; ++i) {
-                    var cf7srWidget = cf7srWidgets[i];
-                    var widgetId = grecaptcha.render(cf7srWidget.id, {
-                        'sitekey' : "6Ld3JTshAAAAAMoIarYpi_U-qYOjH7sQhYk-HTDK"                    });
-                    widgetIds.push(widgetId);
-                }
-            };
-            (function($) {
-                $('.wpcf7').on('wpcf7invalid wpcf7mailsent invalid.wpcf7 mailsent.wpcf7', function() {
-                    for (var i = 0; i < widgetIds.length; i++) {
-                        grecaptcha.reset(widgetIds[i]);
-                    }
-                });
-            })(jQuery);
-        });</script>
-        <script type="rocketlazyloadscript" src="https://www.google.com/recaptcha/api.js?onload=cf7srLoadCallback&amp;render=explicit" async defer></script>
+        <script data-support-captcha-bootstrap>
+(function () {
+  const widgets = new Map(), resetEvents = new WeakSet();
+  let domReady = document.readyState !== "loading", legacyResetBound = false;
+  const resetWidgets = event => {
+    if (typeof window.grecaptcha?.reset !== "function") return;
+    const original = event?.originalEvent || event;
+    if (original && typeof original === "object") {
+      if (resetEvents.has(original)) return;
+      resetEvents.add(original);
+    }
+    for (const widgetId of widgets.values()) window.grecaptcha.reset(widgetId);
+  };
+  const bindLegacyReset = () => {
+    if (!legacyResetBound && typeof window.jQuery === "function") {
+      window.jQuery(document).on("wpcf7invalid wpcf7mailsent invalid.wpcf7 mailsent.wpcf7", ".wpcf7", resetWidgets);
+      legacyResetBound = true;
+    }
+  };
+  const renderWidgets = () => {
+    if (!domReady || typeof window.grecaptcha?.render !== "function") return;
+    for (const widget of document.querySelectorAll(".cf7sr-g-recaptcha")) {
+      if (widgets.has(widget)) continue;
+      const sitekey = widget.getAttribute("data-sitekey");
+      if (!sitekey) continue;
+      widgets.set(widget, window.grecaptcha.render(widget, { sitekey }));
+    }
+  };
+  // Google may finish before DOMContentLoaded; both entry points share the same idempotent renderer.
+  window.cf7srLoadCallback = renderWidgets;
+  const ready = () => { domReady = true; bindLegacyReset(); renderWidgets(); };
+  document.addEventListener("wpcf7invalid", resetWidgets);
+  document.addEventListener("wpcf7mailsent", resetWidgets);
+  if (domReady) ready();
+  else document.addEventListener("DOMContentLoaded", ready, { once: true });
+  // The existing lazy-loader can provide legacy jQuery after the normal DOM event.
+  window.addEventListener("rocket-allScriptsLoaded", ready, { once: true });
+})();
+</script>
+        <script data-support-captcha-provider src="https://www.google.com/recaptcha/api.js?onload=cf7srLoadCallback&amp;render=explicit" async defer></script>
         <!-- Click to Chat - https://holithemes.com/plugins/click-to-chat/  v3.17.1 -->  
             <div class="ht-ctc ht-ctc-chat ctc-analytics ctc_wp_desktop style-3  " id="ht-ctc-chat" style="display: none;  position: fixed; bottom: 15px; right: 20px;">
                                 <div class="ht_ctc_style ht_ctc_chat_style">

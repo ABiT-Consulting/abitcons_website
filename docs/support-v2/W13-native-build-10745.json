@@ -1,0 +1,357 @@
+{
+  "schemaVersion": 1,
+  "package": "W13",
+  "taskId": "TASK-2026-06510",
+  "environment": "DEV-artifact-only",
+  "buildId": 10745,
+  "definitionId": 194,
+  "sourceCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac",
+  "sourceBranch": "refs/heads/dev/support-v2-w01-20261201",
+  "buildUrl": "https://dev.azure.com/abit-consulting/Common/_build/results?buildId=10745",
+  "result": "succeeded",
+  "readbackVerified": true,
+  "testRun": {
+    "id": 1001840,
+    "total": 28,
+    "passed": 28,
+    "failed": 0,
+    "scope": "13 native/PWA policy cases plus 15 migration cases; prior unchanged application evidence reused by root CI guard"
+  },
+  "artifacts": [
+    {
+      "platform": "Windows",
+      "artifact": "support-windows-dev-disabled",
+      "kind": "unsigned NSIS x64 installer",
+      "buildResult": "succeeded"
+    },
+    {
+      "platform": "macOS",
+      "artifact": "support-macos-dev-disabled",
+      "kind": "unsigned x64 and arm64 ZIP packages",
+      "buildResult": "succeeded",
+      "signingEvidence": "Electron-builder log37 explicitly skipped signing because identity is null"
+    },
+    {
+      "platform": "Android",
+      "artifact": "support-android-dev-disabled",
+      "kind": "debug APK and lint report",
+      "buildResult": "succeeded"
+    },
+    {
+      "platform": "iPhone/iPad",
+      "artifact": "support-ios-simulator-dev-disabled",
+      "kind": "native SwiftUI/WKWebView .app simulator archive, arm64 and x86_64",
+      "buildResult": "succeeded",
+      "compilerEvidence": "Log40 records SwiftCompile for both architectures and BUILD SUCCEEDED at 2026-12-02T08:42:02.9239930Z"
+    },
+    {
+      "platform": "PWA",
+      "artifact": "support-pwa-dev-disabled",
+      "kind": "original static worker/icons/disabled configuration candidate",
+      "buildResult": "succeeded",
+      "laterBootstrapImplementationIncluded": false
+    }
+  ],
+  "runtimeConfiguration": {
+    "reviewed": false,
+    "origin": "",
+    "applicationId": "ai.abit.supportportal.dev",
+    "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+  },
+  "evidenceDirectory": "/srv/abit-dev-linux/tmp/support-portal-w13-native-20261202",
+  "productionDeployed": false,
+  "customerDistribution": false,
+  "physicalDeviceAcceptance": "pending",
+  "installedWorkflowAcceptance": "pending",
+  "signedIosIpa": "pending",
+  "acceptanceT27": "pending",
+  "acceptanceT28": "pending",
+  "laterPwaCheckpoint": "server/support-platforms.js, src/support-platforms-ui.js and full PWA bootstrap package were added after this source commit; this build does not validate those later changes.",
+  "referencePreservation": {
+    "devPulseOriginalFiles": 13,
+    "allReferenceHashesUnchanged": true
+  },
+  "publishedArtifactReadback": {
+    "buildId": 10745,
+    "sourceCommit": "8c94d18e32364a63bd5dc246ceca1796303370ac",
+    "definitionId": 194,
+    "capturedAtUtc": "2026-12-02T08:55:11.552112+00:00",
+    "method": "Azure authorized Build Artifacts get_file; storage manifests and individual files bounded to one MiB",
+    "largeDesktopPackagesDownloaded": false,
+    "actualSmallFilesHashed": true,
+    "productionDeployed": false,
+    "installedDeviceAcceptance": "pending",
+    "artifacts": [
+      {
+        "name": "support-windows-dev-disabled",
+        "artifactId": 5945,
+        "azureArtifactBytes": 85507938,
+        "storageManifestSha256": "a8d3b6cdcd47e379d67a559c81511eaf203cc4fb7346ae5fc041426f1f1f7115",
+        "publishedBuildEvidenceSha256": "db7b516af2f0674b0945b5fde6fe2fa52f954e20edc6045f7c8263bb891a4db0",
+        "runtimeConfiguration": {
+          "reviewed": false,
+          "origin": "",
+          "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+        },
+        "signing": "unsigned-no-release-identity",
+        "files": [
+          {
+            "filename": "ABiT-Support-Portal-DEV-0.1.0.exe",
+            "bytes": 85319860,
+            "azureContentId": "456DD4CB08B54F3FD016B54DDA387EBD0A87079804B2C613EA79AEDDE75631DE02",
+            "sha256": "24823f6323dd5123d7192803cc928b09f24f729670207e4e0c1d8b7838780076",
+            "hashBasis": "published-CI-hash-manifest"
+          },
+          {
+            "filename": "build-evidence.json",
+            "bytes": 1223,
+            "azureContentId": "02F192EA5011C1FE8AA7441F1AC02A45F473D04F7287188CDFD5F23E1BF692CC01",
+            "sha256": "db7b516af2f0674b0945b5fde6fe2fa52f954e20edc6045f7c8263bb891a4db0",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "desktop-package-lock.json",
+            "bytes": 186855,
+            "azureContentId": "0280451B4EBA377E622C98F88A627CF2A443F45358705E5A6C1B4622CC7AEFC201",
+            "sha256": "2a06cbac940ec9838ad16ff28ffd9757fcc12629a1d88531ea87c9bc663ecefb",
+            "hashBasis": "downloaded-published-file",
+            "lockfileVersion": 3,
+            "directDependencies": {
+              "electron": "36.9.5",
+              "electron-builder": "26.0.12"
+            }
+          }
+        ]
+      },
+      {
+        "name": "support-macos-dev-disabled",
+        "artifactId": 5943,
+        "azureArtifactBytes": 210798294,
+        "storageManifestSha256": "6d8720a1cc75248ff88e52e4ba5ed1ed6f32f95a35f488d0b40461e109d326af",
+        "publishedBuildEvidenceSha256": "c9b5a277a1dca0543f9059b208c06c1aefdd78d4ae18dda29d048db01fd6bc46",
+        "runtimeConfiguration": {
+          "reviewed": false,
+          "origin": "",
+          "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+        },
+        "signing": "unsigned-no-release-identity",
+        "files": [
+          {
+            "filename": "ABiT-Support-Portal-DEV-0.1.0-arm64.zip",
+            "bytes": 102952926,
+            "azureContentId": "BDF8C6A975AF9334E349F591B437C599794425490FE9F51C81AD51DF87A597F902",
+            "sha256": "fcadbbde635ae5718eed7a0828ea940762af45a57d5668cef5cf89f3c40c18f0",
+            "hashBasis": "published-CI-hash-manifest"
+          },
+          {
+            "filename": "ABiT-Support-Portal-DEV-0.1.0-x64.zip",
+            "bytes": 107662223,
+            "azureContentId": "91F702D89E53DF176A6B5210DB1B26B15BCFB45F104306127C97FD960CF3238302",
+            "sha256": "bf008d83b01569d3dfea063ae5716b8035742fa2f7816badea494434d1b2829c",
+            "hashBasis": "published-CI-hash-manifest"
+          },
+          {
+            "filename": "build-evidence.json",
+            "bytes": 1405,
+            "azureContentId": "D69964F6347002A84E54ABF4CB295ABF101B952B688767613DE23D0D7B06F94901",
+            "sha256": "c9b5a277a1dca0543f9059b208c06c1aefdd78d4ae18dda29d048db01fd6bc46",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "desktop-package-lock.json",
+            "bytes": 181740,
+            "azureContentId": "10D07F8AA47CD52A3AE093CE82B4640AB8E7FC040A9B29BC6F06C7527FB5EB6701",
+            "sha256": "d425fbbb0a5076ac187b9a4ef18dcafb3f2833daa5734e2cbd232dadaa8a90b9",
+            "hashBasis": "downloaded-published-file",
+            "lockfileVersion": 3,
+            "directDependencies": {
+              "electron": "36.9.5",
+              "electron-builder": "26.0.12"
+            }
+          }
+        ]
+      },
+      {
+        "name": "support-android-dev-disabled",
+        "artifactId": 5941,
+        "azureArtifactBytes": 39743,
+        "storageManifestSha256": "14039cf125bd8a9ce230a2fbdd689b6541d8c866a5f64bcb2d03d81f9475c38b",
+        "publishedBuildEvidenceSha256": "9cb83ca14ad18c55e0f43784e648b0efc99d3e96feb63d1dc552f74cd1a2976b",
+        "runtimeConfiguration": {
+          "reviewed": false,
+          "origin": "",
+          "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+        },
+        "signing": "ephemeral-debug-only",
+        "files": [
+          {
+            "filename": "ABiT-Support-Portal-DEV-debug.apk",
+            "bytes": 27988,
+            "azureContentId": "E4D7AF12C19BCDCBA415743AC924B99799BBC697812569CC945DFB01D58A67DB01",
+            "sha256": "276dc416dcaf7352a39c58ce40bf4e3304994870c7c8f614638df9a5895d9133",
+            "hashBasis": "downloaded-published-file",
+            "archiveMembers": [
+              "META-INF/com/android/build/gradle/app-metadata.properties",
+              "classes.dex",
+              "classes2.dex",
+              "assets/configuration.json",
+              "AndroidManifest.xml",
+              "res/drawable-nodpi-v4/support_logo.png",
+              "resources.arsc"
+            ],
+            "embeddedConfiguration": {
+              "applicationId": "ai.abit.supportportal.dev",
+              "environment": "DEV",
+              "reviewed": false,
+              "origin": ""
+            },
+            "compiledManifest": {
+              "package": "ai.abit.supportportal.dev",
+              "versionCode": 1,
+              "versionName": "0.1.0",
+              "minSdkVersion": 26,
+              "targetSdkVersion": 35,
+              "debuggable": true
+            }
+          },
+          {
+            "filename": "build-evidence.json",
+            "bytes": 1096,
+            "azureContentId": "9B91071AA555751D13DC40F6C0A4F4ED0B0319923D4D22AAE486A53F46D1236001",
+            "sha256": "9cb83ca14ad18c55e0f43784e648b0efc99d3e96feb63d1dc552f74cd1a2976b",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "lint-results-debug.xml",
+            "bytes": 10659,
+            "azureContentId": "24448FF1290E2B9DCB0D0CF6CC65AEEF7C21655AFCBC8A2C212CEC455B457A4501",
+            "sha256": "85bbe7c2f8da86706774ddefb54ee2c86d8d01c09048d091921520f054d040bb",
+            "hashBasis": "downloaded-published-file"
+          }
+        ]
+      },
+      {
+        "name": "support-ios-simulator-dev-disabled",
+        "artifactId": 5944,
+        "azureArtifactBytes": 205603,
+        "storageManifestSha256": "261d6c11e06767f8a9830ea4ebfa6d189ceb7ba9f2881b3403d914f85fec6316",
+        "publishedBuildEvidenceSha256": "03cd35cd8a0bdf8d54c94f36c69bd6c508f2dae1cd5114e3ea5749e6f229aa97",
+        "runtimeConfiguration": {
+          "reviewed": false,
+          "origin": "",
+          "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+        },
+        "signing": "simulator-code-signing-disabled",
+        "files": [
+          {
+            "filename": "SupportPortalDev-simulator.app.tar.gz",
+            "bytes": 204643,
+            "azureContentId": "FF29B5EC1555B795A8492D098419A4A976D80AC446DB062E2EF50A24E75EF59601",
+            "sha256": "90865dcb8e03ef8337967f3b75475305953ac2354441696cc86d1d72faa708cd",
+            "hashBasis": "downloaded-published-file",
+            "archiveMembers": [
+              "SupportPortalDev.app",
+              "SupportPortalDev.app/__preview.dylib",
+              "SupportPortalDev.app/configuration.json",
+              "SupportPortalDev.app/SupportPortalDev",
+              "SupportPortalDev.app/SupportPortalDev.debug.dylib",
+              "SupportPortalDev.app/Info.plist",
+              "SupportPortalDev.app/PkgInfo"
+            ],
+            "bundleInfo": {
+              "CFBundleIdentifier": "ai.abit.supportportal.dev",
+              "CFBundleShortVersionString": "0.1.0",
+              "CFBundleVersion": "1",
+              "UIDeviceFamily": [
+                1,
+                2
+              ],
+              "MinimumOSVersion": "16.0",
+              "CFBundleSupportedPlatforms": [
+                "iPhoneSimulator"
+              ]
+            },
+            "embeddedConfiguration": {
+              "applicationId": "ai.abit.supportportal.dev",
+              "environment": "DEV",
+              "reviewed": false,
+              "origin": ""
+            },
+            "binaryArchitectures": [
+              "x86_64",
+              "arm64"
+            ],
+            "codeSignatureDirectoryPresent": false
+          },
+          {
+            "filename": "build-evidence.json",
+            "bytes": 960,
+            "azureContentId": "79EED5524B46E22A62CA0C435674235F415A7737D524CAE37C963352C8A9DFD901",
+            "sha256": "03cd35cd8a0bdf8d54c94f36c69bd6c508f2dae1cd5114e3ea5749e6f229aa97",
+            "hashBasis": "downloaded-published-file"
+          }
+        ]
+      },
+      {
+        "name": "support-pwa-dev-disabled",
+        "artifactId": 5942,
+        "azureArtifactBytes": 59367,
+        "storageManifestSha256": "f5d397c2fa5e8a0aaaa0b594ecfee60288814ea8bbf9da4fd9ca600f5ceeaaf1",
+        "publishedBuildEvidenceSha256": "d1be784006974500a6409999908f786c854b500043fd74f28583349f86400f56",
+        "runtimeConfiguration": {
+          "reviewed": false,
+          "origin": "",
+          "state": "DISABLED_NO_APPROVED_DEV_ORIGIN"
+        },
+        "signing": "unsigned-no-release-identity",
+        "files": [
+          {
+            "filename": "build-evidence.json",
+            "bytes": 1361,
+            "azureContentId": "F0C1BFABA588C3EC35908F6378A12D8A0C1F551BBEECA05CDCAD963E8689FA6401",
+            "sha256": "d1be784006974500a6409999908f786c854b500043fd74f28583349f86400f56",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "configuration.json",
+            "bytes": 194,
+            "azureContentId": "C3A0DD941A184E2DB32372B0274EE2DBF29757B674FF3580D97D0BE7BCC60D4401",
+            "sha256": "01b5f133766540c0c114f8648cb9f22d55e9d8318d0892e052a33fb94d66c1bc",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "icon-192.png",
+            "bytes": 10713,
+            "azureContentId": "E881892AD9A1E277F2D20411CAAF8E993897C8C4A071A96F581C114034CC42A101",
+            "sha256": "ab653e2278677d5895ea329257e2c59deee6a49efb598eee2eb3bf9fc795736c",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "icon-512.png",
+            "bytes": 45311,
+            "azureContentId": "7FC4206B3C9361173E55D19C37B25F392BAD3693C8A6BCF4928C46311DB968B401",
+            "sha256": "c5b603df933c1731e26c5b8bb5d13c21830706ccee3f648a42b6caa3bfdc00b5",
+            "hashBasis": "downloaded-published-file"
+          },
+          {
+            "filename": "sw.js",
+            "bytes": 1788,
+            "azureContentId": "F682136829AE1D199C358754EDAB2F2522B7B6A64633BEDDFA42347E1FEFDE7D01",
+            "sha256": "97301020dc5f4298ee1f0edf74ffe7bc7d0001897c32a0a71d02f5c7975d95a5",
+            "hashBasis": "downloaded-published-file"
+          }
+        ]
+      }
+    ]
+  },
+  "desktopLockReadback": {
+    "windowsCRLF": 5115,
+    "macCRLF": 0,
+    "allResolvedPackageVersionsMatch": true,
+    "differingPackage": "node_modules/@electron/node-gyp",
+    "version": "10.2.0-electron.1",
+    "differingField": "integrity",
+    "sameParsedLock": false,
+    "action": "Preserve both exact published locks; cross-platform lock consolidation/reproducibility still requires reviewed CI. No source lock installed or generated locally."
+  }
+}

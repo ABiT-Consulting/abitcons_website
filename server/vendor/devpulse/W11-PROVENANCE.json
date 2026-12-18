@@ -1,0 +1,25 @@
+{
+  "reference": "Existing authorized DevPulse implementation; original application preserved",
+  "captured_utc": "2026-12-02T07:38:41.186897+00:00",
+  "purpose": "Reuse exact shared allocation and state methods only; native writes exclusively through W10 common SaveIntent writer",
+  "source_workspace": "/srv/abit-dev-linux/abit-devpulse",
+  "source_head": "2b8d1e82942ac4bf84407d63d06287260dfd7ba3",
+  "modules": [
+    {
+      "file": "shared-time.mjs",
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/shared-time.mjs",
+      "sha256": "88e2f2302c93af17638fcd19e1782c93f3f916531f6dddc24bfd3373e518cec0",
+      "changes": "none",
+      "reused": [
+        "allocateSharedTime",
+        "SharedTimeService constructor/row/activeRow/present/segments/pause/resume/beginStop/verified/needsReview"
+      ],
+      "disabled": [
+        "SharedTimeService.submitDraft",
+        "SharedTimeService.stop",
+        "SharedTimeService.manual",
+        "SharedTimeService.reconcile"
+      ]
+    }
+  ]
+}

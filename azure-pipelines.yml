@@ -1,60 +1,14 @@
-trigger:
-  branches:
-    include:
-      - '*'
-
-pr:
-  branches:
-    include:
-      - main
-      - master
+# This candidate branch is linked to a production-connected build definition.
+# Do not use definition 168 to validate Support Portal DEV work.
+trigger: none
+pr: none
 
 pool:
-  name: 'Default'   # uses your dev server's default self-hosted agent
-
-variables:
-  node_version: '20.x'
-  npm_config_cache: $(Pipeline.Workspace)/.npm
-  run_selenium_tests: 'false'
+  vmImage: ubuntu-latest
 
 steps:
-  - task: NodeTool@0
-    inputs:
-      versionSpec: $(node_version)
-    displayName: Install Node.js
-
-  - task: Cache@2
-    inputs:
-      key: 'npm | "$(Agent.OS)" | package-lock.json'
-      restoreKeys: |
-        npm | "$(Agent.OS)"
-      path: $(npm_config_cache)
-    displayName: Cache npm
-
-  - script: npm ci
-    displayName: Install dependencies
-    env:
-      npm_config_cache: $(npm_config_cache)
-
-  - script: npm run build
-    displayName: Build
-
-  - script: npm run test:selenium
-    displayName: Selenium tests
-    condition: and(succeeded(), eq(variables.run_selenium_tests, 'true'))
-
-  - task: ArchiveFiles@2
-    inputs:
-      rootFolderOrFile: '$(Build.SourcesDirectory)/dist'
-      includeRootFolder: false
-      archiveType: 'zip'
-      archiveFile: '$(Build.ArtifactStagingDirectory)/web-dist.zip'
-      replaceExistingArchive: true
-    displayName: Create dist zip
-
-  - task: PublishBuildArtifacts@1
-    inputs:
-      PathtoPublish: '$(Build.ArtifactStagingDirectory)/web-dist.zip'
-      ArtifactName: web-dist
-      publishLocation: Container
-    displayName: Publish artifact
+  - bash: |
+      echo "This DEV branch must use the separate SUPPORT_PORTAL_DEV_VALIDATION definition."
+      echo "Build definition 168 is connected to automatic release definition 17."
+      exit 1
+    displayName: Block use of production-connected pipeline

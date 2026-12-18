@@ -1,0 +1,33 @@
+{
+  "sourceCheckout": "/srv/abit-dev-linux/abit-devpulse",
+  "assets": [
+    {
+      "referencePath": "desktop/assets/icon.png",
+      "candidatePath": "desktop/assets/icon.png",
+      "bytes": 45311,
+      "sha256": "c5b603df933c1731e26c5b8bb5d13c21830706ccee3f648a42b6caa3bfdc00b5",
+      "operation": "unchanged asset reuse"
+    },
+    {
+      "referencePath": "mobile/android/app/src/main/res/drawable-nodpi/devpulse_logo.png",
+      "candidatePath": "android/app/src/main/res/drawable-nodpi/support_logo.png",
+      "bytes": 10713,
+      "sha256": "ab653e2278677d5895ea329257e2c59deee6a49efb598eee2eb3bf9fc795736c",
+      "operation": "unchanged asset reuse"
+    },
+    {
+      "referencePath": "public/icon-192.png",
+      "candidatePath": "pwa/icon-192.png",
+      "bytes": 10713,
+      "sha256": "ab653e2278677d5895ea329257e2c59deee6a49efb598eee2eb3bf9fc795736c",
+      "operation": "unchanged asset reuse"
+    },
+    {
+      "referencePath": "public/icon-512.png",
+      "candidatePath": "pwa/icon-512.png",
+      "bytes": 45311,
+      "sha256": "c5b603df933c1731e26c5b8bb5d13c21830706ccee3f648a42b6caa3bfdc00b5",
+      "operation": "unchanged asset reuse"
+    }
+  ]
+}

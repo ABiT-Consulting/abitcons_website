@@ -57,7 +57,9 @@ html.support-host .sp-top-profile{display:flex;align-items:center;gap:10px;paddi
 html.support-host .sp-top-avatar{display:grid;place-items:center;width:35px;height:35px;background:#266ee8;color:#fff;border-radius:50%;font-size:.75rem;font-weight:850}
 html.support-host .sp-top-name{max-width:135px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.82rem;font-weight:800;color:var(--sp-ink)}
 html.support-host .sp-icon{flex:none;vertical-align:middle}
-html.support-host .support-alert:not(.is-error){display:none!important}
+html.support-host .support-alert:not(.is-error):not([data-support-alert-source="action"]){display:none!important}
+html.support-host [data-support-alert][hidden]{display:none!important}
+html.support-host [data-support-alert][data-support-alert-source="action"]:not(.is-error){display:block;background:var(--sp-card);border:1px solid var(--sp-line);color:var(--sp-ink);padding:12px 15px;border-radius:9px}
 html.support-host .support-alert.is-error{background:rgba(238,63,81,.11);border:1px solid rgba(238,63,81,.3);color:var(--sp-red);margin:0 0 15px}
 html.support-host .support-view{min-height:0!important}
 html.support-host .support-view[hidden]{display:none!important}
@@ -497,4 +499,93 @@ html.support-host .support-login-panel .support-password-recovery-link:hover,
 html.support-host .support-login-panel .support-password-recovery-link:focus-visible{
   outline:2px solid var(--sp-accent);
   outline-offset:2px;
+}
+
+/* Task files belong to the shared Client/Staff conversation, including narrow screens. */
+html.support-host .support-task-attachments{margin:0 0 18px;padding:14px;border:1px solid var(--sp-line);border-radius:10px;min-width:0}
+html.support-host .support-task-attachments ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+html.support-host .support-task-attachments li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+html.support-host .support-task-attachments li>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+html.support-host .support-task-attachments small{color:var(--sp-muted)}
+html.support-host .support-task-attachments button{min-height:40px;flex-shrink:0}
+html.support-host .support-task-attachments [role="alert"]{color:var(--sp-red)}
+
+/* Verified Staff layout: contain intrinsic task widths without hiding content. */
+html.support-host #support-portal[data-support-staff="true"] :where(.support-view,.support-list,.support-item,.support-task-thread,.support-thread-reply) {
+  min-width: 0;
+  max-width: 100%;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(.support-list,.support-item) {
+  grid-template-columns: minmax(0,1fr);
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card,
+html.support-host #support-portal[data-support-staff="true"] .support-task-card * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card :where(h4,p,span,strong,small,.support-task-description,.support-thread-item__body) {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(.support-task-card__top,.support-task-card__footer,.support-task-card__actions,.support-thread-head,.support-thread-reply__actions) {
+  flex-wrap: wrap;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card__top > div {
+  flex: 1 1 220px;
+  max-width: 100%;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card :where(.support-pill,.support-task-status,button,textarea,input) {
+  max-width: 100%;
+  white-space: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-card__actions {
+  gap: 10px;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-filters {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+html.support-host #support-portal[data-support-staff="true"] .support-task-filters button {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+}
+html.support-host #support-portal[data-support-staff="true"] :where(button,a,input,select,textarea,summary):focus-visible {
+  outline: 3px solid var(--sp-accent,#2569e8);
+  outline-offset: 3px;
+}
+@media(max-width:760px) {
+  html.support-host #support-portal[data-support-staff="true"] .support-task-card {
+    padding: 16px;
+  }
+  html.support-host #support-portal[data-support-staff="true"] .support-task-card__top > div {
+    flex-basis: auto;
+  }
+}
+
+/* Signed-out form accessibility; authenticated Client screens are unaffected. */
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] .support-login-panel::before {
+  content: none;
+  display: none;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] .support-login-heading {
+  order: -2;
+  color: var(--sp-ink);
+  font-size: 1.4rem;
+  font-weight: 850;
+  letter-spacing: -.035em;
+  line-height: 1.3;
+  margin: 0 0 2px;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] :where(button,input,a):focus-visible {
+  outline: 3px solid var(--sp-accent,#2569e8);
+  outline-offset: 3px;
+}
+html.support-host:not(.support-authenticated) #support-portal [data-support-signed-out] [data-support-forgot-password] {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px 4px;
+  border-radius: 5px;
 }

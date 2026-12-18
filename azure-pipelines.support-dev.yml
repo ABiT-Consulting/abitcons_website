@@ -1,0 +1,859 @@
+# Manual, synthetic-only validation. Use the dedicated DEV build definition.
+trigger: none
+pr: none
+
+parameters:
+  - name: auditDependencies
+    type: boolean
+    default: false
+  - name: packagePlatforms
+    type: boolean
+    default: false
+  - name: packageInternalDistribution
+    type: boolean
+    default: false
+  - name: validationScope
+    type: string
+    default: full
+    values: [full, platforms]
+
+  - name: validationPool
+    type: string
+    default: hosted
+    values: [hosted, dev02Linux]
+
+name: support-dev-$(Date:yyyyMMdd).$(Rev:r)
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  node_version: '24.x'
+
+jobs:
+  - ${{ if eq(parameters.auditDependencies, true) }}:
+    - job: AuditSupportBuildDependencies
+      displayName: Audit locked dependencies and prepare reviewed Vite patch
+      timeoutInMinutes: 10
+      steps:
+        - checkout: self
+          clean: true
+          persistCredentials: false
+        - bash: |
+            set -eu
+            test "$SYSTEM_DEFINITIONID" = "194"
+            test "$BUILD_SOURCEBRANCH" = "refs/heads/dev/support-v2-w01-20261201"
+            test "$BUILD_REASON" = "Manual"
+            mkdir -p "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dependency-audit"
+          displayName: Verify isolated manual audit identity
+        - task: UseNode@1
+          inputs:
+            version: $(node_version)
+        - bash: |
+            set -eu
+            destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dependency-audit"
+            cp package.json "$destination/package.before.json"
+            cp package-lock.json "$destination/package-lock.before.json"
+            npm audit --package-lock-only --ignore-scripts --json > "$destination/audit.before.json" || test "$?" -eq 1
+            npm install --package-lock-only --ignore-scripts --save-exact --save-dev vite@6.4.6
+            npm update --package-lock-only --ignore-scripts rollup postcss nanoid source-map-js
+            cp package.json "$destination/package.candidate.json"
+            cp package-lock.json "$destination/package-lock.candidate.json"
+            npm audit --package-lock-only --ignore-scripts --json > "$destination/audit.candidate.json" || test "$?" -eq 1
+            node --input-type=module -e '
+              import {readFileSync,writeFileSync} from "node:fs";
+              const p=process.env.BUILD_ARTIFACTSTAGINGDIRECTORY+"/support-dependency-audit/";
+              const before=JSON.parse(readFileSync(p+"audit.before.json")),after=JSON.parse(readFileSync(p+"audit.candidate.json"));
+              if(before.error||after.error)throw Error("Registry audit unavailable; no clean audit claim");
+              const proof={buildId:process.env.BUILD_BUILDID,definitionId:process.env.SYSTEM_DEFINITIONID,sourceCommit:process.env.BUILD_SOURCEVERSION,
+                before:before.metadata?.vulnerabilities,after:after.metadata?.vulnerabilities,sourcePatchOnly:true,applicationTestsRun:false,productionDeployed:false};
+              writeFileSync(p+"audit-summary.json",JSON.stringify(proof,null,2)+"\n");console.log(JSON.stringify(proof));
+            '
+          displayName: Audit baseline and exact Vite6 compatible lock proposal without builds
+        - task: PublishPipelineArtifact@1
+          condition: always()
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/support-dependency-audit
+            artifact: support-dependency-audit
+  - job: ValidateSupportCandidate
+    displayName: Validate isolated Support candidate
+    ${{ if eq(parameters.validationPool, 'dev02Linux') }}:
+      pool:
+        name: DEV02
+        demands:
+          - Agent.Name -equals UBUNTU-CODEX-BUILD
+          - Agent.OS -equals Linux
+      workspace:
+        clean: outputs
+      timeoutInMinutes: 30
+    ${{ if ne(parameters.validationPool, 'dev02Linux') }}:
+      timeoutInMinutes: 20
+    condition: and(succeeded(), eq('${{ parameters.auditDependencies }}', 'false'))
+    steps:
+      - checkout: self
+        clean: true
+        persistCredentials: false
+        fetchDepth: 0
+
+      - bash: |
+          set -eu
+          if [ "${VALIDATION_DEFINITION_ID:-}" != "194" ]; then
+            echo "Only the isolated DEV validation definition 194 may run this job."
+            exit 1
+          fi
+          if [ "$(Build.SourceBranch)" != "refs/heads/dev/support-v2-w01-20261201" ]; then
+            echo "Unexpected source branch for this isolated validation."
+            exit 1
+          fi
+          if [ "${{ parameters.packageInternalDistribution }}" = "True" ] || [ "${{ parameters.packageInternalDistribution }}" = "true" ]; then
+            test "${{ parameters.validationScope }}" = "full"
+            test "${{ parameters.packagePlatforms }}" != "True"
+            test "${{ parameters.packagePlatforms }}" != "true"
+          fi
+          test "${BUILD_REASON:-}" = "Manual"
+          mkdir -p "$(Build.ArtifactStagingDirectory)/support-dev-evidence"
+          mkdir -p "$(Agent.TempDirectory)/support-dev-fixtures"
+        displayName: Verify isolated definition and branch
+        env:
+          VALIDATION_DEFINITION_ID: $(System.DefinitionId)
+
+      - task: UseNode@1
+        inputs:
+          version: $(node_version)
+        displayName: Use Node 24 with built-in SQLite support
+
+      - ${{ if eq(parameters.validationPool, 'dev02Linux') }}:
+        - bash: |
+            set -euo pipefail
+            python3 - <<'PYSUPPORTBUILD'
+            import hashlib, json, os, pathlib, re, shlex, shutil, signal, socket, stat, subprocess, tarfile, time, urllib.parse, urllib.request
+            expected = {"AGENT_ID": "244", "AGENT_NAME": "UBUNTU-CODEX-BUILD", "AGENT_OS": "Linux",
+                        "AGENT_OSARCHITECTURE": "X64", "SYSTEM_DEFINITIONID": "194", "BUILD_REASON": "Manual",
+                        "BUILD_SOURCEBRANCH": "refs/heads/dev/support-v2-w01-20261201"}
+            for key, value in expected.items():
+                if os.environ.get(key) != value:
+                    raise SystemExit("Existing Support validation agent identity mismatch: " + key)
+            if socket.gethostname().casefold() != "ubuntu-codex" or os.geteuid() == 0:
+                raise SystemExit("Expected existing unprivileged Ubuntu build agent")
+            job = pathlib.Path(os.environ["AGENT_BUILDDIRECTORY"]).resolve()
+            source = pathlib.Path(os.environ["BUILD_SOURCESDIRECTORY"]).resolve()
+            temp = pathlib.Path(os.environ["AGENT_TEMPDIRECTORY"]).resolve()
+            evidence = pathlib.Path(os.environ["BUILD_ARTIFACTSTAGINGDIRECTORY"]).resolve()/"support-dev-evidence"
+            if job not in source.parents or not source.is_dir() or not temp.is_dir() or not evidence.is_dir():
+                raise SystemExit("Validation paths are not the current Azure job workspace")
+            os_release = {}
+            for line in pathlib.Path("/etc/os-release").read_text().splitlines():
+                key, separator, value = line.partition("=")
+                if separator and key in ("ID", "VERSION_ID", "VERSION_CODENAME"):
+                    os_release[key] = value.strip().strip('"')[:80]
+            if os_release != {"VERSION_ID": "24.04", "VERSION_CODENAME": "noble", "ID": "ubuntu"}:
+                raise SystemExit("This reviewed tool cache supports only Ubuntu24.04 noble")
+            def capacity():
+                disk = min(shutil.disk_usage(source).free, shutil.disk_usage(temp).free)
+                mem = next((int(line.split()[1])*1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
+                            if line.startswith("MemAvailable:")), 0)
+                return {"diskFreeBytes": disk, "availableMemoryBytes": mem,
+                        "requiredDiskBytes": 5*1024**3, "requiredAvailableMemoryBytes": 1536*1024**2}
+            resources = capacity()
+            print("SUPPORT_EXISTING_AGENT_RESOURCES " + json.dumps({**resources, "operatingSystem": os_release,
+                  "architecture": os.uname().machine, "testConcurrency": 1, "nodeHeapMiB": 512, "javaHeapMiB": 256}), flush=True)
+            if resources["diskFreeBytes"] < resources["requiredDiskBytes"] or resources["availableMemoryBytes"] < resources["requiredAvailableMemoryBytes"]:
+                raise SystemExit("Existing validation capacity below reviewed budget; no cleanup or service changes")
+            node = subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=10)
+            if node.returncode != 0 or not re.match(r"^v24\.", node.stdout.strip()):
+                raise SystemExit("The existing Azure Node24 task must succeed first")
+            build_id = os.environ.get("BUILD_BUILDID", "")
+            if not build_id.isdigit():
+                raise SystemExit("Actual Azure build ID required")
+            cache = temp/("support-official-tools-" + build_id)
+            cache.mkdir(mode=0o700)
+            rootfs = cache/"rootfs"
+            rootfs.mkdir(mode=0o700)
+            bin_dir = cache/"bin"
+            bin_dir.mkdir(mode=0o700)
+            audit = evidence/"existing-agent-tools"
+            audit.mkdir(mode=0o700)
+            manifest_path = audit/"manifest.json"
+            bootstrap_started = time.monotonic()
+            deadline = bootstrap_started + 600
+            manifest = {"version": 1, "buildId": int(build_id), "definitionId": 194,
+                        "sourceRevision": os.environ["BUILD_SOURCEVERSION"], "agentId": 244, "cache": str(cache),
+                        "operatingSystem": os_release, "resourceBudget": resources,
+                        "hostPackagesChanged": False, "hostAptStateChanged": False, "servicesChanged": False,
+                        "downloadOnly": True, "maintainerScriptsExecuted": False, "passed": False,
+                        "bootstrapTimeoutSeconds": 600, "packageDownloadTimeoutSeconds": 420}
+            def sha_file(path):
+                h = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024*1024), b""):
+                        h.update(chunk)
+                return h.hexdigest()
+            def remaining(maximum=60):
+                value = min(maximum, deadline-time.monotonic())
+                if value <= 0:
+                    raise TimeoutError("Official tool bootstrap exceeded 10 minutes")
+                return value
+            def execute(args, env=None, maximum=60, log=None):
+                command_started = time.monotonic()
+                process = None
+                timeout_seconds = None
+                try:
+                    timeout_seconds = remaining(maximum)
+                    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                    output, _ = process.communicate(timeout=timeout_seconds)
+                except BaseException as error:
+                    output = getattr(error, "output", None) or b""
+                    cleanup_error = None
+                    if process is not None:
+                        try:
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            process.wait(timeout=5)
+                            drained, _ = process.communicate(timeout=5)
+                            if drained is not None:
+                                output = drained
+                        except BaseException as cleanup:
+                            cleanup_error = type(cleanup).__name__
+                            output = getattr(cleanup, "output", None) or output
+                    if isinstance(output, str):
+                        output = output.encode("utf-8", "replace")
+                    retained = output[-8*1024*1024:]
+                    failure_log = log or ("failed-command-" + str(len(list(audit.glob("failed-command-*")))) + "-" + pathlib.Path(args[0]).name + ".log")
+                    failure = {"program": pathlib.Path(args[0]).name, "log": failure_log,
+                               "exitCode": process.returncode if process is not None else None,
+                               "errorType": type(error).__name__, "timedOut": isinstance(error, (TimeoutError, subprocess.TimeoutExpired)),
+                               "timeoutSeconds": timeout_seconds, "elapsedSeconds": round(time.monotonic()-command_started, 3),
+                               "capturedOutputBytes": len(output), "retainedOutputBytes": len(retained),
+                               "outputTruncated": len(output) > len(retained), "logSha256": hashlib.sha256(retained).hexdigest(),
+                               "childReaped": process is not None and process.returncode is not None}
+                    if cleanup_error:
+                        failure["cleanupErrorType"] = cleanup_error
+                    manifest["lastCommandFailure"] = failure
+                    try:
+                        (audit/failure_log).write_bytes(retained)
+                    except BaseException as log_error:
+                        failure["logWriteErrorType"] = type(log_error).__name__
+                    raise
+                if len(output) > 8*1024*1024:
+                    raise RuntimeError("Build-tool command exceeded output bound")
+                if log:
+                    (audit/log).write_bytes(output)
+                if process.returncode != 0:
+                    failure_log = log or ("failed-command-" + str(len(list(audit.glob("failed-command-*")))) + "-" + pathlib.Path(args[0]).name + ".log")
+                    (audit/failure_log).write_bytes(output)
+                    manifest["lastCommandFailure"] = {"program": pathlib.Path(args[0]).name, "log": failure_log, "exitCode": process.returncode}
+                    raise RuntimeError("Official tool prerequisite command failed: " + pathlib.Path(args[0]).name + "; see " + failure_log)
+                return output.decode("utf-8", "replace")
+            def inside(path):
+                resolved = path.resolve()
+                if resolved != rootfs and rootfs not in resolved.parents:
+                    raise RuntimeError("Extracted tool entry escaped private root")
+                return resolved
+            class GoogleKeyRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, request, fp, code, message, headers, newurl):
+                    u = urllib.parse.urlsplit(newurl)
+                    if u.scheme != "https" or u.hostname != "dl.google.com" or u.username or u.password or u.port not in (None, 443):
+                        raise RuntimeError("Unexpected official-key redirect")
+                    return super().redirect_request(request, fp, code, message, headers, newurl)
+            try:
+                for program in ("apt-get", "apt-cache", "apt-config", "dpkg-deb", "ldd"):
+                    if shutil.which(program) is None:
+                        raise RuntimeError("Missing existing system prerequisite: " + program)
+                state = cache/"apt-state"
+                archives = cache/"archives"
+                lists = state/"lists"
+                empty = cache/"empty-config"
+                for directory in (state, archives, lists, empty, archives/"partial", lists/"partial", cache/"apt-log"):
+                    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.copyfile("/var/lib/dpkg/status", state/"status")
+                if (state/"status").stat().st_size > 32*1024*1024:
+                    raise RuntimeError("Unexpected dpkg status size")
+                ubuntu_key = pathlib.Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+                key_stat = ubuntu_key.stat()
+                if not ubuntu_key.is_file() or key_stat.st_uid != 0 or key_stat.st_mode & 0o022:
+                    raise RuntimeError("Existing Ubuntu archive trust is not root-controlled")
+                google_key = cache/"google-active.asc"
+                opener = urllib.request.build_opener(GoogleKeyRedirect())
+                with opener.open("https://dl.google.com/linux/linux_signing_key.pub", timeout=remaining(30)) as response:
+                    u = urllib.parse.urlsplit(response.url)
+                    if u.scheme != "https" or u.hostname != "dl.google.com":
+                        raise RuntimeError("Official signing-key host mismatch")
+                    key = response.read(128*1024+1)
+                if len(key) > 128*1024 or not key.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+                    raise RuntimeError("Invalid bounded official Google public key")
+                google_key.write_bytes(key)
+                active_fingerprint = "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796"
+                sources = cache/"sources.sources"
+                sources.write_text(
+                    "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\n"
+                    "Components: main universe\nArchitectures: amd64\nSigned-By: " + str(ubuntu_key) + "\n\n"
+                    "Types: deb\nURIs: https://security.ubuntu.com/ubuntu/\nSuites: noble-security\n"
+                    "Components: main universe\nArchitectures: amd64\nSigned-By: " + str(ubuntu_key) + "\n\n"
+                    "Types: deb\nURIs: https://dl.google.com/linux/chrome/deb/\nSuites: stable\n"
+                    "Components: main\nArchitectures: amd64\nSigned-By: " + str(google_key) + " " + active_fingerprint + "\n")
+                config = cache/"apt.conf"
+                values = {
+                    "Dir::State": str(state), "Dir::State::status": str(state/"status"),
+                    "Dir::State::extended_states": str(state/"extended_states"), "Dir::State::lists": str(lists),
+                    "Dir::Cache": str(cache), "Dir::Cache::archives": str(archives),
+                    "Dir::Cache::pkgcache": str(cache/"pkgcache.bin"), "Dir::Cache::srcpkgcache": str(cache/"srcpkgcache.bin"),
+                    "Dir::Etc::main": str(config), "Dir::Etc::parts": str(empty),
+                    "Dir::Etc::sourcelist": str(sources), "Dir::Etc::sourceparts": str(empty),
+                    "Dir::Etc::preferences": str(cache/"preferences"), "Dir::Etc::preferencesparts": str(empty),
+                    "Dir::Etc::trusted": str(cache/"unused-trust.gpg"), "Dir::Etc::trustedparts": str(empty),
+                    "Dir::Log": str(cache/"apt-log"), "Dir::Log::History": "history.log", "Dir::Log::Terminal": "term.log",
+                    "APT::Architecture": "amd64", "APT::Get::Download-Only": "true",
+                    "APT::Install-Recommends": "false", "APT::Install-Suggests": "false",
+                    "Acquire::Retries": "0", "Acquire::Languages": "none",
+                    "Acquire::http::Timeout": "30", "Acquire::https::Timeout": "30",
+                    "Acquire::http::AllowRedirect": "false", "Acquire::https::AllowRedirect": "false",
+                    "Acquire::Check-Valid-Until": "true", "APT::Update::Error-Mode": "any"}
+                config.write_text("\n".join(k + " " + json.dumps(v) + ";" for k, v in values.items()) + "\n"
+                    "#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n"
+                    "#clear DPkg::Pre-Invoke;\n#clear DPkg::Post-Invoke;\n#clear DPkg::Pre-Install-Pkgs;\n")
+                apt_env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "LANG": "C.UTF-8",
+                           "APT_CONFIG": str(config), "DEBIAN_FRONTEND": "noninteractive"}
+                manifest.update(googlePrimaryFingerprint=active_fingerprint, googleKeySha256=sha_file(google_key),
+                                ubuntuKeySha256=sha_file(ubuntu_key), privateAptConfigSha256=sha_file(config),
+                                privateSourcesSha256=sha_file(sources), dpkgStatusSnapshotSha256=sha_file(state/"status"))
+                effective = execute(["apt-config", "dump"], apt_env, maximum=15, log="apt-effective-config.log")
+                parsed_config = {}
+                config_entries = []
+                for line in effective.splitlines():
+                    match = re.fullmatch(r'([^ ]+) "(.*)";', line)
+                    if match:
+                        config_entries.append((match.group(1), match.group(2)))
+                        parsed_config[match.group(1)] = match.group(2)
+                language_entries = [(name, value) for name, value in config_entries
+                                    if name == "Acquire::Languages" or name.startswith("Acquire::Languages::")]
+                for name, value in values.items():
+                    if name == "Acquire::Languages":
+                        # APT normalizes the scalar "none" into a single anonymous list child.
+                        if language_entries not in ([(name, value)], [(name, ""), (name + "::", value)]):
+                            raise RuntimeError("Private APT configuration mismatch: " + name)
+                    elif parsed_config.get(name) != value:
+                        raise RuntimeError("Private APT configuration mismatch: " + name)
+                if any(re.match(r"^(DPkg::(?:Pre-Invoke|Post-Invoke|Pre-Install-Pkgs)|APT::Update::Post-Invoke)", name)
+                       for name in parsed_config):
+                    raise RuntimeError("APT invocation hooks must be absent")
+                if any(value.lower() == "true" for name, value in parsed_config.items()
+                       if re.search(r"AllowUnauthenticated|AllowInsecure|AllowDowngradeToInsecure", name)):
+                    raise RuntimeError("APT repository authentication must remain mandatory")
+                if any(value.lower() == "false" for name, value in parsed_config.items()
+                       if re.search(r"Verify-Peer|Verify-Host", name)):
+                    raise RuntimeError("Normal HTTPS certificate checks are required")
+                manifest["privateAptConfigurationVerified"] = True
+                manifest["aptHooksAbsent"] = True
+                execute(["apt-get", "update"], apt_env, maximum=120, log="apt-update.log")
+                signed_indexes = sorted(lists.glob("*InRelease"))
+                if len(signed_indexes) != 4:
+                    raise RuntimeError("All four fresh signed repository indexes are required")
+                manifest["signedIndexes"] = [{"file": p.name, "sha256": sha_file(p)} for p in signed_indexes]
+                packages = ["openjdk-17-jdk-headless", "openjdk-17-jre-headless", "poppler-utils", "google-chrome-stable"]
+                install = ["--yes", "--download-only", "--no-install-recommends", "--reinstall", "install", *packages]
+                uri_plan = execute(["apt-get", "--print-uris", *install], apt_env, maximum=30, log="apt-download-plan.log")
+                downloads = []
+                allowed_hosts = {"archive.ubuntu.com", "security.ubuntu.com", "dl.google.com"}
+                for line in uri_plan.splitlines():
+                    if not line.startswith("'"):
+                        continue
+                    fields = shlex.split(line)
+                    if len(fields) != 4:
+                        raise RuntimeError("Unexpected APT download plan")
+                    url, name, size, _ = fields
+                    parsed = urllib.parse.urlsplit(url)
+                    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.port not in (None, 443):
+                        raise RuntimeError("Non-official package download host")
+                    if pathlib.PurePosixPath(name).name != name or not name.endswith(".deb") or not size.isdigit():
+                        raise RuntimeError("Invalid private-cache package name")
+                    downloads.append({"url": url, "file": name, "bytes": int(size)})
+                if not 1 <= len(downloads) <= 100 or sum(d["bytes"] for d in downloads) > 768*1024**2:
+                    raise RuntimeError("Official package download plan exceeded its bounded size")
+                manifest["downloadPlan"] = downloads
+                execute(["apt-get", *install], apt_env, maximum=420, log="apt-download.log")
+                debs = sorted(archives.glob("*.deb"))
+                if len(debs) != len(downloads) or sum(p.stat().st_size for p in debs) > 768*1024**2:
+                    raise RuntimeError("Downloaded package set differs from reviewed APT plan")
+                manifest["packages"] = []
+                forbidden = re.compile(r"^(libc6(?:-|$)|libc-bin$|libc-dev-bin$|musl(?:-|$))")
+                total_unpacked = 0
+                for package in debs:
+                    fields = execute(["dpkg-deb", "--field", str(package), "Package", "Version", "Architecture", "Installed-Size"],
+                                     maximum=15)
+                    control = dict(line.split(": ", 1) for line in fields.splitlines() if ": " in line)
+                    name, version, arch = control["Package"], control["Version"], control["Architecture"]
+                    if forbidden.search(name) or arch not in ("amd64", "all"):
+                        raise RuntimeError("Refusing a bundled libc/loader or foreign-architecture package")
+                    total_unpacked += int(control["Installed-Size"])*1024
+                    if total_unpacked > 2*1024**3:
+                        raise RuntimeError("Private extracted tool size exceeded2GiB")
+                    digest = sha_file(package)
+                    metadata = execute(["apt-cache", "show", name + "=" + version], apt_env, maximum=15)
+                    records = []
+                    for paragraph in metadata.split("\n\n"):
+                        record = {}
+                        for line in paragraph.splitlines():
+                            if line and not line.startswith(" ") and ": " in line:
+                                k, v = line.split(": ", 1); record[k] = v
+                        if record.get("Package") == name and record.get("Version") == version and record.get("SHA256") == digest and record.get("Size") == str(package.stat().st_size):
+                            records.append(record)
+                    if not records:
+                        raise RuntimeError("DEB SHA256/size is not bound to the verified repository package index")
+                    manifest["packages"].append({"name": name, "version": version, "architecture": arch,
+                                                  "bytes": package.stat().st_size, "sha256": digest})
+                total_entries = 0
+                for package in debs:
+                    process = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(package)],
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                    entries = []
+                    try:
+                        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                            for entry in archive:
+                                remaining()
+                                name = pathlib.PurePosixPath(entry.name)
+                                if name.is_absolute() or ".." in name.parts or not (entry.isfile() or entry.isdir() or entry.issym() or entry.islnk()):
+                                    raise RuntimeError("Unsafe official-package archive entry")
+                                if re.search(r"(^|/)(libc\.so(?:\..*)?|ld-linux[^/]*|ld-[^/]*\.so[^/]*)$", str(name)):
+                                    raise RuntimeError("Refusing a bundled libc or dynamic loader")
+                                if entry.islnk() and (pathlib.PurePosixPath(entry.linkname).is_absolute() or ".." in pathlib.PurePosixPath(entry.linkname).parts):
+                                    raise RuntimeError("Unsafe package hard link")
+                                entries.append((name, entry.issym(), entry.linkname))
+                                total_entries += 1
+                                if total_entries > 60000:
+                                    raise RuntimeError("Tool archive entry count exceeded bound")
+                        if process.wait(timeout=remaining(20)) != 0:
+                            raise RuntimeError("Official package archive inspection failed")
+                    finally:
+                        if process.poll() is None:
+                            os.killpg(process.pid, signal.SIGKILL); process.wait()
+                    links = {n for n, symlink, _ in entries if symlink}
+                    for name, _, _ in entries:
+                        if any(parent in links for parent in name.parents):
+                            raise RuntimeError("Package writes below its own symlink are refused")
+                        inside(rootfs/name)
+                    execute(["dpkg-deb", "--extract", str(package), str(rootfs)], maximum=60)
+                    # Rebase every absolute target before resolving any package link chain.
+                    for name, symlink, target in entries:
+                        if symlink and target.startswith("/"):
+                            path = rootfs/name
+                            destination = rootfs/target.lstrip("/")
+                            if ".." in pathlib.PurePosixPath(target).parts:
+                                raise RuntimeError("Unsafe absolute tool symlink")
+                            path.unlink()
+                            path.symlink_to(os.path.relpath(destination, path.parent))
+                    for name, symlink, _ in entries:
+                        path = rootfs/name
+                        inside(path)
+                        if not symlink and path.exists():
+                            os.chmod(path, stat.S_IMODE(path.stat().st_mode) & ~0o6022)
+                private_libs = ":".join(str(rootfs/p) for p in ("usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu"))
+                jdk = rootfs/"usr/lib/jvm/java-17-openjdk-amd64"
+                for required in ("bin/java", "bin/javac", "conf/security/java.security", "conf/security/java.policy"):
+                    if not inside(jdk/required).is_file():
+                        raise RuntimeError("Private JDK configuration is incomplete: " + required)
+                executables = {"google-chrome": rootfs/"opt/google/chrome/chrome",
+                               "pdftoppm": rootfs/"usr/bin/pdftoppm", "pdftotext": rootfs/"usr/bin/pdftotext"}
+                tool_env = {**apt_env, "LD_LIBRARY_PATH": private_libs, "JAVA_TOOL_OPTIONS": "-Xmx256m"}
+                for name, binary in executables.items():
+                    if not inside(binary).is_file():
+                        raise RuntimeError("Missing extracted tool executable: " + name)
+                    libs = execute(["ldd", str(binary)], tool_env, maximum=15, log="ldd-" + name + ".log")
+                    if "not found" in libs:
+                        raise RuntimeError("Extracted tool has an unresolved shared library: " + name)
+                    wrapper = bin_dir/name
+                    wrapper.write_text("#!/bin/sh\nset -eu\nexport LD_LIBRARY_PATH=" + shlex.quote(private_libs) +
+                                       "\nexec " + shlex.quote(str(binary)) + " \"$@\"\n")
+                    wrapper.chmod(0o700)
+                tool_env["PATH"] = str(bin_dir) + ":" + str(jdk/"bin") + ":" + os.environ["PATH"]
+                versions = {}
+                for name, command in (("java", [str(jdk/"bin/java"), "-version"]),
+                                      ("javac", [str(jdk/"bin/javac"), "-version"]),
+                                      ("google-chrome", [str(bin_dir/"google-chrome"), "--version"]),
+                                      ("pdftoppm", [str(bin_dir/"pdftoppm"), "-v"]),
+                                      ("pdftotext", [str(bin_dir/"pdftotext"), "-v"])):
+                    value = execute(command, tool_env, maximum=15)
+                    version_lines = [line for line in value.strip().splitlines() if not line.startswith("Picked up JAVA_TOOL_OPTIONS:")]
+                    if not version_lines:
+                        raise RuntimeError("Build tool produced no version: " + name)
+                    versions[name] = version_lines[0][:200]
+                if not re.search(r'\bversion "17(?:\.|")', versions["java"]):
+                    raise RuntimeError("Verified private runtime is not Java17")
+                if not re.search(r"\bjavac 17(?:\.|$)", versions["javac"]):
+                    raise RuntimeError("Verified private compiler is not JDK17")
+                compiler_probe = cache/"SupportToolProbe.java"
+                compiler_probe.write_text('public final class SupportToolProbe { public static void main(String[] args) { System.out.println("SUPPORT_PRIVATE_JDK_OK"); } }\n')
+                execute([str(jdk/"bin/javac"), str(compiler_probe)], tool_env, maximum=30)
+                probe = execute([str(jdk/"bin/java"), "-cp", str(cache), "SupportToolProbe"], tool_env, maximum=15)
+                if "SUPPORT_PRIVATE_JDK_OK" not in probe:
+                    raise RuntimeError("Private Java runtime/compile verification failed")
+                after = capacity()
+                if after["diskFreeBytes"] < 3*1024**3 or after["availableMemoryBytes"] < 1536*1024**2:
+                    raise RuntimeError("Reviewed test headroom unavailable after tool setup")
+                manifest.update(passed=True, toolVersions=versions, resourcesAfter=after,
+                                extractedEntries=total_entries, installedSizeBound=total_unpacked,
+                                toolHashes={name: sha_file(binary) for name, binary in executables.items()},
+                                javaHash=sha_file(jdk/"bin/java"), javacHash=sha_file(jdk/"bin/javac"),
+                                wrapperHashes={name: sha_file(bin_dir/name) for name in executables})
+                print("SUPPORT_EXISTING_AGENT_PREFLIGHT " + json.dumps({
+                      "agentId": 244, "definitionId": 194, "toolVersions": versions, "resourceBudget": after,
+                      "officialPackages": len(debs), "jobScopedExtractionOnly": True,
+                      "hostPackagesChanged": False, "servicesChanged": False}), flush=True)
+                print("##vso[task.setvariable variable=JAVA_HOME_17_X64]" + str(jdk))
+                print("##vso[task.setvariable variable=JAVA_HOME]" + str(jdk))
+                print("##vso[task.setvariable variable=LD_LIBRARY_PATH]" + private_libs)
+                print("##vso[task.setvariable variable=NODE_OPTIONS]--max-old-space-size=512")
+                print("##vso[task.setvariable variable=JAVA_TOOL_OPTIONS]-Xmx256m")
+                print("##vso[task.prependpath]" + str(jdk/"bin"))
+                print("##vso[task.prependpath]" + str(bin_dir))
+                print("##vso[task.setvariable variable=supportExistingAgentPreflightPassed]true")
+            except BaseException as error:
+                manifest["error"] = {"type": type(error).__name__, "message": str(error)[:1000]}
+                raise
+            finally:
+                manifest["elapsedSeconds"] = round(time.monotonic()-bootstrap_started, 3)
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+                print("SUPPORT_OFFICIAL_TOOL_MANIFEST " + json.dumps({"path": str(manifest_path),
+                      "sha256": sha_file(manifest_path), "passed": manifest["passed"]}), flush=True)
+            PYSUPPORTBUILD
+          displayName: Verify existing Linux build agent and required official tools
+
+      - task: JavaToolInstaller@0
+        inputs:
+          versionSpec: '17'
+          jdkArchitectureOption: 'x64'
+          jdkSourceOption: 'PreInstalled'
+        displayName: Use Java 17 for the isolated Android transfer tests
+
+      - bash: |
+          python3 - <<'PYCOLLECTOR'
+          import ast
+          from pathlib import Path
+          path = Path("scripts/collect-support-native-todo-hooks.py")
+          ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          print("Owner-only native hook collector syntax verified; no Frappe code executed")
+          PYCOLLECTOR
+        displayName: Parse read-only owner collector without executing native code
+
+      - bash: npm ci --ignore-scripts
+        displayName: Install locked build dependencies
+
+      - bash: |
+          set +e
+          report="$(Build.ArtifactStagingDirectory)/support-dev-evidence/npm-audit.json"
+          npm audit --package-lock-only --ignore-scripts --json > "$report"
+          audit_status=$?
+          set -e
+          if [ "$audit_status" -ne 0 ]; then
+            node --input-type=module - "$report" <<'NODEAUDIT'
+          import { readFileSync } from "node:fs";
+          try {
+            const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+            const entries = Object.entries(report.vulnerabilities || {});
+            const findings = entries.slice(0, 100).map(([name, item]) => ({
+              name: name.slice(0, 160), severity: item.severity, range: item.range,
+              via: (Array.isArray(item.via) ? item.via : []).slice(0, 20).map(value =>
+                typeof value === "string" ? value.slice(0, 160) : {
+                  name: String(value.name || "").slice(0, 160),
+                  title: String(value.title || "").slice(0, 300),
+                  severity: value.severity, url: String(value.url || "").slice(0, 1000),
+                  range: String(value.range || "").slice(0, 300),
+                }),
+            }));
+            console.log("SUPPORT_DEPENDENCY_AUDIT " + JSON.stringify({
+              vulnerabilities: report.metadata?.vulnerabilities || null,
+              advisoryPackages: entries.length, truncated: entries.length > findings.length,
+              registryErrorCode: typeof report.error?.code === "string" ? report.error.code.slice(0, 100) : null,
+              findings,
+            }));
+          } catch {
+            console.error("SUPPORT_DEPENDENCY_AUDIT_REPORT_UNREADABLE");
+            process.exitCode = 1;
+          }
+          NODEAUDIT
+          fi
+          exit "$audit_status"
+        displayName: Require clean current locked build-dependency audit
+
+      - bash: |
+          set -eu
+          if [ "$SUPPORT_VALIDATION_SCOPE" = "platforms" ]; then
+            git diff --exit-code 2def28ed00a7c600c5c3556ce8d281bb88e5bbb8 HEAD -- server src index.html package.json package-lock.json scripts/build_site.mjs
+            test_files=(tests/support-platform-policy.test.mjs tests/support-migration.test.mjs)
+          else
+            test_files=(tests/*.test.mjs)
+          fi
+          # Bound the full runner as well as inherited file timeouts; individual
+          # dispatch-wait tests also bound their individual awaited checkpoints.
+          runner_options=()
+          if [ "$SUPPORT_VALIDATION_POOL" = "dev02Linux" ]; then
+            runner_options+=(--test-concurrency=1)
+            export NODE_OPTIONS="--max-old-space-size=512"
+            export JAVA_TOOL_OPTIONS="-Xmx256m"
+          fi
+          node --test "${runner_options[@]}" --test-timeout=300000 --test-reporter=spec --test-reporter=junit \
+            --test-reporter-destination=stdout \
+            --test-reporter-destination="$(Build.ArtifactStagingDirectory)/support-dev-evidence/node-tests.xml" \
+            "${test_files[@]}"
+        displayName: Run synthetic authorization and evidence tests
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+          SUPPORT_VALIDATION_SCOPE: ${{ parameters.validationScope }}
+          SUPPORT_VALIDATION_POOL: ${{ parameters.validationPool }}
+
+      - bash: |
+          set -eu
+          python3 - <<'PYXML'
+          import json
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          directory = Path(os.environ["SUPPORT_TEST_EVIDENCE"])
+          print("##vso[task.setvariable variable=supportTestReportAvailable]false")
+          try:
+              tree = ET.parse(directory / "node-tests.xml")
+          except (FileNotFoundError, ET.ParseError) as error:
+              unavailable = {"available": False,
+                             "reason": "missing" if isinstance(error, FileNotFoundError) else "incomplete_xml",
+                             "validationComplete": False,
+                             "jobStatus": os.environ.get("SUPPORT_JOB_STATUS", "unknown")}
+              if directory.is_dir():
+                  (directory / "test-report-unavailable.json").write_text(json.dumps(unavailable, indent=2) + "\n")
+              print("SUPPORT_TEST_REPORT_UNAVAILABLE " + json.dumps(unavailable))
+              if unavailable["jobStatus"].lower() in {"failed", "canceled", "cancelled"}:
+                  # Keep the originating failure/cancellation; absence is not a
+                  # second failed test or a successful synthetic test run.
+                  raise SystemExit(0)
+              raise SystemExit("Synthetic validation has no complete test report")
+          root = tree.getroot()
+          if root.tag != "testsuites":
+              raise SystemExit("Unexpected Node JUnit document root")
+          # Node emits standalone tests directly under testsuites. Azure expects
+          # testcase elements within a testsuite. Keep every original case/result.
+          standalone = [child for child in root if child.tag == "testcase"]
+          if standalone:
+              suite = ET.SubElement(root, "testsuite", name="Support standalone tests")
+              for case in standalone:
+                  root.remove(case)
+                  suite.append(case)
+              suite.set("tests", str(len(standalone)))
+              suite.set("failures", str(sum(case.find("failure") is not None for case in standalone)))
+              suite.set("errors", str(sum(case.find("error") is not None for case in standalone)))
+              suite.set("skipped", str(sum(case.find("skipped") is not None for case in standalone)))
+              suite.set("time", str(sum(float(case.get("time", "0")) for case in standalone)))
+          cases = list(root.iter("testcase"))
+          if not cases:
+              raise SystemExit("No test cases available for Azure publication")
+          summary = {"tests": len(cases), "failures": sum(case.find("failure") is not None for case in cases),
+                     "errors": sum(case.find("error") is not None for case in cases),
+                     "skipped": sum(case.find("skipped") is not None for case in cases)}
+          tree.write(directory / "tests.xml", encoding="utf-8", xml_declaration=True)
+          (directory / "test-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print("SUPPORT_TEST_REPORT " + json.dumps(summary))
+          print("##vso[task.setvariable variable=supportTestReportAvailable]true")
+          PYXML
+        condition: always()
+        displayName: Normalize Node JUnit for Azure test publication
+        env:
+          SUPPORT_TEST_EVIDENCE: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          SUPPORT_JOB_STATUS: $(Agent.JobStatus)
+
+      - task: PublishTestResults@2
+        condition: and(always(), eq(variables['supportTestReportAvailable'], 'true'))
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: tests.xml
+          searchFolder: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          failTaskOnFailedTests: true
+          failTaskOnMissingResultsFile: true
+          failTaskOnFailureToPublishResults: true
+          testRunTitle: Support DEV synthetic validation
+
+      - bash: |
+          set -eu
+          destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pdf-fixtures"
+          if ! command -v pdftoppm >/dev/null || ! command -v pdftotext >/dev/null; then
+            if [ "$SUPPORT_VALIDATION_POOL" = "dev02Linux" ]; then
+              echo "Required PDF tools disappeared after existing-agent preflight; no host package changes attempted."
+              exit 1
+            fi
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          mkdir -p "$destination"
+          node scripts/render-support-pdf-fixtures.mjs "$destination"
+          for fixture in "$destination"/*.pdf; do
+            pdftoppm -r 110 -png "$fixture" "${fixture%.pdf}-page"
+            pdftotext -raw -enc UTF-8 "$fixture" "${fixture%.pdf}.txt"
+          done
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'), or(ne('${{ parameters.validationPool }}', 'dev02Linux'), eq(variables['supportExistingAgentPreflightPassed'], 'true')))
+        displayName: Render synthetic English Urdu and mixed PDF fixtures for visual review
+        env:
+          SUPPORT_VALIDATION_POOL: ${{ parameters.validationPool }}
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeededOrFailed(), ne('${{ parameters.validationScope }}', 'platforms'), or(ne('${{ parameters.validationPool }}', 'dev02Linux'), eq(variables['supportExistingAgentPreflightPassed'], 'true')))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-pdf-fixtures
+          artifact: support-pdf-fixtures
+        displayName: Publish PDF PNG and logical text evidence without native acceptance claim
+
+      - bash: npm run build
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Build candidate frontend without deployment
+
+      - bash: |
+          set -eu
+          node scripts/capture-support-staff-ui-fixtures.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Capture synthetic Staff desktop and mobile layout evidence
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
+          node scripts/verify-support-login-browser.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Verify actual portal login recovery with isolated synthetic browser APIs
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
+          node scripts/verify-support-assignment-browser.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Verify task-row assignment dialogs with isolated synthetic browser APIs
+        env:
+          TMPDIR: $(Agent.TempDirectory)/support-dev-fixtures
+
+      - bash: |
+          set -eu
+          node platforms/support-dev/scripts/assert-platform-ci.mjs
+          node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
+          destination="${BUILD_ARTIFACTSTAGINGDIRECTORY}/support-pwa-dev"
+          node platforms/support-dev/scripts/package-pwa.mjs "$destination"
+          node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/configuration.example.json
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Bundle full disabled Staff PWA with existing locked Vite
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-dev
+          artifact: support-pwa-dev-disabled
+        displayName: Publish disabled PWA package without native rebuild or deployment
+
+      - bash: |
+          set -eu
+          node scripts/inspect-support-runtime.mjs --root "$(Build.SourcesDirectory)" \
+            > "$(Build.ArtifactStagingDirectory)/support-dev-evidence/candidate-inspection.json"
+          node --input-type=module -e '
+            import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+            import { createHash } from "node:crypto";
+            const candidateAssets = readdirSync("dist/assets").filter(name => /\.(js|css)$/.test(name)).map(name => {
+              const content = readFileSync("dist/assets/" + name);
+              return { path: "dist/assets/" + name, bytes: content.length,
+                sha256: createHash("sha256").update(content).digest("hex") };
+            });
+            const evidence = {
+              sourceCommit: process.env.BUILD_SOURCEVERSION,
+              sourceBranch: process.env.BUILD_SOURCEBRANCH,
+              buildId: process.env.BUILD_BUILDID,
+              definitionId: process.env.VALIDATION_DEFINITION_ID,
+              nodeVersion: process.version,
+              candidateAssets,
+              environment: "isolated-dev-validation",
+              productionDeployed: false,
+              liveSourceParityVerified: false,
+              acceptanceT01: "pending-origin-runtime-evidence",
+              acceptanceT02: "pending-authenticated-client-baseline"
+            };
+            writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify(evidence, null, 2) + "\n");
+            console.log("SUPPORT_CANDIDATE_BUILD " + JSON.stringify(evidence));
+          '
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Record candidate identity and explicit acceptance limits
+        env:
+          EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
+          VALIDATION_DEFINITION_ID: $(System.DefinitionId)
+
+      - bash: |
+          set -eu
+          node scripts/package-support-candidate.mjs \
+            --root "$BUILD_SOURCESDIRECTORY" \
+            --output "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-candidate" \
+            --pwa "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pwa-dev" \
+            --validation "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence/validation-manifest.json"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Seal matching backend frontend and PWA candidate without deployment
+
+      - bash: |
+          set -eu
+          node scripts/verify-support-dev-preview.mjs \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-candidate" \
+            "$BUILD_ARTIFACTSTAGINGDIRECTORY/support-dev-evidence/installed-preview-verification.json"
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Verify sealed candidate loopback startup and preview write restrictions
+
+      - task: PublishPipelineArtifact@1
+        condition: and(succeeded(), ne('${{ parameters.validationScope }}', 'platforms'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-dev-candidate
+          artifact: support-dev-candidate
+        displayName: Publish immutable DEV candidate and checksum manifest
+
+      - ${{ if eq(parameters.packageInternalDistribution, true) }}:
+        - bash: |
+            set -eu
+            node platforms/support-dev/scripts/internal-distribution.mjs pwa
+            node platforms/support-dev/scripts/prepare-config.mjs --config platforms/support-dev/configuration.production.json --platform pwa --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal --distribution-review platforms/support-dev/internal-distribution.json
+            node node_modules/vite/bin/vite.js build --config platforms/support-dev/pwa/vite.config.mjs
+            destination="$BUILD_ARTIFACTSTAGINGDIRECTORY/support-pwa-internal"
+            node platforms/support-dev/scripts/package-pwa.mjs "$destination" --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal
+            node platforms/support-dev/scripts/capture-platform-evidence.mjs --platform pwa --artifacts "$destination" --output "$destination/build-evidence.json" --configuration platforms/support-dev/pwa/configuration.json --environment PRODUCTION --expected-origin https://support.abit.ai --application-id ai.abit.supportportal
+          displayName: Build separately reviewed production PWA for Support including iPhone and iPad
+          env:
+            SUPPORT_INTERNAL_DISTRIBUTION: 'true'
+        - task: PublishPipelineArtifact@1
+          inputs:
+            targetPath: $(Build.ArtifactStagingDirectory)/support-pwa-internal
+            artifact: support-pwa-internal
+          displayName: Publish exact production PWA without changing the sealed backend candidate
+
+      - bash: |
+          set -eu
+          node --input-type=module -e '
+            import {writeFileSync} from "node:fs";
+            writeFileSync(process.env.EVIDENCE_MANIFEST, JSON.stringify({
+              sourceCommit: process.env.BUILD_SOURCEVERSION,
+              sourceBranch: process.env.BUILD_SOURCEBRANCH,
+              buildId: process.env.BUILD_BUILDID,
+              validationScope: "platforms-and-migration-only",
+              unchangedApplicationSourceVerifiedByGit: true,
+              reusedApplicationValidation: {commit:"2def28ed00a7c600c5c3556ce8d281bb88e5bbb8",buildId:10741,testRunId:1001835,passed:540,total:540},
+              frontendRebuilt: false, productionDeployed: false,
+              liveSourceParityVerified: false, nativeDeviceAcceptance: false
+            },null,2)+"\n");
+          '
+        condition: and(succeeded(), eq('${{ parameters.validationScope }}', 'platforms'))
+        displayName: Reuse verified unchanged application evidence
+        env:
+          EVIDENCE_MANIFEST: $(Build.ArtifactStagingDirectory)/support-dev-evidence/validation-manifest.json
+
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/support-dev-evidence
+          artifact: support-dev-evidence
+        displayName: Publish evidence only
+
+  - ${{ if eq(parameters.packagePlatforms, true) }}:
+    - template: azure-pipelines.support-platforms.jobs.yml
+
+  - ${{ if eq(parameters.packageInternalDistribution, true) }}:
+    - template: azure-pipelines.support-internal-platforms.jobs.yml

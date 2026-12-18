@@ -1,0 +1,20 @@
+{
+  "reference": "Existing authorized DevPulse dirty-source checkpoint; preserved unchanged",
+  "captured_utc": "2026-12-02",
+  "purpose": "Reuse existing timer state machine in the explicitly configured sole Support writer; never attach a parallel live writer",
+  "modules": [
+    {
+      "file": "time-session-store.mjs",
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/time-session-store.mjs",
+      "sha256": "444c68e2a7ecb525ee506782c232e6b008d2f18bfd2c73067f4397df9d63df61",
+      "changes": "none"
+    },
+    {
+      "file": "time-session-service.mjs",
+      "source_path": "/srv/abit-dev-linux/abit-devpulse/time-session-service.mjs",
+      "sha256": "1eeab098fc40762a6ffa07b9c0cb5f2cb5b6f3489c15598eda8a476bf246a47e",
+      "changes": "none"
+    }
+  ],
+  "source_workspace": "/srv/abit-dev-linux/abit-devpulse"
+}

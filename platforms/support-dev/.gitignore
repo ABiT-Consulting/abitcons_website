@@ -1,0 +1,13 @@
+**/node_modules/
+**/dist/
+**/build/
+**/.gradle/
+**/DerivedData/
+**/xcuserdata/
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.mobileprovision
+.env
+.DS_Store

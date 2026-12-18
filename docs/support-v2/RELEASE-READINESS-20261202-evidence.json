@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 1,
+  "project": "PROJ-0189",
+  "capturedAtUtc": "2026-12-02T17:52:35.986476+00:00",
+  "purpose": "Release-readiness checks only; no package acceptance or production approval",
+  "candidate": {
+    "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+    "fileCount": 692,
+    "gitSourceFilesCompared": 450,
+    "missing": [],
+    "changed": [],
+    "unexpected": [],
+    "sourceMismatches": [],
+    "checksumListMatches": true,
+    "contentDigest": "56a9077bd51721323f07e7a670c9c9325d73102b762b1a15059796c29e0eb1c8",
+    "manifestSha256": "3510c36d1e4557f985d415de98447ae03cb51091666c039a2ecca59017f0a002",
+    "buildId": 10777,
+    "definitionId": 194,
+    "artifactId": 5986,
+    "azureStatus": "completed",
+    "azureResult": "succeeded",
+    "entrypoint": "server/index.js",
+    "runtime": "Node24",
+    "builtNodeVersion": "v24.22.3",
+    "productionApproved": false,
+    "productionDeployed": false
+  },
+  "reusedVerification": {
+    "azureBuildId": 10777,
+    "testRunId": 1001924,
+    "sourceTestsPassed": 902,
+    "sourceTestsTotal": 902,
+    "installedUnauthenticatedPreviewChecksPassed": 10,
+    "installedUnauthenticatedPreviewChecksTotal": 10,
+    "unchangedTestsRerun": false,
+    "nativeWriteJourneyExecuted": false
+  },
+  "preview": {
+    "stage": "LOOPBACK_DEV_PREVIEW_ACTIVE",
+    "buildId": 10777,
+    "sourceCommit": "70d9a632ebe84483faf9ff2f482fe0e80a75b67e",
+    "mode": "READ_ONLY_PREVIEW",
+    "expiresAt": "2026-12-02T18:45:00+00:00",
+    "verifiedAt": "2026-12-02T17:29:23.122301+00:00",
+    "nativeErpAcceptance": false,
+    "productionDeployed": false,
+    "viewerCleanupChanged": false,
+    "nativeAndMessageMutationsBlocked": true,
+    "existingServicesUnchanged": true,
+    "privateStatePreserved": true,
+    "newBrowserOrProfileCreated": false
+  },
+  "browser": {
+    "at": "2026-12-02T17:49:27.515Z",
+    "cdpPort": 9228,
+    "newTargetsCreated": 0,
+    "credentialsRead": 0,
+    "actions": "Read visible authentication markers; reload existing DEV tab only when not editing",
+    "tabs": [
+      {
+        "kind": "DEV",
+        "existingTargetMatch": true,
+        "reloaded": true,
+        "title": "ABiT Support — DEV",
+        "origin": "http://127.0.0.1:18189",
+        "path": "/",
+        "hash": "#support-portal",
+        "ready": "complete",
+        "editing": false,
+        "visiblePasswordInputs": 1,
+        "visibleLoginButtons": [
+          "Sign in to Support"
+        ],
+        "securityChallenge": false,
+        "hasSignOut": false,
+        "hasDevBrand": false,
+        "hasBuild10777": false,
+        "headings": []
+      },
+      {
+        "kind": "Client",
+        "existingTargetMatch": true,
+        "reloaded": false,
+        "title": "ABIT Care | Support Portal",
+        "origin": "https://support.abit.ai",
+        "path": "/",
+        "hash": "#support-portal",
+        "ready": "complete",
+        "editing": false,
+        "visiblePasswordInputs": 1,
+        "visibleLoginButtons": [
+          "Sign in to ABiT Portal"
+        ],
+        "securityChallenge": false,
+        "hasSignOut": false,
+        "hasDevBrand": false,
+        "hasBuild10777": false,
+        "headings": []
+      },
+      {
+        "kind": "Cloudflare",
+        "existingTargetMatch": true,
+        "reloaded": false,
+        "title": "Cloudflare Dashboard | Manage Your Account",
+        "origin": "https://dash.cloudflare.com",
+        "path": "/login",
+        "hash": "",
+        "ready": "complete",
+        "editing": false,
+        "visiblePasswordInputs": 1,
+        "visibleLoginButtons": [
+          "Continue with password",
+          "Continue with SSO"
+        ],
+        "securityChallenge": false,
+        "hasSignOut": false,
+        "hasDevBrand": false,
+        "hasBuild10777": false,
+        "headings": [
+          "Sign in to Cloudflare"
+        ]
+      }
+    ]
+  },
+  "nativeScope": {
+    "actualAuthorizedPrincipalMatchesCanonicalEnabledAdmin": true,
+    "samePrincipalProjectAndCompanyRead": true,
+    "exactEmployeeLookupComplete": true,
+    "exactEmployeeMatches": 0,
+    "optionalEmployeeSchemaPreviouslyVerified": true,
+    "normalPortalLoginEstablished": false,
+    "writeSuccessProven": false,
+    "freshIdentityGetCalls": 16,
+    "freshIdentityNativeMutations": 0,
+    "qualification": "Exact private scope values are retained in protected evidence and ERP progress; no new Project/Company grant/Employee creation is needed for the initial existing-Admin journey.",
+    "ordinaryAssigneeCoverage": {
+      "establishedInReviewedProjectScope": false,
+      "enabledStaffEnrollmentPresent": false,
+      "runtimeEnrollmentFileConfigured": false,
+      "nativeGetCalls": 11,
+      "nativeMutations": 0,
+      "requiredAction": "Select an existing canonical non-Admin internal User, establish approved portal access and reviewed Staff enrollment, and verify exact Project/Company eligibility; do not downgrade Admins or reinterpret Clients.",
+      "doesNotBlockFirstExistingAdminJourney": true
+    }
+  },
+  "deployment": {
+    "websiteBuildDefinition": 168,
+    "releaseDefinition": 17,
+    "legacyPackage": "dist-only web-dist.zip",
+    "newNodeBackendIncludedInLegacyPackage": false,
+    "deploymentGroupId": 2083,
+    "registeredTargets": 2,
+    "onlineTargets": 0,
+    "targetsTagged": false,
+    "currentOriginProven": false,
+    "effectiveBridgeDestinationProven": false,
+    "actualDatabaseEngineAndSchemaProven": false,
+    "pullRequest": 19,
+    "pullRequestDraft": true,
+    "pullRequestBase": "feature/support-admin-20261025",
+    "legacyPipelineBranch": "main"
+  },
+  "engineeringGaps": [
+    "Installed native assignment adapter and notification contract",
+    "Approved isolated Client create/reply/upload regression path",
+    "Explicit production backend runtime/configuration/ownership/deployment contract"
+  ],
+  "acceptance": {
+    "packagesCompleted": 0,
+    "packagesTotal": 16,
+    "installedTestsAccepted": 0,
+    "installedTestsTotal": 28,
+    "auditAreasAccepted": 0,
+    "auditAreasTotal": 20,
+    "gates": "G1-G6 pending; W16 includes post-approval cutover/stability verification"
+  },
+  "privateEvidenceSha256": {
+    "w01-source-release-audit-20261202.json": "fc656b94f1ee8c16b32ff1344f975d825f5ee841c2e893c75eb7947e0d69d3fd",
+    "native-prerequisites-current.json": "aa3aeb35f7a703951c382a3ef28b208a5ee09a7967a87fb7f0e77fedbc179fa1",
+    "native-notification-history-current.json": "938be6eed869fdb27931f688dfd1669f63878cc32c857bc8b446bedb4beaea14",
+    "native-package-history-current.json": "5a7648c18fc5f732b250fbe030f2ac81d2eb483543d63963ecaa86cecf434ea9",
+    "native-existing-collaborator-current.json": "436609d8af182b79c15178fa738bd35823f287df2082e3e0761f7152c2360415",
+    "native-existing-imran-admin-current.json": "f162f0938b88ae7c79564de4df496f7d3d7d8e1308f6690ba1a8750a75641b90",
+    "browser-release-auth-current.json": "1065f35cf446b4a269da45402a8ca98311e9cc614e61a8e64f2fad36988e3ff0",
+    "native-ordinary-assignee-current.json": "0d3e7db88b940dae4f0af55429accaafe9e1aab0e60738e62ace64eec6a6638e"
+  },
+  "retentionQualification": "Historical native-read proof remains recorded in Git. Original temporary raw evidence directory is no longer present; it is not represented as retrievable. Current private review evidence is retained separately.",
+  "boundaries": {
+    "productionChanges": 0,
+    "realRecipientTestMessages": 0,
+    "applicationNativeBusinessWrites": 0,
+    "newProjectFolders": 0,
+    "newBrowserProfiles": 0,
+    "dnsOrDomainChanges": 0,
+    "unchangedTestsRerun": 0
+  }
+}
