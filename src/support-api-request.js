@@ -1,5 +1,6 @@
 export const SUPPORT_PERSONAL_READ_TIMEOUT_MS = 15000;
 export const SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS = 45000;
+export const SUPPORT_OVERVIEW_TIMEOUT_MS = 30000;
 
 // Only the documented read option can reuse the existing overview PHP fallback.
 // Unknown query routes and all mutation paths retain their previous behavior.
@@ -19,9 +20,11 @@ export async function withSupportPersonalReadDeadline(path, requestOptions, read
   cancel = timer => clearTimeout(timer),
 } = {}) {
   const method = String(requestOptions?.method || "GET").toUpperCase();
-  if (method !== "GET" || String(path).split("?")[0] !== "/api/support/my-tasks") return read(requestOptions);
+  const route = String(path).split("?")[0];
+  const overview = method === "GET" && route === "/api/support/overview";
+  if (method !== "GET" || (!overview && route !== "/api/support/my-tasks")) return read(requestOptions);
   const totalsOnly = path === "/api/support/my-tasks?include_time=1";
-  const deadlineMs = totalsOnly ? SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS : SUPPORT_PERSONAL_READ_TIMEOUT_MS;
+  const deadlineMs = overview ? SUPPORT_OVERVIEW_TIMEOUT_MS : totalsOnly ? SUPPORT_PERSONAL_TOTALS_TIMEOUT_MS : SUPPORT_PERSONAL_READ_TIMEOUT_MS;
   const callerSignal = requestOptions?.signal;
   if (callerSignal?.aborted) throw cancellationReason(callerSignal);
   const controller = new AbortController();
@@ -42,10 +45,10 @@ export async function withSupportPersonalReadDeadline(path, requestOptions, read
     callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
     if (callerSignal?.aborted) { onCallerAbort(); return; }
     timer = schedule(() => {
-      const error = Object.assign(new Error(totalsOnly
+      const error = Object.assign(new Error(overview ? "Dashboard verification timed out. Retry loading your dashboard." : totalsOnly
         ? "Recorded time took too long to load. Your assigned tasks remain available. Select Refresh to retry."
         : "Your assigned tasks took too long to load. Select Refresh to retry. Your signed-in session has been retained."), {
-        code: "SUPPORT_READ_TIMEOUT", requestPath: "/api/support/my-tasks", requestMethod: "GET",
+        code: "SUPPORT_READ_TIMEOUT", requestPath: route, requestMethod: "GET",
         deadlineMs, retryable: true,
       });
       // Reject with the actionable read error before cancelling its transport.

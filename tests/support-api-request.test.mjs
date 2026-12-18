@@ -144,9 +144,9 @@ test("one personal read deadline covers retry backoff and prevents a cancelled s
   assert.equal(calls, 1); assert.deepEqual(clock.delays, [15000]);
 });
 
-test("personal deadline never wraps Client overview, authentication, report POSTs or business mutations", async () => {
+test("read deadline never wraps authentication, report POSTs or business mutations", async () => {
   for (const [method, path] of [
-    ["GET", "/api/support/overview"], ["GET", "/api/support/tasks/TASK-CLIENT"],
+    ["GET", "/api/support/tasks/TASK-CLIENT"],
     ["POST", "/api/signin"], ["POST", "/api/support/time"],
     ["POST", "/api/support/time-reports/query"], ["PATCH", "/api/support/my-tasks"],
   ]) {
@@ -228,4 +228,14 @@ test("background workspace synchronization preserves visible action progress and
   assert.equal(canReplaceSupportActionAlert({silent:true,currentSource:"action",currentIsError:false}),false);
   assert.equal(canReplaceSupportActionAlert({silent:true,currentSource:"workspace",currentIsError:false}),true);
   assert.equal(canReplaceSupportActionAlert({silent:false,currentSource:"action",currentIsError:false}),true);
+});
+
+ test("initial dashboard deadline retains session and rejects a hung overview", async () => {
+  const clock = readDeadlineClock(), caller = new AbortController(), started = deferredRead();
+  let child;
+  const pending = withSupportPersonalReadDeadline("/api/support/overview?include_time=0", {signal: caller.signal}, options => { child = options.signal; started.resolve(); return new Promise(() => {}); }, clock);
+  await started.promise;
+  const rejected = assert.rejects(pending, {code: "SUPPORT_READ_TIMEOUT", requestPath: "/api/support/overview", deadlineMs: 30000});
+  clock.expire(); await rejected;
+  assert.equal(child.aborted, true); assert.equal(caller.signal.aborted, false);
 });
